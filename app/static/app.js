@@ -1,0 +1,1328 @@
+'use strict';
+
+/* ---------- utilities ---------- */
+const $ = (s, r) => (r || document).querySelector(s);
+const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+const enc = encodeURIComponent;
+const PALETTE = ['#24507a', '#1b7a6e', '#b7791f', '#8e44ad', '#c0392b', '#2e86ab', '#e67e22', '#16a085', '#7d3c98', '#922b21', '#2980b9', '#27ae60'];
+const TYPE_COLORS = {
+  tumour: '#c0392b', tumor: '#c0392b', tfh: '#24507a', fdc: '#1b7a6e',
+  macrophage: '#b7791f', fibroblast: '#8e44ad', endothelial: '#2e86ab',
+  'b cell': '#24507a', 't cell': '#16a085', stromal: '#7f8c8d'
+};
+const DEFAULT_STROMAL_TYPES = ['Tfh', 'FDC', 'Macrophage', 'Fibroblast', 'Endothelial'];
+
+let timers = [];
+function trackTimer(id) { timers.push(id); return id; }
+function clearTimers() { timers.forEach(id => { clearInterval(id); clearTimeout(id); }); timers = []; }
+
+function esc(v) {
+  if (v === null || v === undefined) return '';
+  return String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+function num(v, fallback) { const n = parseFloat(v); return Number.isFinite(n) ? n : (fallback === undefined ? NaN : fallback); }
+function fmt(v, digits) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  if (digits !== undefined) return n.toFixed(digits);
+  return String(parseFloat(n.toPrecision(6)));
+}
+function fmtTick(v) {
+  if (!Number.isFinite(v)) return '';
+  return String(parseFloat(v.toPrecision(3)));
+}
+function boolText(v) { if (typeof v === 'boolean') return v ? 'yes' : 'no'; return v === null || v === undefined || v === '' ? '—' : String(v); }
+function cleanPoints(arr) {
+  if (!Array.isArray(arr)) return [];
+  return arr.map(p => [num(p && p[0]), num(p && p[1])]).filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]))
+    .sort((a, b) => a[0] - b[0]);
+}
+function deepCopyPoints(pts) { return cleanPoints(pts).map(p => [p[0], p[1]]); }
+
+async function fetchJSON(url, opts) {
+  const res = await fetch(url, opts);
+  if (!res.ok) {
+    let txt = '';
+    try { txt = await res.text(); } catch (e) { /* ignore */ }
+    throw new Error(url + ' — HTTP ' + res.status + (txt ? ': ' + txt.slice(0, 300) : ''));
+  }
+  return res.json();
+}
+async function fetchText(url) {
+  const res = await fetch(url);
+  if (!res.ok) {
+    let txt = '';
+    try { txt = await res.text(); } catch (e) { /* ignore */ }
+    throw new Error(url + ' — HTTP ' + res.status + (txt ? ': ' + txt.slice(0, 300) : ''));
+  }
+  return res.text();
+}
+function setStatus(el, text, kind) {
+  if (!el) return;
+  el.className = 'status-box' + (kind ? ' ' + kind : '');
+  el.textContent = text || '';
+  el.style.display = text ? '' : 'none';
+}
+function colorForType(name, idx) {
+  if (name) {
+    const key = String(name).toLowerCase();
+    if (TYPE_COLORS[key]) return TYPE_COLORS[key];
+    for (const k of Object.keys(TYPE_COLORS)) if (key.indexOf(k) !== -1) return TYPE_COLORS[k];
+    let h = 0; for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
+    return PALETTE[h % PALETTE.length];
+  }
+  return PALETTE[(idx || 0) % PALETTE.length];
+}
+function hexToRgb(hex) {
+  const h = hex.replace('#', '');
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+}
+function rgbStr(rgb) { return 'rgb(' + rgb.map(v => Math.round(clamp(v, 0, 255))).join(',') + ')'; }
+function lerpRgb(a, b, t) { return rgbStr([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]); }
+const GEN_STOPS = [[0, [49, 54, 149]], [0.25, [116, 173, 209]], [0.5, [224, 243, 248]], [0.75, [254, 224, 144]], [0.92, [244, 109, 67]], [1, [165, 0, 38]]];
+function generationColor(t) {
+  t = clamp(t || 0, 0, 1);
+  for (let i = 1; i < GEN_STOPS.length; i++) {
+    if (t <= GEN_STOPS[i][0]) {
+      const p = (t - GEN_STOPS[i - 1][0]) / Math.max(1e-12, GEN_STOPS[i][0] - GEN_STOPS[i - 1][0]);
+      return lerpRgb(GEN_STOPS[i - 1][1], GEN_STOPS[i][1], p);
+    }
+  }
+  return rgbStr(GEN_STOPS[GEN_STOPS.length - 1][1]);
+}
+function divergingColor(z) {
+  const t = clamp((z || 0) / 2, -1, 1);
+  if (t < 0) return lerpRgb([255, 255, 255], [33, 102, 172], -t);
+  return lerpRgb([255, 255, 255], [178, 24, 43], t);
+}
+
+/* ---------- canvas chart helper ---------- */
+function niceTicks(min, max, count) {
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return [];
+  if (min === max) { min -= 1; max += 1; }
+  if (min > max) { const t = min; min = max; max = t; }
+  const span = max - min;
+  const step0 = span / Math.max(1, count || 5);
+  const mag = Math.pow(10, Math.floor(Math.log10(step0)));
+  const norm = step0 / mag;
+  let step;
+  if (norm < 1.5) step = 1 * mag; else if (norm < 3.5) step = 2 * mag; else if (norm < 7.5) step = 5 * mag; else step = 10 * mag;
+  const ticks = [];
+  for (let v = Math.ceil(min / step) * step; v <= max + 1e-12; v += step) ticks.push(parseFloat(v.toPrecision(12)));
+  return ticks;
+}
+
+/* series: [{label,color,points:[[x,y]],visible}] ; opts: {xLabel,yLabel,logY,hoverX,small} */
+function drawChart(canvas, series, opts) {
+  if (!canvas) return null;
+  opts = opts || {};
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = Math.round(canvas.clientWidth || canvas.width || 900);
+  const cssH = Math.round(canvas.clientHeight || Math.round((canvas.width || 900) * 0.4) || 320);
+  if (canvas.width !== cssW * dpr) canvas.width = cssW * dpr;
+  if (canvas.height !== cssH * dpr) canvas.height = cssH * dpr;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cssW, cssH);
+  ctx.font = opts.small ? '10px sans-serif' : '12px sans-serif';
+
+  const padL = opts.small ? 38 : 56, padR = 14, padT = 14, padB = opts.small ? 28 : 38;
+  const plotW = Math.max(10, cssW - padL - padR), plotH = Math.max(10, cssH - padT - padB);
+  const vis = (series || []).filter(s => s && s.visible !== false && Array.isArray(s.points) && s.points.length);
+  let xMin = Infinity, xMax = -Infinity, yMin = Infinity, yMax = -Infinity;
+  vis.forEach(s => s.points.forEach(p => {
+    if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) return;
+    xMin = Math.min(xMin, p[0]); xMax = Math.max(xMax, p[0]);
+    const yv = opts.logY ? (p[1] > 0 ? Math.log10(p[1]) : null) : p[1];
+    if (yv !== null && Number.isFinite(yv)) { yMin = Math.min(yMin, yv); yMax = Math.max(yMax, yv); }
+  }));
+  ctx.strokeStyle = '#b9c4d0'; ctx.fillStyle = '#5d6b7a'; ctx.lineWidth = 1;
+  if (!Number.isFinite(xMin)) {
+    ctx.fillStyle = '#8593a3'; ctx.textAlign = 'center';
+    ctx.fillText('No data', cssW / 2, cssH / 2);
+    canvas._geom = { cssW, cssH, padL, padR, padT, padB, plotW, plotH, xMin: 0, xMax: 1, yMin: 0, yMax: 1 };
+    return canvas._geom;
+  }
+  if (xMin === xMax) { xMin -= 1; xMax += 1; }
+  if (yMin === yMax) { yMin -= 1; yMax += 1; }
+  const yPad = (yMax - yMin) * 0.08; yMin -= yPad; yMax += yPad;
+  const X = x => padL + ((x - xMin) / (xMax - xMin)) * plotW;
+  const Y = yv => padT + (1 - ((yv - yMin) / (yMax - yMin))) * plotH;
+  const toY = y => opts.logY ? (y > 0 ? Math.log10(y) : null) : y;
+
+  /* gridlines + ticks */
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  niceTicks(xMin, xMax, opts.small ? 4 : 6).forEach(tx => {
+    ctx.strokeStyle = '#eef1f5'; ctx.beginPath(); ctx.moveTo(X(tx), padT); ctx.lineTo(X(tx), padT + plotH); ctx.stroke();
+    ctx.fillStyle = '#5d6b7a'; ctx.fillText(fmtTick(tx), X(tx), padT + plotH + 4);
+  });
+  ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  let yTicks;
+  if (opts.logY) {
+    yTicks = [];
+    for (let e = Math.ceil(yMin); e <= Math.floor(yMax); e++) yTicks.push(e);
+    if (!yTicks.length) yTicks = [yMin, yMax];
+  } else yTicks = niceTicks(yMin, yMax, opts.small ? 4 : 6);
+  yTicks.forEach(ty => {
+    ctx.strokeStyle = '#eef1f5'; ctx.beginPath(); ctx.moveTo(padL, Y(ty)); ctx.lineTo(padL + plotW, Y(ty)); ctx.stroke();
+    ctx.fillStyle = '#5d6b7a';
+    ctx.fillText(opts.logY ? fmtTick(Math.pow(10, ty)) : fmtTick(ty), padL - 6, Y(ty));
+  });
+  /* axes */
+  ctx.strokeStyle = '#8a99aa'; ctx.beginPath();
+  ctx.moveTo(padL, padT); ctx.lineTo(padL, padT + plotH); ctx.lineTo(padL + plotW, padT + plotH); ctx.stroke();
+  if (opts.xLabel) { ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.fillStyle = '#334155'; ctx.fillText(opts.xLabel, padL + plotW / 2, cssH - 2); }
+  if (opts.yLabel) {
+    ctx.save(); ctx.translate(13, padT + plotH / 2); ctx.rotate(-Math.PI / 2);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#334155'; ctx.fillText(opts.yLabel, 0, 0); ctx.restore();
+  }
+  /* lines */
+  vis.forEach(s => {
+    ctx.strokeStyle = s.color || PALETTE[0]; ctx.lineWidth = opts.small ? 1.8 : 2.2; ctx.lineJoin = 'round'; ctx.beginPath();
+    let pen = false;
+    s.points.forEach(p => {
+      const yv = toY(p[1]);
+      if (!Number.isFinite(p[0]) || yv === null || !Number.isFinite(yv)) { pen = false; return; }
+      const px = X(p[0]), py = Y(yv);
+      if (!pen) { ctx.moveTo(px, py); pen = true; } else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+    if (opts.small && s.points.length <= 40) {
+      ctx.fillStyle = s.color || PALETTE[0];
+      s.points.forEach(p => { const yv = toY(p[1]); if (yv !== null && Number.isFinite(yv)) { ctx.beginPath(); ctx.arc(X(p[0]), Y(yv), 2.4, 0, 6.2832); ctx.fill(); } });
+    }
+  });
+  if (opts.hoverX !== null && opts.hoverX !== undefined && Number.isFinite(opts.hoverX) && opts.hoverX >= xMin && opts.hoverX <= xMax) {
+    ctx.strokeStyle = '#334155'; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.moveTo(X(opts.hoverX), padT); ctx.lineTo(X(opts.hoverX), padT + plotH); ctx.stroke(); ctx.setLineDash([]);
+  }
+  const geom = { cssW, cssH, padL, padR, padT, padB, plotW, plotH, xMin, xMax, yMin, yMax };
+  canvas._geom = geom;
+  return geom;
+}
+
+/* ---------- progress helpers (jobs) ---------- */
+function stageLabel(stage) {
+  if (!stage) return '—';
+  const map = { queued: 'Queued', setup: 'Setup', screening: 'Screening', running: 'Running', importing: 'Importing', done: 'Done', failed: 'Failed' };
+  return map[String(stage).toLowerCase()] || String(stage);
+}
+function isTerminalStatus(status) {
+  return ['done', 'completed', 'complete', 'failed', 'error', 'cancelled', 'canceled'].indexOf(String(status || '').toLowerCase()) !== -1;
+}
+function isActiveJob(job) {
+  if (!job) return false;
+  if (isTerminalStatus(job.status)) return false;
+  const st = String(job.status || '').toLowerCase();
+  if (['queued', 'running', 'pending', 'created', 'in progress', 'in_progress'].indexOf(st) !== -1) return true;
+  const stage = String((job.progress && job.progress.stage) || '').toLowerCase();
+  return ['queued', 'setup', 'screening', 'running', 'importing'].indexOf(stage) !== -1;
+}
+function etaText(progress, status) {
+  const stage = progress && progress.stage ? String(progress.stage).toLowerCase() : '';
+  const st = String(status || '').toLowerCase();
+  if (stage === 'done' || st === 'done' || st === 'completed' || st === 'complete') return 'done';
+  if (stage === 'failed' || st === 'failed' || st === 'error') return 'failed';
+  const eta = progress ? progress.eta_seconds : null;
+  if (eta === null || eta === undefined || !Number.isFinite(Number(eta))) return 'estimating duration…';
+  const minutes = Math.round(Number(eta) / 60);
+  if (minutes >= 60) return '≈ ' + Math.floor(minutes / 60) + ' h ' + (minutes % 60) + ' min remaining';
+  return '≈ ' + minutes + ' min remaining';
+}
+function elapsedText(seconds) {
+  if (seconds === null || seconds === undefined || !Number.isFinite(Number(seconds))) return 'elapsed —';
+  const s = Math.round(Number(seconds));
+  if (s < 60) return s + ' s elapsed';
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + ' min ' + (s % 60) + ' s elapsed';
+  return Math.floor(m / 60) + ' h ' + (m % 60) + ' min elapsed';
+}
+function resourceBarHTML(label, value, limit) {
+  if (limit === null || limit === undefined || !Number.isFinite(Number(limit)) || Number(limit) <= 0) {
+    return value !== null && value !== undefined ? '<div class="resource-row"><span>' + esc(label) + '</span><span>' + esc(fmt(value, 2)) + ' GB</span></div>' : '';
+  }
+  const lim = Number(limit);
+  const frac = (value === null || value === undefined || !Number.isFinite(Number(value))) ? 0 : clamp(Number(value) / lim, 0, 1);
+  const over = frac > 0.85;
+  const valTxt = (value === null || value === undefined || !Number.isFinite(Number(value))) ? '—' : fmt(value, 2);
+  return '<div class="resource-row"><span>' + esc(label) + '</span>' +
+    '<span class="progress-track small resource-track' + (over ? ' over-limit' : '') + '" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(frac * 100) + '">' +
+    '<span class="progress-fill' + (over ? ' over-limit' : '') + '" style="width:' + (frac * 100).toFixed(1) + '%"></span></span>' +
+    '<span class="resource-val">' + valTxt + ' / ' + fmt(lim, Number.isInteger(lim) ? 0 : 2) + ' GB</span></div>';
+}
+function progressBlockHTML(progress, resources, status) {
+  if (!progress && !resources) return '<span class="muted">No progress information reported.</span>';
+  const stage = progress ? progress.stage : status;
+  const fraction = progress ? progress.fraction : null;
+  const indeterminate = fraction === null || fraction === undefined || !Number.isFinite(Number(fraction));
+  const pct = indeterminate ? 100 : clamp(Number(fraction), 0, 1) * 100;
+  let html = '<div class="progress-block">';
+  html += '<div class="progress-label-row"><span class="stage-label">' + esc(stageLabel(stage)) + '</span><span class="eta-label">' + esc(etaText(progress, status)) + '</span></div>';
+  html += '<div class="progress-track' + (indeterminate ? ' indeterminate' : '') + '" role="progressbar" aria-valuemin="0" aria-valuemax="100"' +
+    (indeterminate ? ' aria-valuetext="' + esc(stageLabel(stage)) + '"' : ' aria-valuenow="' + Math.round(pct) + '"') + '>' +
+    '<span class="progress-fill" style="width:' + pct.toFixed(1) + '%"></span></div>';
+  if (progress && progress.detail) html += '<div class="progress-detail muted">' + esc(progress.detail) + '</div>';
+  const bits = [];
+  if (progress && progress.elapsed_seconds !== null && progress.elapsed_seconds !== undefined) bits.push(esc(elapsedText(progress.elapsed_seconds)));
+  if (progress && progress.queue_position !== null && progress.queue_position !== undefined) bits.push('Queue position: ' + esc(progress.queue_position));
+  if (resources && resources.cores !== null && resources.cores !== undefined) bits.push(esc(resources.cores) + ' CPU cores');
+  if (bits.length) html += '<div class="progress-meta muted">' + bits.join(' &nbsp;·&nbsp; ') + '</div>';
+  /* second bar: elapsed vs estimated total */
+  if (progress && progress.eta_seconds !== null && progress.eta_seconds !== undefined && Number.isFinite(Number(progress.eta_seconds)) &&
+      progress.elapsed_seconds !== null && progress.elapsed_seconds !== undefined && Number.isFinite(Number(progress.elapsed_seconds)) &&
+      String(progress.stage || '').toLowerCase() !== 'done') {
+    const el = Number(progress.elapsed_seconds), eta = Number(progress.eta_seconds);
+    const total = el + eta;
+    const frac2 = total > 0 ? clamp(el / total, 0, 1) : 0;
+    html += '<div class="progress-label-row second-row"><span>Elapsed vs estimated total</span><span>' + esc(elapsedText(el)) + ' of ≈ ' + esc(elapsedText(total).replace(' elapsed', '')) + '</span></div>';
+    html += '<div class="progress-track small" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(frac2 * 100) + '"><span class="progress-fill elapsed-fill" style="width:' + (frac2 * 100).toFixed(1) + '%"></span></div>';
+  }
+  if (resources) {
+    const mem = resourceBarHTML('Memory (RSS)', resources.rss_gb, resources.mem_limit_gb);
+    const disk = resourceBarHTML('Disk', resources.disk_gb, resources.disk_limit_gb);
+    if (mem || disk) html += '<div class="resource-bars">' + mem + disk + '</div>';
+  }
+  html += '</div>';
+  return html;
+}
+function progressMiniHTML(job) {
+  const progress = job && job.progress;
+  if (!progress) return '<span class="muted">—</span>';
+  const fraction = progress.fraction;
+  const indeterminate = fraction === null || fraction === undefined || !Number.isFinite(Number(fraction));
+  const pct = indeterminate ? 100 : clamp(Number(fraction), 0, 1) * 100;
+  return '<div class="progress-mini">' +
+    '<div class="progress-track small' + (indeterminate ? ' indeterminate' : '') + '" role="progressbar" aria-valuemin="0" aria-valuemax="100"><span class="progress-fill" style="width:' + pct.toFixed(1) + '%"></span></div>' +
+    '<div class="progress-mini-text"><span>' + esc(stageLabel(progress.stage || job.status)) + '</span><span class="muted">' + esc(etaText(progress, job.status)) + '</span></div></div>';
+}
+function statusBadge(status) {
+  const st = String(status || '—');
+  return '<span class="badge ' + esc(st.toLowerCase().replace(/[^a-z]+/g, '-')) + '">' + esc(st) + '</span>';
+}
+function metaTableHTML(rows) {
+  const body = rows.filter(r => r[1] !== null && r[1] !== undefined && r[1] !== '')
+    .map(r => '<tr><th scope="row">' + esc(r[0]) + '</th><td>' + r[1] + '</td></tr>').join('');
+  return '<table class="meta"><tbody>' + body + '</tbody></table>';
+}
+
+/* ---------- router ---------- */
+function parseRoute() {
+  let hash = location.hash || '#/';
+  if (hash.charAt(0) === '#') hash = hash.slice(1);
+  if (hash.charAt(0) !== '/') hash = '/' + hash;
+  const qIdx = hash.indexOf('?');
+  const path = qIdx >= 0 ? hash.slice(0, qIdx) : hash;
+  const query = new URLSearchParams(qIdx >= 0 ? hash.slice(qIdx + 1) : '');
+  const parts = path.split('/').filter(Boolean).map(p => { try { return decodeURIComponent(p); } catch (e) { return p; } });
+  return { parts, query, path };
+}
+function setActiveNav(key) {
+  $$('.main-nav a').forEach(a => a.classList.toggle('active', a.getAttribute('data-nav') === key));
+}
+async function router() {
+  clearTimers();
+  const app = $('#app');
+  if (!app) return;
+  const route = parseRoute();
+  const parts = route.parts;
+  app.innerHTML = '<div class="loading-card">Loading…</div>';
+  try {
+    if (parts.length === 0 || (parts.length === 1 && parts[0] === 'home')) { setActiveNav('home'); await renderHome(app); }
+    else if (parts[0] === 'results') { setActiveNav('results'); await renderResults(app); }
+    else if (parts[0] === 'run' && parts[1]) { setActiveNav('results'); await renderRun(app, parts[1]); }
+    else if (parts[0] === 'compare') { setActiveNav('compare'); await renderCompare(app, route.query); }
+    else if (parts[0] === 'model') { setActiveNav('model'); await renderModel(app); }
+    else if (parts[0] === 'jobs' && parts[1]) { setActiveNav('jobs'); await renderJob(app, parts[1]); }
+    else if (parts[0] === 'job' && parts[1]) { setActiveNav('jobs'); await renderJob(app, parts[1]); }
+    else if (parts[0] === 'jobs') { setActiveNav('jobs'); await renderJobs(app); }
+    else { setActiveNav('home'); await renderHome(app); }
+  } catch (err) {
+    app.innerHTML = '<div class="card"><h1>Something went wrong</h1><div class="status-box error">' + esc(err && err.message ? err.message : err) + '</div><p><a href="#/">&larr; Back to run builder</a></p></div>';
+  }
+  if (app.focus) { try { app.focus(); } catch (e) { /* ignore */ } }
+}
+
+/* ---------- 1. Home / run builder ---------- */
+let cacheParams = null, cacheCurves = null, cacheTreatments = [], cacheArrangements = [];
+const FALLBACK_CURVES = {
+  TLR: { none: { SS: [[0, 0]], TC: [[0, 0]] } },
+  BCR: { none: { SS: [[0, 0]], TC: [[0, 0]] } },
+  NIK: { baseline: { SS: [[0, 1]], TC: [[0, 1]] } }
+};
+function normalizeCurvePresets(raw) {
+  const out = {};
+  ['TLR', 'BCR', 'NIK'].forEach(curve => {
+    const node = raw && raw[curve];
+    let map = null;
+    if (node && (node.SS || node.TC)) map = { default: node };
+    else if (node && typeof node === 'object') map = node;
+    if (!map) { out[curve] = JSON.parse(JSON.stringify(FALLBACK_CURVES[curve])); return; }
+    const cleaned = {};
+    Object.keys(map).forEach(name => {
+      const p = map[name] || {};
+      cleaned[name] = {
+        SS: cleanPoints(p.SS).length ? cleanPoints(p.SS) : deepCopyPoints(FALLBACK_CURVES[curve][Object.keys(FALLBACK_CURVES[curve])[0]].SS),
+        TC: cleanPoints(p.TC).length ? cleanPoints(p.TC) : deepCopyPoints(FALLBACK_CURVES[curve][Object.keys(FALLBACK_CURVES[curve])[0]].TC)
+      };
+    });
+    out[curve] = Object.keys(cleaned).length ? cleaned : JSON.parse(JSON.stringify(FALLBACK_CURVES[curve]));
+  });
+  return out;
+}
+function deriveStromalTypes(arrangements) {
+  const found = [];
+  (arrangements || []).forEach(a => {
+    const push = t => { if (typeof t === 'string' && t && found.indexOf(t) === -1) found.push(t); };
+    if (Array.isArray(a.types)) a.types.forEach(push);
+    if (Array.isArray(a.stromal_types)) a.stromal_types.forEach(push);
+    if (Array.isArray(a.points)) a.points.forEach(p => { if (Array.isArray(p) && typeof p[3] === 'string') push(p[3]); });
+  });
+  return found.length ? found : DEFAULT_STROMAL_TYPES.slice();
+}
+
+async function renderHome(app) {
+  cacheCurves = JSON.parse(JSON.stringify(FALLBACK_CURVES));
+  const customPoints = [];
+  const editors = {};
+
+  app.innerHTML =
+    '<div class="page-head"><h1>New run</h1><p class="subtitle">Configure a bulk or spatial B-cell lymphoma simulation, choose signalling curves and treatment, then submit.</p></div>' +
+    '<form id="builderForm" novalidate>' +
+
+    '<section class="card"><h2>Run parameters</h2><div class="grid-form">' +
+      '<label class="field"><span class="lbl">Job name</span><input type="text" id="jobName" placeholder="Optional name for this run"></label>' +
+      '<div class="field"><span class="lbl">Mode</span><div class="radio-group">' +
+        '<label><input type="radio" name="mode" value="bulk" checked> Bulk</label>' +
+        '<label><input type="radio" name="mode" value="spatial"> Spatial</label></div></div>' +
+      '<label class="field"><span class="lbl">Founders (n_founders)</span><input type="number" id="nFounders" value="100" min="1" step="1"></label>' +
+      '<div class="field"><span class="lbl">Division CV (divCV)</span><select id="divCVSel">' +
+        '<option value="0">0</option><option value="0.072" selected>0.072</option><option value="custom">Custom…</option></select>' +
+        '<span id="divCVCustWrap" class="hidden-section"><input type="number" id="divCVCustom" value="0.072" step="any" min="0" style="margin-top:6px"></span></div>' +
+      '<label class="field"><span class="lbl">Duration (duration_h, hours)</span><input type="number" id="durationH" value="72" min="0" step="any"></label>' +
+      '<label class="field"><span class="lbl">Seed</span><input type="number" id="seed" value="1" step="1"></label>' +
+      '<label class="field"><span class="lbl">CPU cores</span>' +
+        '<input type="number" id="cores" value="8" min="1" max="16" step="1">' +
+        '<span class="field-hint">Server enforces a hard cap and leaves cores free for other users.</span></label>' +
+    '</div></section>' +
+
+    '<section class="card"><h2>Signalling curves</h2>' +
+      '<p class="muted">Each curve has SS and TC sub-curves. Pick a preset or edit points (time in minutes, value). Defaults: TLR = none, BCR = none, NIK = baseline.</p>' +
+      '<div id="curveEditors"></div></section>' +
+
+    '<section class="card"><h2>Treatment</h2><div class="grid-form">' +
+      '<label class="field"><span class="lbl">Treatment preset</span><select id="treatmentPreset"><option value="">None / custom targets</option></select></label>' +
+      '<label class="field"><span class="lbl">Name</span><input type="text" id="treatName" placeholder="Treatment name"></label>' +
+      '<label class="field"><span class="lbl">Start (start_h, hours)</span><input type="number" id="treatStart" value="0" step="any"></label>' +
+    '</div><h3>Targets</h3><div id="treatmentTargets"></div>' +
+      '<div class="btn-row"><button type="button" id="addTargetBtn">+ Add target</button></div></section>' +
+
+    '<section class="card hidden-section" id="spatialSection"><h2>Spatial arrangement</h2>' +
+      '<div class="radio-group" style="margin-bottom:12px">' +
+        '<label><input type="radio" name="arrKind" value="preset" checked> Preset arrangement</label>' +
+        '<label><input type="radio" name="arrKind" value="custom"> Custom arrangement</label></div>' +
+      '<div id="arrPresetWrap"><label class="field" style="max-width:520px"><span class="lbl">Arrangement preset</span><select id="arrPreset"><option value="">(loading…)</option></select></label>' +
+        '<p class="muted" id="arrPresetDesc" style="margin-top:8px"></p></div>' +
+      '<div id="arrCustomWrap" class="hidden-section">' +
+        '<div class="grid-form" style="margin-bottom:12px">' +
+          '<div class="field"><span class="lbl">Dimensions</span><div class="radio-group"><label><input type="radio" name="arrDim" value="2" checked> 2D</label><label><input type="radio" name="arrDim" value="3"> 3D</label></div></div>' +
+          '<label class="field"><span class="lbl">Stromal cell type to place</span><select id="stromalType"></select></label>' +
+        '</div>' +
+        '<div id="zWrap" class="z-slider-row hidden-section" style="margin-bottom:10px"><label for="zSlider" style="font-weight:600;font-size:13px">z layer</label>' +
+          '<input type="range" id="zSlider" min="-300" max="300" value="0" step="5"><span id="zVal" class="frame-display">0 µm</span></div>' +
+        '<div class="spatial-canvas-wrap"><canvas id="spatialCanvas" class="spatial-canvas" width="440" height="440"></canvas>' +
+          '<span class="muted" style="font-size:12.5px">Domain −300…300 µm in x and y. Click to place a point of the selected type' + ('' ) + '.</span></div>' +
+        '<h3>Placed points (<span id="pointsCount">0</span>)</h3><ul id="pointsList" class="points-list"></ul>' +
+        '<div class="btn-row"><button type="button" id="clearPoints" class="danger-ghost">Clear all points</button></div>' +
+      '</div></section>' +
+
+    '<section class="card"><h2>Submit</h2><div id="builderStatus" class="status-box" style="display:none"></div>' +
+      '<div class="btn-row" style="margin-top:0"><button type="submit" id="submitJob" class="primary">Submit run</button>' +
+      '<span class="muted">POSTs to <code>/api/jobs</code> then opens the job view.</span></div></section>' +
+
+    '</form>';
+
+  const statusEl = $('#builderStatus');
+
+  /* --- curve editors --- */
+  function drawPreview(editor) {
+    drawChart(editor.canvas, [{ label: editor.curve + ' ' + editor.sub, color: editor.curve === 'NIK' ? '#1b7a6e' : '#24507a', points: cleanPoints(editor.points), visible: true }],
+      { small: true, xLabel: 't (min)', yLabel: 'value' });
+  }
+  function renderEditorRows(editor) {
+    editor.tbody.innerHTML = editor.points.map((p, i) =>
+      '<tr><td><input type="number" step="any" class="pt-t" value="' + esc(p[0]) + '" aria-label="t_min"></td>' +
+      '<td><input type="number" step="any" class="pt-v" value="' + esc(p[1]) + '" aria-label="value"></td>' +
+      '<td><button type="button" class="small danger-ghost pt-del" data-i="' + i + '">Remove</button></td></tr>').join('');
+    $$('.pt-t', editor.tbody).forEach((inp, i) => inp.addEventListener('input', () => { editor.points[i][0] = num(inp.value, 0); drawPreview(editor); }));
+    $$('.pt-v', editor.tbody).forEach((inp, i) => inp.addEventListener('input', () => { editor.points[i][1] = num(inp.value, 0); drawPreview(editor); }));
+    $$('.pt-del', editor.tbody).forEach(btn => btn.addEventListener('click', () => {
+      editor.points.splice(Number(btn.getAttribute('data-i')), 1);
+      if (!editor.points.length) editor.points = [[0, 0]];
+      renderEditorRows(editor); drawPreview(editor);
+    }));
+  }
+  function setEditorPoints(editor, pts) { editor.points = cleanPoints(pts).length ? deepCopyPoints(pts) : [[0, 0]]; renderEditorRows(editor); drawPreview(editor); }
+  function applyCurvePreset(editor, presetName) {
+    const map = cacheCurves && cacheCurves[editor.curve];
+    if (map && map[presetName]) setEditorPoints(editor, map[presetName][editor.sub]);
+  }
+  function createCurveEditor(curve, sub) {
+    const wrap = document.createElement('div');
+    wrap.className = 'curve-sub';
+    wrap.innerHTML =
+      '<div class="sub-label">' + esc(sub) + '</div>' +
+      '<div class="curve-sub-head"><label class="field"><span class="lbl">Preset</span><select class="curve-preset"></select></label></div>' +
+      '<canvas class="curve-preview" width="520" height="220"></canvas>' +
+      '<div class="points-table-wrap"><table class="mini"><thead><tr><th>t_min</th><th>value</th><th></th></tr></thead><tbody class="points-body"></tbody></table></div>' +
+      '<div class="btn-row"><button type="button" class="small add-point">+ Add point</button></div>';
+    const editor = { curve, sub, points: [[0, 0]], presetSel: $('.curve-preset', wrap), tbody: $('.points-body', wrap), canvas: $('canvas', wrap) };
+    editor.presetSel.addEventListener('change', () => applyCurvePreset(editor, editor.presetSel.value));
+    $('.add-point', wrap).addEventListener('click', () => {
+      const last = editor.points[editor.points.length - 1] || [0, 0];
+      editor.points.push([last[0] + 10, last[1]]);
+      renderEditorRows(editor); drawPreview(editor);
+    });
+    editors[curve + ':' + sub] = editor;
+    return wrap;
+  }
+  const curveHost = $('#curveEditors');
+  ['TLR', 'BCR', 'NIK'].forEach(curve => {
+    const card = document.createElement('div');
+    card.className = 'curve-card';
+    card.innerHTML = '<h3><span class="curve-code">' + curve + '</span> curve</h3><div class="curve-subs"></div>';
+    const subs = $('.curve-subs', card);
+    subs.appendChild(createCurveEditor(curve, 'SS'));
+    subs.appendChild(createCurveEditor(curve, 'TC'));
+    curveHost.appendChild(card);
+  });
+  function populateCurvePresets() {
+    Object.keys(editors).forEach(key => {
+      const editor = editors[key];
+      const map = cacheCurves[editor.curve] || {};
+      const names = Object.keys(map);
+      editor.presetSel.innerHTML = names.map(n => '<option value="' + esc(n) + '">' + esc(n) + '</option>').join('');
+      let desired = editor.curve === 'NIK' ? 'baseline' : 'none';
+      if (names.indexOf(desired) === -1) desired = names[0] || '';
+      if (desired) { editor.presetSel.value = desired; applyCurvePreset(editor, desired); }
+    });
+  }
+  populateCurvePresets();
+
+  /* --- treatment targets --- */
+  function paramOptionsHTML(selected) {
+    let html = '<option value="">Select parameter…</option>';
+    const names = (cacheParams || []).map(p => p && p.name).filter(Boolean);
+    names.forEach(n => { html += '<option value="' + esc(n) + '"' + (n === selected ? ' selected' : '') + '>' + esc(n) + '</option>'; });
+    if (selected && names.indexOf(selected) === -1) html += '<option value="' + esc(selected) + '" selected>' + esc(selected) + '</option>';
+    return html;
+  }
+  function addTreatmentRow(param, mult) {
+    const host = $('#treatmentTargets');
+    const row = document.createElement('div');
+    row.className = 'target-row';
+    row.innerHTML = '<select class="param-select" aria-label="Parameter">' + paramOptionsHTML(param || '') + '</select>' +
+      '<input type="number" step="any" class="param-mult" value="' + esc(mult === undefined ? 1 : mult) + '" aria-label="Multiplier">' +
+      '<button type="button" class="small danger-ghost del-target">Remove</button>';
+    $('.del-target', row).addEventListener('click', () => {
+      row.remove();
+      if (!$$('.target-row', host).length) addTreatmentRow('', 1);
+    });
+    host.appendChild(row);
+  }
+  function populateTreatmentParamSelects() {
+    $$('.target-row .param-select').forEach(sel => { const cur = sel.value; sel.innerHTML = paramOptionsHTML(cur); sel.value = cur; });
+  }
+  addTreatmentRow('', 1);
+  $('#addTargetBtn').addEventListener('click', () => addTreatmentRow('', 1));
+  $('#treatmentPreset').addEventListener('change', e => {
+    const name = e.target.value;
+    const preset = (cacheTreatments || []).find(t => t && t.name === name);
+    if (!preset) return;
+    if (preset.start_h !== null && preset.start_h !== undefined) $('#treatStart').value = preset.start_h;
+    $('#treatName').value = preset.name || '';
+    $('#treatmentTargets').innerHTML = '';
+    const targets = Array.isArray(preset.targets) ? preset.targets : [];
+    if (targets.length) targets.forEach(t => addTreatmentRow(Array.isArray(t) ? t[0] : '', Array.isArray(t) ? t[1] : 1));
+    else addTreatmentRow('', 1);
+  });
+
+  /* --- mode / divCV / spatial toggles --- */
+  function currentMode() { const r = $('input[name="mode"]:checked'); return r ? r.value : 'bulk'; }
+  $$('input[name="mode"]').forEach(r => r.addEventListener('change', () => {
+    $('#spatialSection').classList.toggle('hidden-section', currentMode() !== 'spatial');
+    drawSpatial();
+  }));
+  $('#divCVSel').addEventListener('change', e => {
+    $('#divCVCustWrap').classList.toggle('hidden-section', e.target.value !== 'custom');
+  });
+  function currentArrKind() { const r = $('input[name="arrKind"]:checked'); return r ? r.value : 'preset'; }
+  function currentDim() { const r = $('input[name="arrDim"]:checked'); return r ? Number(r.value) : 2; }
+  $$('input[name="arrKind"]').forEach(r => r.addEventListener('change', () => {
+    const custom = currentArrKind() === 'custom';
+    $('#arrPresetWrap').classList.toggle('hidden-section', custom);
+    $('#arrCustomWrap').classList.toggle('hidden-section', !custom);
+    drawSpatial();
+  }));
+  $$('input[name="arrDim"]').forEach(r => r.addEventListener('change', () => {
+    $('#zWrap').classList.toggle('hidden-section', currentDim() !== 3);
+    drawSpatial();
+  }));
+  $('#zSlider').addEventListener('input', e => { $('#zVal').textContent = e.target.value + ' µm'; drawSpatial(); });
+  $('#stromalType').innerHTML = DEFAULT_STROMAL_TYPES.map(t => '<option value="' + esc(t) + '">' + esc(t) + '</option>').join('');
+
+  /* --- spatial canvas --- */
+  function drawSpatial() {
+    const canvas = $('#spatialCanvas');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const W = canvas.width, H = canvas.height;
+    const X = x => ((x + 300) / 600) * W;
+    const Y = y => ((300 - y) / 600) * H;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#fbfcfd'; ctx.fillRect(0, 0, W, H);
+    ctx.font = '11px sans-serif';
+    for (let v = -300; v <= 300; v += 100) {
+      ctx.strokeStyle = v === 0 ? '#b9c4d0' : '#e4e9ef'; ctx.lineWidth = v === 0 ? 1.4 : 1;
+      ctx.beginPath(); ctx.moveTo(X(v), 0); ctx.lineTo(X(v), H); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, Y(v)); ctx.lineTo(W, Y(v)); ctx.stroke();
+      ctx.fillStyle = '#8593a3'; ctx.textAlign = 'center'; ctx.fillText(String(v), X(v), H - 4);
+      ctx.textAlign = 'left'; ctx.fillText(String(v), 4, Y(v) - 3);
+    }
+    ctx.strokeStyle = '#8a99aa'; ctx.strokeRect(0.5, 0.5, W - 1, H - 1);
+    customPoints.forEach(p => {
+      ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), 6, 0, 6.2832);
+      ctx.fillStyle = colorForType(p[3]); ctx.fill();
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.6; ctx.stroke();
+    });
+    if (currentArrKind() === 'custom' && currentDim() === 3) {
+      ctx.fillStyle = '#334155'; ctx.textAlign = 'left';
+      ctx.fillText('z layer: ' + $('#zSlider').value + ' µm', 10, 18);
+    }
+  }
+  function renderPointsList() {
+    const ul = $('#pointsList');
+    $('#pointsCount').textContent = String(customPoints.length);
+    if (!customPoints.length) { ul.innerHTML = '<li class="muted">No points placed yet — click the canvas.</li>'; return; }
+    ul.innerHTML = customPoints.map((p, i) =>
+      '<li><span class="dot" style="background:' + esc(colorForType(p[3])) + '"></span><span>' + esc(p[3]) + ' at (' + p[0] + ', ' + p[1] + (currentDim() === 3 ? ', ' + p[2] : '') + ')</span><span class="spacer"></span>' +
+      '<button type="button" class="small danger-ghost" data-del="' + i + '">Delete</button></li>').join('');
+    $$('[data-del]', ul).forEach(b => b.addEventListener('click', () => { customPoints.splice(Number(b.getAttribute('data-del')), 1); renderPointsList(); drawSpatial(); }));
+  }
+  $('#spatialCanvas').addEventListener('click', e => {
+    const canvas = e.currentTarget;
+    const rect = canvas.getBoundingClientRect();
+    const px = (e.clientX - rect.left) * (canvas.width / rect.width);
+    const py = (e.clientY - rect.top) * (canvas.height / rect.height);
+    const x = clamp(Math.round((px / canvas.width) * 600 - 300), -300, 300);
+    const y = clamp(Math.round(300 - (py / canvas.height) * 600), -300, 300);
+    const z = currentDim() === 3 ? clamp(Number($('#zSlider').value) || 0, -300, 300) : 0;
+    customPoints.push([x, y, z, $('#stromalType').value || 'Tfh']);
+    renderPointsList(); drawSpatial();
+  });
+  $('#clearPoints').addEventListener('click', () => { customPoints.length = 0; renderPointsList(); drawSpatial(); });
+  $('#arrPreset').addEventListener('change', e => {
+    const a = (cacheArrangements || []).find(x => x && x.name === e.target.value);
+    $('#arrPresetDesc').textContent = a ? ([a.dim ? a.dim + 'D' : '', a.description || '', Array.isArray(a.points) ? a.points.length + ' points' : ''].filter(Boolean).join(' — ')) : '';
+  });
+  renderPointsList(); drawSpatial();
+
+  /* --- submit --- */
+  $('#builderForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = $('#submitJob');
+    try {
+      const nFounders = parseInt($('#nFounders').value, 10);
+      const durationH = num($('#durationH').value);
+      let cores = parseInt($('#cores').value, 10);
+      if (!Number.isFinite(cores)) cores = 8;
+      cores = clamp(Math.round(cores), 1, 16);
+      $('#cores').value = cores;
+      if (!Number.isFinite(nFounders) || nFounders < 1) throw new Error('n_founders must be a positive number.');
+      if (!Number.isFinite(durationH) || durationH <= 0) throw new Error('duration_h must be greater than zero.');
+      let divCV;
+      if ($('#divCVSel').value === 'custom') { divCV = num($('#divCVCustom').value); if (!Number.isFinite(divCV)) throw new Error('Custom divCV must be a number.'); }
+      else divCV = num($('#divCVSel').value, 0);
+
+      const curves = {};
+      ['TLR', 'BCR', 'NIK'].forEach(c => { curves[c] = { SS: cleanPoints(editors[c + ':SS'].points), TC: cleanPoints(editors[c + ':TC'].points) }; });
+
+      const targets = $$('.target-row').map(row => {
+        const p = $('.param-select', row).value;
+        return p ? [p, num($('.param-mult', row).value, 1)] : null;
+      }).filter(Boolean);
+
+      const mode = currentMode();
+      let arrangement;
+      if (mode === 'spatial') {
+        arrangement = currentArrKind() === 'custom'
+          ? { kind: 'custom', dim: currentDim(), points: customPoints.map(p => [p[0], p[1], p[2], p[3]]) }
+          : { kind: 'preset', preset: $('#arrPreset').value || '' };
+      } else arrangement = { kind: 'preset', preset: '' };
+
+      const payload = {
+        name: $('#jobName').value.trim(),
+        mode,
+        n_founders: nFounders,
+        divCV,
+        duration_h: durationH,
+        seed: parseInt($('#seed').value, 10) || 0,
+        cores,
+        curves,
+        treatment: { name: $('#treatName').value.trim(), start_h: num($('#treatStart').value, 0), targets },
+        arrangement
+      };
+      btn.disabled = true;
+      setStatus(statusEl, 'Submitting job…', 'info');
+      const data = await fetchJSON('/api/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      const id = data && (data.id !== undefined ? data.id : data.job_id);
+      if (id === undefined || id === null || id === '') throw new Error('Server accepted the job but returned no id: ' + JSON.stringify(data));
+      location.hash = '#/job/' + enc(id);
+    } catch (err) {
+      btn.disabled = false;
+      setStatus(statusEl, 'Could not submit job: ' + (err && err.message ? err.message : err), 'error');
+    }
+  });
+
+  /* --- load presets / params / treatments / arrangements --- */
+  const results = await Promise.allSettled([
+    fetchJSON('/api/model/parameters'),
+    fetchJSON('/api/curves/presets'),
+    fetchJSON('/api/treatments/presets'),
+    fetchJSON('/api/arrangements')
+  ]);
+  const errors = [];
+  if (results[0].status === 'fulfilled') { cacheParams = Array.isArray(results[0].value) ? results[0].value : []; populateTreatmentParamSelects(); }
+  else { cacheParams = []; errors.push('parameters: ' + results[0].reason.message); }
+  if (results[1].status === 'fulfilled') { cacheCurves = normalizeCurvePresets(results[1].value); populateCurvePresets(); }
+  else errors.push('curve presets: ' + results[1].reason.message);
+  if (results[2].status === 'fulfilled') {
+    cacheTreatments = Array.isArray(results[2].value) ? results[2].value : [];
+    const sel = $('#treatmentPreset');
+    sel.innerHTML = '<option value="">None / custom targets</option>' + cacheTreatments.map(t => '<option value="' + esc(t.name) + '">' + esc(t.name) + '</option>').join('');
+  } else errors.push('treatment presets: ' + results[2].reason.message);
+  if (results[3].status === 'fulfilled') {
+    cacheArrangements = Array.isArray(results[3].value) ? results[3].value : [];
+    const sel = $('#arrPreset');
+    sel.innerHTML = cacheArrangements.map(a => '<option value="' + esc(a.name) + '">' + esc(a.name) + '</option>').join('');
+    if (cacheArrangements.length) sel.dispatchEvent(new Event('change'));
+    const types = deriveStromalTypes(cacheArrangements);
+    $('#stromalType').innerHTML = types.map(t => '<option value="' + esc(t) + '">' + esc(t) + '</option>').join('');
+  } else errors.push('arrangements: ' + results[3].reason.message);
+
+  Object.keys(editors).forEach(k => drawPreview(editors[k]));
+  drawSpatial();
+  if (errors.length) setStatus(statusEl, 'Some preset data could not be loaded (defaults are in use):\n' + errors.join('\n'), 'error');
+}
+
+/* ---------- 2. Previous results ---------- */
+const compareSet = new Set();
+async function renderResults(app) {
+  app.innerHTML =
+    '<div class="page-head"><h1>Previous results</h1><p class="subtitle">Browse completed runs, filter by kind or condition, and select runs to compare.</p></div>' +
+    '<section class="card"><div class="toolbar">' +
+      '<label class="field grow"><span class="lbl">Search</span><input type="search" id="resSearch" placeholder="Title, slug, condition, treatment…"></label>' +
+      '<label class="field"><span class="lbl">Kind</span><select id="resKind"><option value="">All kinds</option><option value="bulk">bulk</option><option value="spatial">spatial</option></select></label>' +
+      '<label class="field"><span class="lbl">Condition</span><select id="resCondition"><option value="">All conditions</option></select></label>' +
+    '</div>' +
+    '<div class="btn-row" style="margin-top:0"><button id="compareBtn" class="primary" disabled>Compare selected</button><span id="compareCount" class="muted">0 selected</span></div>' +
+    '<div id="resStatus" class="status-box" style="display:none"></div>' +
+    '<div id="resTableWrap" class="table-wrap"><p class="muted">Loading results…</p></div></section>';
+
+  const statusEl = $('#resStatus');
+  let all = [];
+  function updateCompareBtn() {
+    $('#compareBtn').disabled = compareSet.size < 2;
+    $('#compareCount').textContent = compareSet.size + ' selected' + (compareSet.size === 1 ? ' (select at least 2 to compare)' : '');
+  }
+  $('#compareBtn').addEventListener('click', () => {
+    const slugs = Array.from(compareSet);
+    if (slugs.length < 2) return;
+    location.hash = '#/compare?runs=' + slugs.map(enc).join(',');
+  });
+  function renderTable() {
+    const q = ($('#resSearch').value || '').toLowerCase();
+    const kind = $('#resKind').value;
+    const cond = $('#resCondition').value;
+    const filtered = all.filter(r => {
+      if (kind && r.kind !== kind) return false;
+      if (cond && String(r.condition || '') !== cond) return false;
+      if (q) {
+        const hay = [r.slug, r.title, r.kind, r.condition, r.treatment, r.source].join(' ').toLowerCase();
+        if (hay.indexOf(q) === -1) return false;
+      }
+      return true;
+    });
+    const wrap = $('#resTableWrap');
+    if (!filtered.length) { wrap.innerHTML = '<p class="muted">No results match the current filters.</p>'; return; }
+    wrap.innerHTML = '<table class="data"><thead><tr><th>Compare</th><th>Run</th><th>Kind</th><th>Condition</th><th>Treatment</th><th class="num">Founders</th><th class="num">divCV</th><th class="num">Duration (h)</th><th>Snapshots</th></tr></thead><tbody>' +
+      filtered.map(r => {
+        const slug = String(r.slug || '');
+        return '<tr><td><input type="checkbox" class="cmp-check" data-slug="' + esc(slug) + '"' + (compareSet.has(slug) ? ' checked' : '') + ' aria-label="Select ' + esc(slug) + ' for compare"></td>' +
+          '<td><a class="results-table-title" href="#/run/' + enc(slug) + '">' + esc(r.title || slug) + '</a>' + (r.title && slug !== r.title ? '<br><small class="muted">' + esc(slug) + '</small>' : '') + '</td>' +
+          '<td>' + (r.kind ? '<span class="badge ' + esc(r.kind) + '">' + esc(r.kind) + '</span>' : '—') + '</td>' +
+          '<td>' + esc(r.condition || '—') + '</td><td>' + esc(r.treatment || '—') + '</td>' +
+          '<td class="num">' + esc(fmt(r.n_founders)) + '</td><td class="num">' + esc(fmt(r.divCV)) + '</td><td class="num">' + esc(fmt(r.duration_h)) + '</td>' +
+          '<td>' + (r.has_snapshots ? 'yes' : 'no') + '</td></tr>';
+      }).join('') + '</tbody></table>';
+    $$('.cmp-check', wrap).forEach(cb => cb.addEventListener('change', () => {
+      const slug = cb.getAttribute('data-slug');
+      if (cb.checked) compareSet.add(slug); else compareSet.delete(slug);
+      updateCompareBtn();
+    }));
+  }
+  ['resSearch'].forEach(id => $('#' + id).addEventListener('input', renderTable));
+  ['resKind', 'resCondition'].forEach(id => $('#' + id).addEventListener('change', renderTable));
+
+  try {
+    const data = await fetchJSON('/api/results');
+    all = Array.isArray(data) ? data : [];
+    const conds = Array.from(new Set(all.map(r => r.condition).filter(c => c !== null && c !== undefined && c !== ''))).sort();
+    $('#resCondition').innerHTML = '<option value="">All conditions</option>' + conds.map(c => '<option value="' + esc(c) + '">' + esc(c) + '</option>').join('');
+    renderTable(); updateCompareBtn();
+  } catch (err) {
+    setStatus(statusEl, 'Could not load results: ' + err.message, 'error');
+    $('#resTableWrap').innerHTML = '';
+  }
+}
+
+/* ---------- 3. Run detail ---------- */
+async function renderRun(app, slug) {
+  app.innerHTML =
+    '<p><a href="#/results">&larr; All results</a></p>' +
+    '<div class="page-head"><h1 id="runTitle">Run</h1><p class="subtitle" id="runSlug"></p></div>' +
+    '<div id="runStatus" class="status-box" style="display:none"></div>' +
+    '<section class="card"><h2>Metadata</h2><div id="metaTable"><p class="muted">Loading metadata…</p></div></section>' +
+    '<section class="card"><h2>Time series</h2>' +
+      '<div class="toolbar"><label class="field"><span class="lbl">Variable</span><select id="varSelect"></select></label>' +
+      '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="logToggle"> Log scale (y)</label></div>' +
+      '<canvas id="seriesChart" class="main-chart" width="980" height="360"></canvas>' +
+      '<div id="seriesNote" class="chart-note"></div></section>' +
+    '<section class="card" id="snapCard"><h2>Snapshots</h2><div id="snapStatus" class="status-box" style="display:none"></div>' +
+      '<div id="snapBody" class="hidden-section">' +
+        '<div class="player-controls">' +
+          '<button type="button" id="playBtn" class="primary">Play</button>' +
+          '<button type="button" id="prevBtn">Previous</button><button type="button" id="nextBtn">Next</button>' +
+          '<span class="scrub"><input type="range" id="scrub" min="0" max="0" value="0" aria-label="Frame scrubber"></span>' +
+          '<span class="frame-display" id="frameDisplay">—</span>' +
+          '<label class="field" style="min-width:130px"><span class="lbl">Speed</span><select id="speedSel">' +
+            '<option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select></label>' +
+        '</div>' +
+        '<div class="toolbar">' +
+          '<label class="field"><span class="lbl">Colouring</span><select id="colourMode">' +
+            '<option value="type">Cell type</option><option value="generation">Generation</option><option value="concentration">Concentration Z-score</option></select></label>' +
+          '<label class="field hidden-section" id="concWrap"><span class="lbl">Concentration</span><select id="concSelect"></select></label>' +
+        '</div>' +
+        '<div id="typeColors" class="type-colors"></div>' +
+        '<div id="genLegend" class="gradient-legend hidden-section"><div class="gradient-bar"></div><div class="gradient-labels"><span id="genMin">generation min</span><span id="genMax">generation max</span></div></div>' +
+        '<div id="concLegendNote" class="muted hidden-section" style="font-size:12.5px;max-width:600px">Diverging blue–white–red by z-score within this frame (−2…+2). Stromal (non-tumour / null) cells are grey.</div>' +
+        '<div id="note3d" class="note-3d hidden-section">3D run — showing x/y projection (z collapsed into the plane).</div>' +
+        '<canvas id="snapCanvas" class="snap-canvas" width="600" height="600"></canvas>' +
+      '</div><p id="snapNone" class="muted hidden-section">This run has no snapshots.</p></section>' +
+    '<section class="card"><h2>Downloads</h2><div id="downloadsWrap"><p class="muted">Loading…</p></div></section>';
+
+  $('#runSlug').textContent = slug;
+  const statusEl = $('#runStatus');
+  let meta = null;
+  try {
+    meta = await fetchJSON('/api/results/' + enc(slug));
+  } catch (err) {
+    setStatus(statusEl, 'Could not load metadata: ' + err.message, 'error');
+    $('#metaTable').innerHTML = '<p class="error-text">Metadata unavailable.</p>';
+    $('#downloadsWrap').innerHTML = '<p class="muted">No file list available.</p>';
+    return;
+  }
+  document.title = (meta.title || slug) + ' — B-cell Lymphoma Model';
+  $('#runTitle').textContent = meta.title || slug;
+  $('#metaTable').innerHTML = metaTableHTML([
+    ['Title', esc(meta.title || slug)], ['Slug', esc(meta.slug || slug)],
+    ['Kind', meta.kind ? '<span class="badge ' + esc(meta.kind) + '">' + esc(meta.kind) + '</span>' : '—'],
+    ['Condition', esc(meta.condition || '—')], ['Treatment', esc(meta.treatment || '—')],
+    ['Treatment start (h)', esc(fmt(meta.treatment_start_h))], ['divCV', esc(fmt(meta.divCV))],
+    ['Founders', esc(fmt(meta.n_founders))], ['Duration (h)', esc(fmt(meta.duration_h))],
+    ['Dimensions', esc(meta.dim !== undefined ? meta.dim : (meta.dimension !== undefined ? meta.dimension : ''))],
+    ['Source', esc(meta.source || '—')], ['Screened', esc(boolText(meta.screened))],
+    ['Has snapshots', esc(boolText(meta.has_snapshots))],
+    ['Series variables', esc(Array.isArray(meta.series_vars) ? meta.series_vars.join(', ') : '')]
+  ]);
+  /* downloads */
+  const files = Array.isArray(meta.files) ? meta.files : [];
+  $('#downloadsWrap').innerHTML = files.length
+    ? '<ul class="files-list">' + files.map(f => '<li><a href="/api/runs/' + enc(slug) + '/file/' + enc(f) + '" download="' + esc(f) + '">' + esc(f) + '</a></li>').join('') + '</ul>'
+    : '<p class="muted">No files listed for this run.</p>';
+
+  /* time series */
+  let seriesData = null;
+  try {
+    seriesData = await fetchJSON('/api/runs/' + enc(slug) + '/series');
+    const columns = Array.isArray(seriesData.columns) ? seriesData.columns : [];
+    const rows = Array.isArray(seriesData.rows) ? seriesData.rows : [];
+    let vars = [];
+    if (Array.isArray(meta.series_vars) && meta.series_vars.length && columns.length) vars = meta.series_vars.filter(v => columns.indexOf(v) !== -1);
+    if (!vars.length && Array.isArray(meta.series_vars) && meta.series_vars.length) vars = meta.series_vars.slice();
+    if (!vars.length) vars = columns.filter(c => c !== 'time_h' && c !== 'time');
+    const sel = $('#varSelect');
+    sel.innerHTML = vars.map(v => '<option value="' + esc(v) + '">' + esc(v) + '</option>').join('');
+    if (vars.indexOf('n_tumour') !== -1) sel.value = 'n_tumour';
+    const timeIdx = columns.indexOf('time_h') !== -1 ? columns.indexOf('time_h') : 0;
+    function drawSeries() {
+      const v = sel.value;
+      const vi = columns.indexOf(v);
+      $('#seriesNote').textContent = vi === -1 ? 'Variable “' + v + '” is not present in this series.' : rows.length + ' time points · variable ' + v;
+      const pts = vi === -1 ? [] : rows.map(r => [num(r[timeIdx]), num(r[vi])]).filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]));
+      drawChart($('#seriesChart'), [{ label: v, color: PALETTE[0], points: pts, visible: true }],
+        { xLabel: columns[timeIdx] || 'time_h', yLabel: v, logY: $('#logToggle').checked });
+    }
+    sel.addEventListener('change', drawSeries);
+    $('#logToggle').addEventListener('change', drawSeries);
+    drawSeries();
+  } catch (err) {
+    $('#seriesNote').innerHTML = '<span class="error-text">Could not load series: ' + esc(err.message) + '</span>';
+  }
+
+  /* snapshots player */
+  if (meta.has_snapshots === false) { $('#snapNone').classList.remove('hidden-section'); return; }
+  let framesMeta = null;
+  try {
+    framesMeta = await fetchJSON('/api/runs/' + enc(slug) + '/frames');
+  } catch (err) {
+    if (meta.has_snapshots) setStatus($('#snapStatus'), 'Could not load snapshot index: ' + err.message, 'error');
+    else $('#snapNone').classList.remove('hidden-section');
+    return;
+  }
+  const steps = Array.isArray(framesMeta.steps) ? framesMeta.steps : [];
+  const fields = Array.isArray(framesMeta.fields) ? framesMeta.fields : [];
+  const types = Array.isArray(framesMeta.types) ? framesMeta.types : [];
+  if (!steps.length) { $('#snapNone').classList.remove('hidden-section'); return; }
+  $('#snapNone').classList.add('hidden-section');
+  $('#snapBody').classList.remove('hidden-section');
+
+  const typeColorMap = {};
+  types.forEach((t, i) => { typeColorMap[t] = colorForType(t, i); });
+  const colorHost = $('#typeColors');
+  colorHost.innerHTML = types.map(t =>
+    '<label class="type-color-item"><input type="color" class="type-color-input" data-type="' + esc(t) + '" value="' + esc(typeColorMap[t]) + '"> ' + esc(t) + '</label>').join('');
+  $$('.type-color-input', colorHost).forEach(inp => inp.addEventListener('input', () => {
+    typeColorMap[inp.getAttribute('data-type')] = inp.value;
+    if (currentFrame) drawSnapshot(currentFrame);
+  }));
+  $('#concSelect').innerHTML = fields.map(f => '<option value="' + esc(f) + '">' + esc(f) + '</option>').join('');
+
+  let currentK = 0, currentFrame = null, playing = false, playTimer = null;
+  const frameCache = new Map();
+
+  function is3DRun(cells) {
+    const dim = meta.dim !== undefined ? meta.dim : meta.dimension;
+    if (Number(dim) === 3) return true;
+    return (cells || []).some(c => Math.abs(num(c[2], 0)) > 1e-9);
+  }
+  function drawSnapshot(frame) {
+    const canvas = $('#snapCanvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const W = canvas.width, H = canvas.height;
+    const cells = (frame && Array.isArray(frame.cells)) ? frame.cells : [];
+    const mode = $('#colourMode').value;
+    const pad = 34;
+    let half = 300;
+    cells.forEach(c => { half = Math.max(half, Math.abs(num(c[0], 0)), Math.abs(num(c[1], 0))); });
+    half = Math.ceil(half / 100) * 100;
+    const X = x => pad + ((x + half) / (2 * half)) * (W - 2 * pad);
+    const Y = y => (H - pad) - ((y + half) / (2 * half)) * (H - 2 * pad);
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#fbfcfd'; ctx.fillRect(0, 0, W, H);
+    ctx.font = '11px sans-serif'; ctx.fillStyle = '#8593a3';
+    ctx.strokeStyle = '#e4e9ef';
+    [-half, 0, half].forEach(v => {
+      ctx.beginPath(); ctx.moveTo(X(v), pad * 0.6); ctx.lineTo(X(v), H - pad * 0.6); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(pad * 0.6, Y(v)); ctx.lineTo(W - pad * 0.6, Y(v)); ctx.stroke();
+      ctx.textAlign = 'center'; ctx.fillText(String(v), X(v), H - 8);
+      ctx.textAlign = 'left'; ctx.fillText(String(v), 6, Y(v) + 3);
+    });
+    ctx.strokeStyle = '#8a99aa'; ctx.strokeRect(pad * 0.6, pad * 0.6, W - pad * 1.2, H - pad * 1.2);
+
+    const threeD = is3DRun(cells);
+    $('#note3d').classList.toggle('hidden-section', !threeD);
+
+    /* generation range + concentration stats for this frame */
+    let gMin = Infinity, gMax = -Infinity;
+    cells.forEach(c => { const g = num(c[3]); if (Number.isFinite(g)) { gMin = Math.min(gMin, g); gMax = Math.max(gMax, g); } });
+    if (!Number.isFinite(gMin)) { gMin = 0; gMax = 0; }
+    $('#genMin').textContent = 'generation ' + fmt(gMin);
+    $('#genMax').textContent = 'generation ' + fmt(gMax);
+
+    const concIdx = fields.indexOf($('#concSelect').value);
+    let cMean = 0, cStd = 1;
+    if (mode === 'concentration' && concIdx !== -1) {
+      const vals = [];
+      cells.forEach(c => {
+        const tn = String(types[num(c[4], -1)] || '');
+        const v = c[5 + concIdx];
+        if (v !== null && v !== undefined && Number.isFinite(Number(v)) && /tumour|tumor/i.test(tn)) vals.push(Number(v));
+      });
+      if (vals.length) {
+        cMean = vals.reduce((a, b) => a + b, 0) / vals.length;
+        cStd = Math.sqrt(vals.reduce((a, b) => a + (b - cMean) * (b - cMean), 0) / vals.length) || 1;
+      }
+    }
+
+    cells.forEach(c => {
+      const x = num(c[0]), y = num(c[1]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      const typeIdx = num(c[4], -1);
+      const typeName = types[typeIdx] !== undefined ? String(types[typeIdx]) : String(typeIdx);
+      const tumour = /tumour|tumor/i.test(typeName);
+      let fill, r = tumour ? 3.1 : 2.4;
+      if (mode === 'generation') {
+        fill = generationColor(gMax === gMin ? 0 : (num(c[3], gMin) - gMin) / (gMax - gMin));
+      } else if (mode === 'concentration') {
+        const v = concIdx === -1 ? null : c[5 + concIdx];
+        if (!tumour || v === null || v === undefined || !Number.isFinite(Number(v))) fill = '#9aa5b1';
+        else fill = divergingColor((Number(v) - cMean) / cStd);
+      } else {
+        fill = typeColorMap[typeName] || colorForType(typeName, typeIdx);
+      }
+      ctx.beginPath(); ctx.arc(X(x), Y(y), r, 0, 6.2832);
+      ctx.fillStyle = fill; ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 0.7; ctx.stroke();
+    });
+    ctx.fillStyle = '#334155'; ctx.textAlign = 'left'; ctx.font = '12px sans-serif';
+    ctx.fillText('t = ' + fmt(steps[currentK]) + ' h · ' + cells.length + ' cells', pad * 0.6, 16);
+  }
+  async function loadFrame(k) {
+    k = clamp(Math.round(k), 0, steps.length - 1);
+    currentK = k;
+    $('#scrub').value = k;
+    $('#frameDisplay').textContent = 'Frame ' + (k + 1) + ' / ' + steps.length + ' · step ' + k + ' · t = ' + fmt(steps[k]) + ' h';
+    if (frameCache.has(k)) { currentFrame = frameCache.get(k); drawSnapshot(currentFrame); return; }
+    try {
+      const frame = await fetchJSON('/api/runs/' + enc(slug) + '/frame/' + k);
+      frameCache.set(k, frame);
+      if (currentK === k) { currentFrame = frame; drawSnapshot(frame); }
+    } catch (err) {
+      setStatus($('#snapStatus'), 'Could not load frame ' + k + ': ' + err.message, 'error');
+    }
+  }
+  function stopPlay() {
+    playing = false;
+    if (playTimer !== null) { clearInterval(playTimer); playTimer = null; }
+    $('#playBtn').textContent = 'Play';
+  }
+  function startPlay() {
+    stopPlay();
+    playing = true;
+    $('#playBtn').textContent = 'Pause';
+    const speed = num($('#speedSel').value, 1) || 1;
+    const interval = Math.max(30, Math.round(140 / speed));
+    playTimer = trackTimer(setInterval(() => {
+      const next = currentK >= steps.length - 1 ? 0 : currentK + 1;
+      loadFrame(next);
+    }, interval));
+  }
+  $('#playBtn').addEventListener('click', () => { if (playing) stopPlay(); else startPlay(); });
+  $('#speedSel').addEventListener('change', () => { if (playing) startPlay(); });
+  $('#prevBtn').addEventListener('click', () => { stopPlay(); loadFrame(currentK - 1); });
+  $('#nextBtn').addEventListener('click', () => { stopPlay(); loadFrame(currentK + 1); });
+  $('#scrub').max = steps.length - 1;
+  $('#scrub').addEventListener('input', e => { stopPlay(); loadFrame(Number(e.target.value)); });
+  $('#colourMode').addEventListener('change', e => {
+    const mode = e.target.value;
+    $('#typeColors').classList.toggle('hidden-section', mode !== 'type');
+    $('#genLegend').classList.toggle('hidden-section', mode !== 'generation');
+    $('#concWrap').classList.toggle('hidden-section', mode !== 'concentration');
+    $('#concLegendNote').classList.toggle('hidden-section', mode !== 'concentration');
+    if (currentFrame) drawSnapshot(currentFrame);
+  });
+  $('#concSelect').addEventListener('change', () => { if (currentFrame) drawSnapshot(currentFrame); });
+  loadFrame(0);
+}
+
+/* ---------- 4. Compare ---------- */
+async function renderCompare(app, query) {
+  const runsParam = query.get('runs') || query.get('run') || '';
+  const slugs = runsParam.split(',').map(s => s.trim()).filter(Boolean);
+  app.innerHTML =
+    '<div class="page-head"><h1>Compare runs</h1><p class="subtitle">Overlay time series from multiple runs.</p></div>' +
+    '<div id="cmpStatus" class="status-box" style="display:none"></div>' +
+    '<section class="card">' +
+      '<div class="toolbar"><label class="field"><span class="lbl">Variable</span><select id="cmpVar"></select></label>' +
+      '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpNorm"> Per 100 founders (normalize)</label></div>' +
+      '<canvas id="cmpChart" class="main-chart compare-chart" width="1100" height="400"></canvas>' +
+      '<div class="chart-note">Move the mouse over the chart to read values at the nearest time.</div>' +
+      '<div id="cmpLegend" class="legend-row"></div>' +
+      '<div id="cmpReadout" class="readout-box">Hover over the chart to see values.</div>' +
+    '</section>';
+  const statusEl = $('#cmpStatus');
+  const readout = $('#cmpReadout');
+  if (!slugs.length) {
+    readout.textContent = 'No runs selected. Go to Previous results, tick “select for compare” on at least two runs, then press “Compare selected”.';
+    $('#cmpVar').innerHTML = '<option value="">—</option>';
+    return;
+  }
+  const runs = await Promise.all(slugs.map(async (slug, i) => {
+    try {
+      const meta = await fetchJSON('/api/results/' + enc(slug));
+      const series = await fetchJSON('/api/runs/' + enc(slug) + '/series');
+      return { slug, meta, series, color: PALETTE[i % PALETTE.length], label: meta.title || slug };
+    } catch (err) {
+      return { slug, meta: null, series: null, color: PALETTE[i % PALETTE.length], label: slug, error: err.message };
+    }
+  }));
+  const errors = runs.filter(r => r.error).map(r => r.slug + ': ' + r.error);
+  if (errors.length) setStatus(statusEl, 'Some runs could not be loaded:\n' + errors.join('\n'), 'error');
+
+  const unionVars = [];
+  runs.forEach(r => {
+    const cols = r.series && Array.isArray(r.series.columns) ? r.series.columns : [];
+    cols.filter(c => c !== 'time_h' && c !== 'time').forEach(v => { if (unionVars.indexOf(v) === -1) unionVars.push(v); });
+    if (r.meta && Array.isArray(r.meta.series_vars)) r.meta.series_vars.forEach(v => { if (unionVars.indexOf(v) === -1) unionVars.push(v); });
+  });
+  const okRuns = runs.filter(r => r.series);
+  const commonVars = unionVars.filter(v => okRuns.length && okRuns.every(r => (r.series.columns || []).indexOf(v) !== -1));
+  const varSel = $('#cmpVar');
+  varSel.innerHTML = unionVars.map(v => '<option value="' + esc(v) + '">' + esc(v) + '</option>').join('') || '<option value="">—</option>';
+  if (commonVars.indexOf('n_tumour') !== -1) varSel.value = 'n_tumour';
+  else if (commonVars.length) varSel.value = commonVars[0];
+
+  const hidden = new Set();
+  let hoverPoints = [];
+  function pointsFor(run, varName, normalize) {
+    if (!run.series) return [];
+    const cols = run.series.columns || [];
+    const ti = cols.indexOf('time_h') !== -1 ? cols.indexOf('time_h') : 0;
+    const vi = cols.indexOf(varName);
+    if (vi === -1) return [];
+    const factor = normalize && run.meta && Number(run.meta.n_founders) > 0 ? 100 / Number(run.meta.n_founders) : 1;
+    return (run.series.rows || []).map(r => [num(r[ti]), num(r[vi]) * factor]).filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]));
+  }
+  function renderLegend() {
+    $('#cmpLegend').innerHTML = runs.map((r, i) =>
+      '<button type="button" class="legend-chip' + (hidden.has(i) ? ' off' : '') + '" data-run="' + i + '"><span class="swatch" style="background:' + esc(r.color) + '"></span>' + esc(r.label) + '</button>').join('');
+    $$('#cmpLegend .legend-chip').forEach(chip => chip.addEventListener('click', () => {
+      const i = Number(chip.getAttribute('data-run'));
+      if (hidden.has(i)) hidden.delete(i); else hidden.add(i);
+      drawCompare(null);
+    }));
+  }
+  function drawCompare(hoverX) {
+    const varName = varSel.value;
+    const normalize = $('#cmpNorm').checked;
+    const seriesArr = runs.map((r, i) => ({
+      label: r.label, color: r.color, visible: !hidden.has(i), points: pointsFor(r, varName, normalize), runIndex: i
+    }));
+    hoverPoints = seriesArr.filter(s => s.visible && s.points.length);
+    drawChart($('#cmpChart'), seriesArr, { xLabel: 'time_h', yLabel: varName + (normalize ? ' (per 100 founders)' : ''), hoverX });
+    renderLegend();
+  }
+  function nearestValue(points, x) {
+    let best = null, bestD = Infinity;
+    points.forEach(p => { const d = Math.abs(p[0] - x); if (d < bestD) { bestD = d; best = p; } });
+    return best;
+  }
+  const canvas = $('#cmpChart');
+  canvas.addEventListener('mousemove', e => {
+    const geom = canvas._geom;
+    if (!geom || !hoverPoints.length) return;
+    const rect = canvas.getBoundingClientRect();
+    const px = (e.clientX - rect.left) * (geom.cssW / rect.width);
+    const dataX = geom.xMin + ((px - geom.padL) / geom.plotW) * (geom.xMax - geom.xMin);
+    if (dataX < geom.xMin || dataX > geom.xMax) return;
+    drawCompare(dataX);
+    const lines = ['t ≈ ' + fmt(dataX, 2) + ' h'];
+    hoverPoints.forEach(s => {
+      const nv = nearestValue(s.points, dataX);
+      if (nv) lines.push(s.label + ': ' + fmt(nv[1]) + '  (t = ' + fmt(nv[0]) + ')');
+    });
+    readout.textContent = lines.join('\n');
+  });
+  canvas.addEventListener('mouseleave', () => { drawCompare(null); readout.textContent = 'Hover over the chart to see values.'; });
+  varSel.addEventListener('change', () => drawCompare(null));
+  $('#cmpNorm').addEventListener('change', () => drawCompare(null));
+  drawCompare(null);
+}
+
+/* ---------- 5. Model ---------- */
+async function renderModel(app) {
+  app.innerHTML =
+    '<div class="page-head"><h1>Model</h1><p class="subtitle">Default model description, simulation parameters and editable module files.</p></div>' +
+    '<section class="card"><h2>About the default model</h2>' +
+      '<p>This application runs a modular B-cell lymphoma model. Signalling through TLR, BCR and NIK pathways is driven by user-specified time curves (SS/TC), founder cells divide with a configurable division coefficient of variation, optional treatments scale selected parameters from a chosen start time, and spatial runs place tumour founders and stromal cells (for example Tfh, FDC, macrophages, fibroblasts and endothelium) in a tissue domain.</p>' +
+      '<p class="muted">Parameters and module files below are served by the simulation server — editing a module file affects subsequent runs. Use search to find a parameter by name.</p></section>' +
+    '<section class="card"><h2>Parameters</h2>' +
+      '<div class="toolbar"><label class="field grow"><span class="lbl">Search parameters</span><input type="search" id="paramSearch" placeholder="Filter by parameter name…"></label></div>' +
+      '<div id="paramStatus" class="status-box" style="display:none"></div><div id="paramCount" class="chart-note"></div>' +
+      '<div id="paramTableWrap" class="table-wrap"><p class="muted">Loading parameters…</p></div></section>' +
+    '<div class="grid-2"><section class="card"><h2>Module files</h2><div id="filesStatus" class="status-box" style="display:none"></div>' +
+      '<ul id="modelFiles" class="files-list"><li class="muted">Loading files…</li></ul></section>' +
+    '<section class="card"><h2>Upload module file</h2>' +
+      '<div class="upload-row"><label class="field"><span class="lbl">File</span><input type="file" id="uploadFile"></label>' +
+      '<label class="field"><span class="lbl">Filename</span><input type="text" id="uploadName" placeholder="filename.jl"></label>' +
+      '<button type="button" id="uploadBtn" class="primary">Upload</button></div>' +
+      '<p class="muted" style="font-size:12.5px;margin-top:8px">The file is read as text in the browser and POSTed as JSON {filename, content}.</p>' +
+      '<div id="uploadStatus" class="status-box" style="display:none"></div></section></div>' +
+    '<section class="card"><h2>File viewer <span id="viewerName" class="muted" style="font-size:13px;font-weight:400"></span></h2>' +
+      '<pre id="fileViewer" class="code-view">Select a module file to view it.</pre></section>';
+
+  let allParams = [];
+  function renderParams() {
+    const q = ($('#paramSearch').value || '').toLowerCase();
+    const matches = allParams.filter(p => !q || String(p.name || '').toLowerCase().indexOf(q) !== -1);
+    $('#paramCount').textContent = 'Showing ' + Math.min(300, matches.length) + ' of ' + matches.length + ' matching parameters' + (matches.length > 300 ? ' (first 300 rendered)' : '') + ' · ' + allParams.length + ' total';
+    if (!matches.length) { $('#paramTableWrap').innerHTML = '<p class="muted">No parameters match.</p>'; return; }
+    $('#paramTableWrap').innerHTML = '<table class="data"><thead><tr><th>Name</th><th>Value</th><th>Distribute</th></tr></thead><tbody>' +
+      matches.slice(0, 300).map(p => '<tr><td>' + esc(p.name) + '</td><td>' + esc(p.value !== null && p.value !== undefined ? p.value : '—') + '</td><td>' + esc(p.distribute !== null && p.distribute !== undefined ? p.distribute : '—') + '</td></tr>').join('') +
+      '</tbody></table>';
+  }
+  $('#paramSearch').addEventListener('input', renderParams);
+
+  $('#uploadFile').addEventListener('change', e => {
+    const f = e.target.files && e.target.files[0];
+    if (f) $('#uploadName').value = f.name;
+  });
+  $('#uploadBtn').addEventListener('click', async () => {
+    const statusEl = $('#uploadStatus');
+    const inp = $('#uploadFile');
+    const f = inp.files && inp.files[0];
+    try {
+      if (!f) throw new Error('Choose a file first.');
+      const filename = $('#uploadName').value.trim() || f.name;
+      let content;
+      if (typeof f.text === 'function') content = await f.text();
+      else content = await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result || '')); r.onerror = () => reject(r.error); r.readAsText(f); });
+      setStatus(statusEl, 'Uploading ' + filename + '…', 'info');
+      const data = await fetchJSON('/api/model/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ filename, content }) });
+      setStatus(statusEl, 'Upload complete: ' + (data && data.path ? data.path : filename) + (data && data.ok !== undefined ? ' (ok)' : ''), 'success');
+    } catch (err) {
+      setStatus(statusEl, 'Upload failed: ' + err.message, 'error');
+    }
+  });
+
+  const settled = await Promise.allSettled([fetchJSON('/api/model/parameters'), fetchJSON('/api/model/files')]);
+  if (settled[0].status === 'fulfilled') { allParams = Array.isArray(settled[0].value) ? settled[0].value : []; renderParams(); }
+  else { setStatus($('#paramStatus'), 'Could not load parameters: ' + settled[0].reason.message, 'error'); $('#paramTableWrap').innerHTML = ''; }
+  if (settled[1].status === 'fulfilled') {
+    const files = Array.isArray(settled[1].value) ? settled[1].value : [];
+    const ul = $('#modelFiles');
+    if (!files.length) ul.innerHTML = '<li class="muted">No module files listed.</li>';
+    else ul.innerHTML = files.map((f, i) => '<li><button type="button" class="small" data-file-idx="' + i + '">' + esc(f.name) + '</button><span class="size">' + esc(fmt(f.size)) + ' bytes</span></li>').join('');
+    $$('[data-file-idx]', ul).forEach(btn => btn.addEventListener('click', async () => {
+      const f = files[Number(btn.getAttribute('data-file-idx'))];
+      $('#viewerName').textContent = '— ' + f.name;
+      setStatus($('#filesStatus'), '', '');
+      try {
+        const txt = await fetchText('/api/model/file/' + enc(f.name));
+        $('#fileViewer').textContent = txt || '(empty file)';
+      } catch (err) {
+        setStatus($('#filesStatus'), 'Could not load ' + f.name + ': ' + err.message, 'error');
+        $('#fileViewer').textContent = '';
+      }
+    }));
+  } else {
+    setStatus($('#filesStatus'), 'Could not load module files: ' + settled[1].reason.message, 'error');
+    $('#modelFiles').innerHTML = '';
+  }
+}
+
+/* ---------- 6. Jobs ---------- */
+async function renderJobs(app) {
+  app.innerHTML =
+    '<div class="page-head"><h1>Jobs</h1><p class="subtitle">Submitted simulation jobs. Open a job to watch its log and progress.</p></div>' +
+    '<section class="card"><div class="btn-row" style="margin-top:0"><button type="button" id="refreshJobs" class="primary">Refresh</button></div>' +
+    '<div id="jobsStatus" class="status-box" style="display:none"></div>' +
+    '<div id="jobsTableWrap" class="table-wrap"><p class="muted">Loading jobs…</p></div></section>';
+  async function loadJobs() {
+    try {
+      let jobs = await fetchJSON('/api/jobs');
+      jobs = Array.isArray(jobs) ? jobs : [];
+      const missing = jobs.filter(j => isActiveJob(j) && !j.progress);
+      if (missing.length) {
+        const details = await Promise.allSettled(missing.map(j => fetchJSON('/api/jobs/' + enc(j.id))));
+        details.forEach((d, i) => {
+          if (d.status === 'fulfilled' && d.value) {
+            const target = missing[i];
+            if (d.value.progress) target.progress = d.value.progress;
+            if (d.value.resources) target.resources = d.value.resources;
+            if (d.value.queue_position !== undefined) target.queue_position = d.value.queue_position;
+          }
+        });
+      }
+      setStatus($('#jobsStatus'), '', '');
+      if (!jobs.length) { $('#jobsTableWrap').innerHTML = '<p class="muted">No jobs yet. <a href="#/">Submit a run</a>.</p>'; return; }
+      $('#jobsTableWrap').innerHTML =
+        '<table class="data"><thead><tr><th>Job</th><th>Name</th><th>Mode</th><th>Status</th><th style="min-width:190px">Progress</th><th>Created</th><th>Result</th></tr></thead><tbody>' +
+        jobs.map(j => '<tr><td><a href="#/job/' + enc(j.id) + '">' + esc(j.id) + '</a></td>' +
+          '<td>' + (j.name ? '<a href="#/job/' + enc(j.id) + '">' + esc(j.name) + '</a>' : '—') + '</td>' +
+          '<td>' + (j.mode ? '<span class="badge ' + esc(j.mode) + '">' + esc(j.mode) + '</span>' : '—') + '</td>' +
+          '<td>' + statusBadge(j.status) + '</td>' +
+          '<td>' + progressMiniHTML(j) + '</td>' +
+          '<td>' + esc(j.created || '—') + '</td>' +
+          '<td>' + (j.result_slug ? '<a href="#/run/' + enc(j.result_slug) + '">View result</a>' : '—') + '</td></tr>').join('') +
+        '</tbody></table>';
+    } catch (err) {
+      setStatus($('#jobsStatus'), 'Could not load jobs: ' + err.message, 'error');
+      $('#jobsTableWrap').innerHTML = '';
+    }
+  }
+  $('#refreshJobs').addEventListener('click', loadJobs);
+  await loadJobs();
+}
+
+async function renderJob(app, id) {
+  app.innerHTML =
+    '<p><a href="#/jobs">&larr; All jobs</a></p>' +
+    '<div class="page-head"><h1>Job <span id="jobIdTitle"></span></h1><p class="subtitle" id="jobNameSub"></p></div>' +
+    '<div id="jobStatusBox" class="status-box" style="display:none"></div>' +
+    '<section class="card"><h2>Progress</h2><div id="jobProgress"><p class="muted">Loading…</p></div>' +
+    '<div id="jobMeta" style="margin-top:14px"></div></section>' +
+    '<section class="card"><h2>Log</h2><pre id="jobLog" class="code-view log-view">Loading log…</pre>' +
+    '<div id="jobResultLink" style="margin-top:12px"></div></section>';
+  $('#jobIdTitle').textContent = id;
+  let refreshTimer = null;
+  let fetching = false;
+  async function loadJob() {
+    if (fetching) return;
+    fetching = true;
+    try {
+      const job = await fetchJSON('/api/jobs/' + enc(id));
+      setStatus($('#jobStatusBox'), '', '');
+      $('#jobNameSub').textContent = job.name || '';
+      $('#jobLog').textContent = (job.log_tail !== null && job.log_tail !== undefined && job.log_tail !== '') ? String(job.log_tail) : '(no log output yet)';
+      $('#jobProgress').innerHTML = progressBlockHTML(job.progress, job.resources, job.status);
+      $('#jobMeta').innerHTML = metaTableHTML([
+        ['ID', esc(job.id !== undefined ? job.id : id)],
+        ['Name', esc(job.name || '—')],
+        ['Mode', job.mode ? '<span class="badge ' + esc(job.mode) + '">' + esc(job.mode) + '</span>' : '—'],
+        ['Status', statusBadge(job.status)],
+        ['Created', esc(job.created || '—')],
+        ['Queue position', esc(job.queue_position !== null && job.queue_position !== undefined ? job.queue_position : (job.progress && job.progress.queue_position !== null && job.progress.queue_position !== undefined ? job.progress.queue_position : ''))],
+        ['Cores', esc(job.resources && job.resources.cores !== null && job.resources.cores !== undefined ? job.resources.cores : '')],
+        ['Result', job.result_slug ? '<a href="#/run/' + enc(job.result_slug) + '">' + esc(job.result_slug) + '</a>' : '—']
+      ]);
+      $('#jobResultLink').innerHTML = job.result_slug
+        ? '<a class="btn primary" href="#/run/' + enc(job.result_slug) + '">View result</a>'
+        : '';
+      const active = isActiveJob(job);
+      if (active && refreshTimer === null) {
+        refreshTimer = trackTimer(setInterval(loadJob, 3000));
+      } else if (!active && refreshTimer !== null) {
+        clearInterval(refreshTimer); refreshTimer = null;
+      }
+    } catch (err) {
+      setStatus($('#jobStatusBox'), 'Could not load job: ' + err.message, 'error');
+      if (refreshTimer === null) refreshTimer = trackTimer(setInterval(loadJob, 3000));
+    } finally {
+      fetching = false;
+    }
+  }
+  await loadJob();
+}
+
+/* ---------- init ---------- */
+let routerStarted = false;
+function startRouter() { if (routerStarted) return; routerStarted = true; router(); }
+document.addEventListener('DOMContentLoaded', startRouter);
+window.addEventListener('hashchange', router);
+if (document.readyState !== 'loading') startRouter();

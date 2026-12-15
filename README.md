@@ -1,0 +1,108 @@
+# B-cell multiscale modelling app
+
+A modular web application for the multiscale B-cell lymphoma model:
+define/reuse a model, choose **bulk** or **spatial** simulation, specify
+SS/TC input curves for TLR, BCR and NIK, specify treatments (target
+parameters, magnitude, start time), choose cell numbers and core counts,
+run, and explore results — cell-count and concentration curves, lineage
+events, and playable spatial animations coloured by cell type, generation,
+or any concentration as a Z-score. Results are saved as "previous results",
+can be compared/overlaid, downloaded, and shared by link
+(`#/run/<slug>`, `#/compare?runs=…`).
+
+The app **defaults to the TF5 combined model** used in the reproduction
+package (TLR + BCR + NFκB-new + cellCycle + apoptosis-new + differentiation
++ linking2023), with the packaged pulse curves, and with the
+**sustained-autonomous-proliferation founder screen** enabled by default
+(a founder draw is rejected and redrawn only if its unmutated,
+unstimulated lineage shows sustained proliferation — ≥4 divisions or
+generation ≥4 within 144 h — not for a single division).
+
+## Run it
+
+```bash
+python3 server.py                 # stdlib only, no pip installs needed
+# env overrides: BCELLAPP_PORT (8030), BCELLAPP_JULIA, BCELLAPP_MAX_CORES,
+# BCELLAPP_MEM_LIMIT_GB, BCELLAPP_JOB_DISK_GB, BCELLAPP_JOBS_DISK_GB
+```
+
+On this workstation:
+http://simon-hp-z6-g4-workstation.tailc06534.ts.net:8030/
+
+Julia jobs need the project in `julia/` (Julia 1.13.5):
+`julia --project=julia julia/src/spatial.jl <config.jl>` (spatial) or
+`julia --project=julia julia/tools/run_bulk.jl <config.json> <outdir>` (bulk).
+
+## Resource guardrails (protecting other users of the machine)
+
+- **One job at a time** (queue); jobs page shows queue position.
+- **Cores**: user-selectable (1–16 in the UI); the server clamps to
+  `BCELLAPP_MAX_CORES` (default 16) and to `cpu_count − 4`.
+- **Memory**: per-job RSS limit (default 20 GiB) — exceeding jobs are
+  terminated automatically.
+- **Disk**: per-job limit (default 10 GiB) and a total `data/jobs` cap
+  (default 200 GiB; new jobs are rejected beyond it).
+- Limits are enforced by the worker while the job runs; current RSS/disk
+  usage and progress (stage, %, ETA estimated from output-file row rate)
+  are shown on the Jobs pages.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `server.py` | stdlib HTTP server + JSON API + job queue/progress/guardrails |
+| `app/static/` | frontend (`index.html`, `style.css`, `app.js`; vanilla JS/canvas, works offline) |
+| `importer.py` | imports bulk-sheet and spatial outputs into `data/results/<slug>/` |
+| `tools/import_results.py` | CLI wrapper for the importer |
+| `tools/supervise_reruns.sh` | resume-aware supervisor: screened sheet reruns (divCV 0.072 + 0, all conditions) then screened spatial reruns; logs to `logs/STATUS.txt` |
+| `tools/make_scr_config.py` | makes `_scr` spatial configs (screened, separate outdir) |
+| `tools/make_plotly.py` | regenerates the Plotly pages in `juliaModel_latest/figs_plotly/` |
+| `julia/src/spatial.jl` | spatial engine copy (see divergence note below) |
+| `julia/tools/run_bulk.jl` | bulk (non-spatial) driver built on the same core |
+| `julia/core_setup.jl`, `julia/multiscaleModel_TF7_fast/` | core model machinery + module definitions (parameters, rate laws, reactions, linking) |
+| `julia/templates/` | spatial arrangement templates (2D slices are exact subsets of the 3D templates) |
+| `data/results/` | imported previous results (git-ignored; rebuild with the importer) |
+| `data/jobs/` | web-submitted jobs (git-ignored) |
+| `data/models/` | user-uploaded model definition files |
+
+## Previous results
+
+`tools/import_results.py` imports, with no re-running needed:
+
+- packaged bulk runs (`juliaModel_final/runs/NB*`, divCV 0 and 0.072,
+  mutation variants),
+- TF5 sheet runs on Julia 1.6.1/1.13.5 (checks) and the current
+  **screened** `juliaModel_latest_screened` sheet runs (divCV 0.072 and 0,
+  all 30 conditions),
+- every spatial run in `spatialBcellModel/outputs/` (portal runs,
+  treatment sweeps throughout/delayed, controls, tests) and the screened
+  reruns in `outputs_screened/`,
+- runs submitted through this app (`job-<id>`).
+
+Each result gets a uniform `series.csv` (time, cell number, mean
+concentrations) plus downloadable raw files; spatial results also carry
+per-cell snapshots for the animation player (step-strided only if a file
+would exceed ~120 MB).
+
+## Divergences from the upstream spatial engine copy
+
+`julia/src/spatial.jl` is a copy of `spatialBcellModel/src/spatial.jl` with
+one marked patch (`APP-COPY PATCH`): custom input-curve point lists from
+the job config (`tlr_ss_points`, `tlr_tc_points`, `bcr_*`, `nik_*`) override
+the named curves by linear interpolation, and the NIK basal level follows
+`nik_tc_points` (default constant 0.75 = legacy behaviour). With no custom
+points the engine behaves exactly as upstream.
+
+Bulk jobs use continuous core callbacks (the sheet's semantics); spatial
+jobs use the spatial engine's default discrete-Rb callbacks (flat memory
+on Julia 1.13.5 — see the memory-leak notes in the project history).
+
+## Testing
+
+- Importer run: 157 pre-existing results imported and served.
+- API smoke tests: results/series/frames/parameters/arrangements/jobs.
+- End-to-end web jobs: tiny spatial (30 founders, 6 h, preset template,
+  custom curves) and tiny bulk (12 founders, 24 h, CpG) jobs submitted via
+  `POST /api/jobs`, completing with progress/ETA reporting and imported
+  results.
+- Bulk driver standalone test: 12 founders, 24 h (see `julia/tools/run_bulk.jl`).

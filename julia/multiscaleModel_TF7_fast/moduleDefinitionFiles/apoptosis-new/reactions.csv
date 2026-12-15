@@ -1,0 +1,245 @@
+Substrate,Products,Kinetic Law,Modifiers,Parameters
+L R,L_R,Mass Action Binding_old,,k1_1_old
+L_R,L R,Mass Action_old,,k1_2_old
+L_R,DISC,Mass Action_old,,k1_3_old
+flip DISC,flip_DISC,Mass Action Binding_old,,k1_4_old
+flip_DISC,flip DISC,Mass Action_old,,k1_5_old
+pC8 DISC,DISC_pC8,Mass Action Binding_old,,k1_6_old
+DISC_pC8,pC8 DISC,Mass Action_old,,k1_7_old
+DISC_pC8,C8 DISC,Mass Action_old,,k1_8_old
+C8 BAR,BAR_C8,Mass Action Binding_old,,k1_9_old
+BAR_C8,C8 BAR,Mass Action_old,,k1_10_old
+pC3 C8,pC3_C8,Mass Action Binding_old,,k1_11_old
+pC3_C8,pC3 C8,Mass Action_old,,k1_12_old
+pC3_C8,C3 C8,Mass Action_old,,k1_13_old
+pC6 C3,pC6_C3,Mass Action Binding_old,,k1_14_old
+pC6_C3,pC6 C3,Mass Action_old,,k1_15_old
+pC6_C3,C6 C3,Mass Action_old,,k1_16_old
+pC8 C6,pC8_C6,Mass Action Binding_old,,k1_17_old
+pC8_C6,pC8 C6,Mass Action_old,,k1_18_old
+pC8_C6,C8 C6,Mass Action_old,,k1_19_old
+XIAP C3,XIAP_C3,Mass Action Binding_old,,k1_20_old
+XIAP_C3,XIAP C3,Mass Action_old,,k1_21_old
+XIAP_C3,XIAP C3_U,Mass Action_old,,k1_22_old
+PARP C3,PARP_C3,Mass Action Binding_old,,k1_23_old
+PARP_C3,PARP C3,Mass Action_old,,k1_24_old
+PARP_C3,CPARP C3,Mass Action_old,,k1_25_old
+Bid C8,Bid_C8,Mass Action Binding_old,,k1_26_old
+Bid_C8,Bid C8,Mass Action_old,,k1_27_old
+Bid_C8,tBid C8,Mass Action_old,,k1_28_old
+AMito mCytoC,AMito_mCytoC,Mass Action Binding_old,,k1_49_old
+AMito_mCytoC,AMito mCytoC,Mass Action_old,,k1_50_old
+AMito_mCytoC,AMito ACytoC,Mass Action_old,,k1_51_old
+AMito mSMac,AMito_mSMac,Mass Action Binding_old,,k1_52_old
+AMito_mSMac,AMito mSMac,Mass Action_old,,k1_53_old
+AMito_mSMac,ASmac AMito,Mass Action_old,,k1_54_old
+ACytoC,cCytoC,Mass Action_old,,k1_55_old
+cCytoC,ACytoC,Mass Action_old,,k1_56_old
+Apaf cCytoC,Apaf_cCytoC,Mass Action Binding_old,,k1_58_old
+Apaf_cCytoC,Apaf cCytoC,Mass Action_old,,k1_59_old
+Apaf_cCytoC,ApafStar cCytoC,Mass Action_old,,k1_57_old
+ApafStar Procasp9,Apop,Mass Action Binding_old,,k1_60_old
+Apop,ApafStar Procasp9,Mass Action_old,,k1_61_old
+Apop pC3,Apop_pC3,Mass Action Binding_old,,k1_62_old
+Apop_pC3,Apop pC3,Mass Action_old,,k1_63_old
+Apop_pC3,Apop C3,Mass Action_old,,k1_64_old
+ASmac,cSmac,Mass Action_old,,k1_65_old
+cSmac,ASmac,Mass Action_old,,k1_66_old
+Apop XIAP,Apop_XIAP,Mass Action Binding_old,,k1_67_old
+Apop_XIAP,Apop XIAP,Mass Action_old,,k1_68_old
+cSmac XIAP,cSmac_XIAP,Mass Action Binding_old,,k1_69_old
+cSmac_XIAP,cSmac XIAP,Mass Action_old,,k1_70_old
+,R,Exp 2 param_old,,k1_71_old k2_eps_old
+R,,Mass Action_old,,k1_72_old
+,flip,Exp 2 param_old,,k1_73_old k2_eps_old
+flip,,Mass Action_old,,k1_74_old
+flip_DISC,,Mass Action_old,,k1_75_old
+,pC8,Exp 2 param_old,,k1_76_old k2_eps_old
+pC8,,Mass Action_old,,k1_77_old
+,BAR,Exp 2 param_old,,k1_78_old k2_eps_old
+BAR,,Mass Action_old,,k1_79_old
+BAR_C8,,Mass Action_old,,k1_80_old
+,Bid,Exp 2 param_old,,k1_81_old k2_eps_old
+Bid,,Mass Action_old,,k1_82_old
+ApafStar,Apaf,Mass Action_old,,k1_94_old
+,XIAP,Exp 2 param_old,,k1_95_old k2_eps_old
+XIAP,,Mass Action_old,,k1_96_old
+,mSMac,Exp 2 param_old,,k1_97_old k2_eps_old
+mSMac,,Mass Action_old,,k1_98_old
+cSmac,,Mass Action_old,,k1_99_old
+cSmac_XIAP,,Mass Action_old,,k1_100_old
+,pC3,Exp 2 param_old,,k1_101_old k2_eps_old
+pC3,,Mass Action_old,,k1_102_old
+C3_U,,Mass Action_old,,k1_103_old
+,pC6,Exp 2 param_old,,k1_104_old k2_eps_old
+pC6,,Mass Action_old,,k1_105_old
+C6,,Mass Action_old,,k1_106_old
+Apop_XIAP,Apop,Mass Action_old,,k1_107_old
+,PARP,Exp 2 param_old,,k1_108_old k2_eps_old
+PARP,,Mass Action_old,,k1_109_old
+CPARP,,Mass Action_old,,k1_110_old
+,L,Exp 2 param_old,,k1_111_old k2_eps_old
+L,,Mass Action_old,,k1_112_old
+,mCytoC,Exp 2 param_old,,k1_113_old k2_eps_old
+mCytoC,,Mass Action_old,,k1_114_old
+cCytoC,,Mass Action_old,,k1_115_old
+L,,Mass Action_old,,k1_116_old
+DIS Bim,DIS_Bim,Mass Action Binding,,k1_4_IC
+DIS_Bim,DIS Bim,Mass Action,,k1_5_IC
+DIS_Bim,DIS aBim,Mass Action,,k1_6_IC
+DIS Puma,DIS_Puma,Mass Action Binding,,k1_7_IC
+DIS_Puma,DIS Puma,Mass Action,,k1_8_IC
+DIS_Puma,DIS aPuma,Mass Action,,k1_9_IC
+DIS Noxa,DIS_Noxa,Mass Action Binding,,k1_10_IC
+DIS_Noxa,DIS Noxa,Mass Action,,k1_11_IC
+DIS_Noxa,DIS aNoxa,Mass Action,,k1_12_IC
+Bax,MBax,Mass Action,,k1_29_IC
+MBax,Bax,Mass Action,,k1_30_IC
+tBid,tBidm,Mass Action,,k1_31_IC
+tBidm,tBid,Mass Action,,k1_32_IC
+aBim,mBim,Mass Action,,k1_33_IC
+mBim,aBim,Mass Action,,k1_34_IC
+aPuma,mPuma,Mass Action,,k1_35_IC
+mPuma,aPuma,Mass Action,,k1_36_IC
+BclxLc,BclxL,Mass Action,,k1_37_IC
+BclxL,BclxLc,Mass Action,,k1_38_IC
+Bcl2c,Bcl2,Mass Action,,k1_39_IC
+Bcl2,Bcl2c,Mass Action,,k1_40_IC
+Mcl1c,Mcl1,Mass Action,,k1_41_IC
+Mcl1,Mcl1c,Mass Action,,k1_42_IC
+MBax mBim,MBax_mBim,Mass Action Binding,,k1_43_IC
+MBax_mBim,MBax mBim,Mass Action,,k1_44_IC
+MBax_mBim,aBax mBim,Mass Action,,k1_45_IC
+MBax tBidm,MBax_tBidm,Mass Action Binding,,k1_46_IC
+MBax_tBidm,MBax tBidm,Mass Action,,k1_47_IC
+MBax_tBidm,aBax tBidm,Mass Action,,k1_48_IC
+MBax mPuma,MBax_mPuma,Mass Action Binding,,k1_49_IC
+MBax_mPuma,MBax mPuma,Mass Action,,k1_50_IC
+MBax_mPuma,aBax mPuma,Mass Action,,k1_51_IC
+tBidm BclxL,tBidm_BclxL,Mass Action Binding,,k1_52_IC
+tBidm_BclxL,tBidm BclxL,Mass Action,,k1_53_IC
+mBim BclxL,mBim_BclxL,Mass Action Binding,,k1_54_IC
+mBim_BclxL,mBim BclxL,Mass Action,,k1_55_IC
+mBim Bcl2,mBim_Bcl2,Mass Action Binding,,k1_56_IC
+mBim_Bcl2,mBim Bcl2,Mass Action,,k1_57_IC
+mBim Mcl1,mBim_Mcl1,Mass Action Binding,,k1_58_IC
+mBim_Mcl1,mBim Mcl1,Mass Action,,k1_59_IC
+mPuma BclxL,mPuma_BclxL,Mass Action Binding,,k1_60_IC
+mPuma_BclxL,mPuma BclxL,Mass Action,,k1_61_IC
+mPuma Bcl2,mPuma_Bcl2,Mass Action Binding,,k1_62_IC
+mPuma_Bcl2,mPuma Bcl2,Mass Action,,k1_63_IC
+mPuma Mcl1,mPuma_Mcl1,Mass Action Binding,,k1_64_IC
+mPuma_Mcl1,mPuma Mcl1,Mass Action,,k1_65_IC
+aBax BclxL,aBax_BclxL,Mass Action Binding,,k1_66_IC
+aBax_BclxL,aBax BclxL,Mass Action,,k1_67_IC
+aBax Bcl2,aBax_Bcl2,Mass Action Binding,,k1_68_IC
+aBax_Bcl2,aBax Bcl2,Mass Action,,k1_69_IC
+aBax Mcl1,aBax_Mcl1,Mass Action Binding,,k1_70_IC
+aBax_Mcl1,aBax Mcl1,Mass Action,,k1_71_IC
+MBak tBidm,MBak_tBidm,Mass Action Binding,,k1_72_IC
+MBak_tBidm,MBak tBidm,Mass Action,,k1_73_IC
+MBak_tBidm,aBak tBidm,Mass Action,,k1_74_IC
+MBak mBim,MBak_mBim,Mass Action Binding,,k1_75_IC
+MBak_mBim,MBak mBim,Mass Action,,k1_76_IC
+MBak_mBim,aBak mBim,Mass Action,,k1_77_IC
+MBak mPuma,MBak_mPuma,Mass Action Binding,,k1_78_IC
+MBak_mPuma,MBak mPuma,Mass Action,,k1_79_IC
+MBak_mPuma,aBak mPuma,Mass Action,,k1_80_IC
+aBak BclxL,aBak_BclxL,Mass Action Binding,,k1_81_IC
+aBak_BclxL,aBak BclxL,Mass Action,,k1_82_IC
+aBak Mcl1,aBak_Mcl1,Mass Action Binding,,k1_83_IC
+aBak_Mcl1,aBak Mcl1,Mass Action,,k1_84_IC
+aBax aBax,Bax2,Mass Action Binding,,k1_85_IC
+Bax2,aBax aBax,Mass Action,,k1_86_IC
+Bax2 Bax2,Bax4,Mass Action Binding,,k1_87_IC
+Bax4,Bax2 Bax2,Mass Action,,k1_88_IC
+aBak aBak,Bak2,Mass Action Binding,,k1_89_IC
+Bak2,aBak aBak,Mass Action,,k1_90_IC
+Bak2 Bak2,Bak4,Mass Action Binding,,k1_91_IC
+Bak4,Bak2 Bak2,Mass Action,,k1_92_IC
+Bax2 Mito,Bax2_Mito,Mass Action Binding,,k1_93_IC
+Bax2_Mito,Bax2 Mito,Mass Action,,k1_94_IC
+Bax2_Mito,AMito,Mass Action,,k1_95_IC
+Bax4 Mito,Bax4_Mito,Mass Action Binding,,k1_96_IC
+Bax4_Mito,Bax4 Mito,Mass Action,,k1_97_IC
+Bax4_Mito,AMito,Mass Action,,k1_98_IC
+Bak2 Mito,Bak2_Mito,Mass Action Binding,,k1_99_IC
+Bak2_Mito,Bak2 Mito,Mass Action,,k1_100_IC
+Bak2_Mito,AMito,Mass Action,,k1_101_IC
+Bak4 Mito,Bak4_Mito,Mass Action Binding,,k1_102_IC
+Bak4_Mito,Bak4 Mito,Mass Action,,k1_103_IC
+Bak4_Mito,AMito,Mass Action,,k1_104_IC
+,DIS,Exp 2 param,,k1_105_IC k2_eps_IC
+DIS,,Mass Action,,k1_106_IC
+,Bid,Exp 2 param,,k1_107_IC k2_eps_IC
+Bid,,Mass Action,,k1_108_IC
+,Bim,Exp 2 param,,k1_109_IC k2_eps_IC
+Bim,,Mass Action,,k1_110_IC
+,Puma,Exp 2 param,,k1_111_IC k2_eps_IC
+Puma,,Mass Action,,k1_112_IC
+,Noxa,Exp 2 param,,k1_113_IC k2_eps_IC
+Noxa,,Mass Action,,k1_114_IC
+BclxLc,,Mass Action,,k1_116_IC
+,BclxL,Exp 2 param 1 mod,Bclxlt,k1_117_IC k2_eps_IC
+BclxL,,Mass Action,,k1_118_IC
+Bcl2c,,Mass Action,,k1_120_IC
+,Bcl2,Exp 2 param 1 mod,Bcl2t,k1_121_IC k2_eps_IC
+Bcl2,,Mass Action,,k1_122_IC
+Mcl1c,,Mass Action,,k1_124_IC
+,Mcl1,Exp 2 param 1 mod,Mcl1t,k1_125_IC k2_eps_IC
+Mcl1,,Mass Action,,k1_126_IC
+AMito,Mito,Mass Action,,k1_127_IC
+tBid_BclxLc,,Mass Action,,k1_128_IC
+tBidm_BclxL,,Mass Action,,k1_129_IC
+aBim_BclxLc,,Mass Action,,k1_130_IC
+mBim_BclxL,,Mass Action,,k1_131_IC
+aBim_Bcl2c,,Mass Action,,k1_132_IC
+mBim_Bcl2,,Mass Action,,k1_133_IC
+aBim_Mcl1c,,Mass Action,,k1_134_IC
+mBim_Mcl1,,Mass Action,,k1_135_IC
+aPuma_BclxLc,,Mass Action,,k1_136_IC
+aPuma_Bcl2c,,Mass Action,,k1_137_IC
+aPuma_Mcl1c,,Mass Action,,k1_138_IC
+mPuma_BclxL,,Mass Action,,k1_139_IC
+mPuma_Bcl2,,Mass Action,,k1_140_IC
+mPuma_Mcl1,,Mass Action,,k1_141_IC
+MBax_mPuma,,Mass Action,,k1_142_IC
+MBax_mBim,,Mass Action,,k1_143_IC
+MBax_tBidm,,Mass Action,,k1_144_IC
+MBak_tBidm,,Mass Action,,k1_145_IC
+MBak_mBim,,Mass Action,,k1_146_IC
+MBak_mPuma,,Mass Action,,k1_147_IC
+aBax_BclxL,,Mass Action,,k1_148_IC
+aBax_Bcl2,,Mass Action,,k1_149_IC
+aBax_Mcl1,,Mass Action,,k1_150_IC
+aBak_BclxL,,Mass Action,,k1_151_IC
+aBak_Mcl1,,Mass Action,,k1_152_IC
+,Bax,Exp 2 param,,k1_153_IC k2_eps_IC
+Bax,,Mass Action,,k1_154_IC
+,MBak,Exp 2 param,,k1_155_IC k2_eps_IC
+MBak,,Mass Action,,k1_156_IC
+tBid,,Mass Action,,k1_157_IC
+tBidm,,Mass Action,,k1_158_IC
+aBim,,Mass Action,,k1_159_IC
+mBim,,Mass Action,,k1_160_IC
+aPuma,,Mass Action,,k1_161_IC
+mPuma,,Mass Action,,k1_162_IC
+aNoxa,,Mass Action,,k1_163_IC
+aNoxa_Mcl1c,,Mass Action,,k1_164_IC
+MBax,,Mass Action,,k1_165_IC
+tBid BclxLc,tBid_BclxLc,Mass Action Binding,,k1_13_IC
+tBid_BclxLc,tBid BclxLc,Mass Action,,k1_14_IC
+aBim BclxLc,aBim_BclxLc,Mass Action Binding,,k1_15_IC
+aBim_BclxLc,aBim BclxLc,Mass Action,,k1_16_IC
+aBim Bcl2c,aBim_Bcl2c,Mass Action Binding,,k1_17_IC
+aBim_Bcl2c,aBim Bcl2c,Mass Action,,k1_18_IC
+aBim Mcl1c,aBim_Mcl1c,Mass Action Binding,,k1_19_IC
+aBim_Mcl1c,aBim Mcl1c,Mass Action,,k1_20_IC
+aPuma BclxLc,aPuma_BclxLc,Mass Action Binding,,k1_21_IC
+aPuma_BclxLc,aPuma BclxLc,Mass Action,,k1_22_IC
+aPuma Bcl2c,aPuma_Bcl2c,Mass Action Binding,,k1_23_IC
+aPuma_Bcl2c,aPuma Bcl2c,Mass Action,,k1_24_IC
+aPuma Mcl1c,aPuma_Mcl1c,Mass Action Binding,,k1_25_IC
+aPuma_Mcl1c,aPuma Mcl1c,Mass Action,,k1_26_IC
+aNoxa Mcl1c,aNoxa_Mcl1c,Mass Action Binding,,k1_27_IC
+aNoxa_Mcl1c,aNoxa Mcl1c,Mass Action,,k1_28_IC

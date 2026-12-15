@@ -1,0 +1,4 @@
+﻿Name,Definition
+Mass action 2,[S1]*{k1}*{k2}
+GAP mediated hydrolysis,({k1}*[S1])/({k2}+[S1])
+GEF-mediated exchange,({k3}/({k3}+{k5}))*{k4}*((({k1}*[S1])/{k2})-(({k6}*[mod1])/{k7}))/(1+([S1]/{k2})+([mod1]/{k7}))

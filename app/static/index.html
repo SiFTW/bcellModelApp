@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>B-cell Lymphoma Model</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <a class="brand" href="#/">
+        <span class="brand-mark" aria-hidden="true">B</span>
+        <span>
+          <span class="brand-title">B-cell Lymphoma Model</span>
+          <span class="brand-sub">Bulk &amp; spatial simulation browser</span>
+        </span>
+      </a>
+      <nav class="main-nav" aria-label="Primary">
+        <a href="#/" data-nav="home">New run</a>
+        <a href="#/results" data-nav="results">Results</a>
+        <a href="#/compare" data-nav="compare">Compare</a>
+        <a href="#/model" data-nav="model">Model</a>
+        <a href="#/jobs" data-nav="jobs">Jobs</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="app" class="app-main" tabindex="-1">
+    <div class="loading-card">Loading…</div>
+    <noscript><p class="error-text">This application requires JavaScript.</p></noscript>
+  </main>
+
+  <footer class="app-footer">
+    <span>Modular B-cell lymphoma model · Offline single-page app · Vanilla JS + Canvas</span>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

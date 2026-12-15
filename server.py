@@ -1,0 +1,737 @@
+#!/usr/bin/env python3
+"""B-cell multiscale modelling web app (stdlib only — no pip dependencies).
+
+Serves the static frontend (app/static/), a JSON API for previous results,
+model definitions, curve/treatment presets, spatial arrangements and a
+single-concurrent job queue that runs Julia (bulk driver or spatial engine).
+
+Resource guardrails (protect other users of the machine):
+- at most ONE job runs at a time;
+- cores requested by the user are clamped to BCELLAPP_MAX_CORES (default 16)
+  and to os.cpu_count()-4 so the machine is never saturated;
+- per-job RSS limit (default 20 GiB, BCELLAPP_MEM_LIMIT_GB): exceeding jobs
+  are terminated;
+- per-job disk limit (default 10 GiB, BCELLAPP_JOB_DISK_GB) and a total
+  data/jobs cap (default 200 GiB, BCELLAPP_JOBS_DISK_GB): exceeding jobs are
+  terminated / new jobs rejected.
+Progress: the worker polls output files (summary/series row counts, STEP log
+lines) and estimates fraction + ETA, exposed at GET /api/jobs/<id>.
+"""
+import csv
+import glob
+import json
+import os
+import queue
+import re
+import shutil
+import signal
+import subprocess
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+APP_ROOT = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(APP_ROOT, "app", "static")
+JULIA_DIR = os.path.join(APP_ROOT, "julia")
+DATA_DIR = os.path.join(APP_ROOT, "data")
+RESULTS_DIR = os.path.join(DATA_DIR, "results")
+JOBS_DIR = os.path.join(DATA_DIR, "jobs")
+MODELS_DIR = os.path.join(DATA_DIR, "models")
+JULIA_BIN = os.environ.get("BCELLAPP_JULIA", "/home/simon/juliaModel_fast/julia-1.13.5/bin/julia")
+PORT = int(os.environ.get("BCELLAPP_PORT", "8030"))
+
+CPU = os.cpu_count() or 4
+MAX_CORES_HARD = int(os.environ.get("BCELLAPP_MAX_CORES", "16"))
+MAX_CORES = max(1, min(MAX_CORES_HARD, CPU - 4 if CPU > 8 else CPU))
+MEM_LIMIT_GB = float(os.environ.get("BCELLAPP_MEM_LIMIT_GB", "20"))
+JOB_DISK_LIMIT_GB = float(os.environ.get("BCELLAPP_JOB_DISK_GB", "10"))
+JOBS_DISK_LIMIT_GB = float(os.environ.get("BCELLAPP_JOBS_DISK_GB", "200"))
+
+import importer as importer_mod  # noqa: E402
+
+ZERO_CURVE = [[0, 0], [100000, 0]]
+CURVE_PRESETS = {
+    "TLR": {
+        "none": {"SS": ZERO_CURVE, "TC": ZERO_CURVE},
+        "CpG": {"SS": ZERO_CURVE, "TC": [[0, 1], [4320, 1], [4380, 0], [100000, 0]]},
+    },
+    "BCR": {
+        "none": {"SS": ZERO_CURVE, "TC": ZERO_CURVE},
+        "BCR": {"SS": ZERO_CURVE, "TC": [[0, 0.103], [4320, 0.103], [4380, 0], [100000, 0]]},
+    },
+    "NIK": {
+        "baseline (0.75)": {"SS": [[0, 0.75], [100000, 0.75]], "TC": [[0, 0.75], [100000, 0.75]]},
+        "on (0)": {"SS": ZERO_CURVE, "TC": ZERO_CURVE},
+    },
+}
+
+# Built-in spatial treatments (mirror julia/src/spatial.jl TREATMENTS).
+TREATMENT_PRESETS = [
+    {"name": "none", "start_h": 0, "targets": [], "bcr_scale": 1.0, "nik_scale": 1.0, "hazard_h": 0.0, "div_suppress": 0.0},
+    {"name": "venetoclax", "start_h": 0, "targets": [["k1_bcl2Exp-linking", 0.1]], "bcr_scale": 1.0, "nik_scale": 1.0, "hazard_h": 0.0, "div_suppress": 0.0},
+    {"name": "rchop", "start_h": 0, "targets": [["k1_109_IC-apoptosis-new", 3.0], ["k1_111_IC-apoptosis-new", 3.0], ["k1_113_IC-apoptosis-new", 3.0], ["k1_bcl2Exp-linking", 0.5], ["k1_mcl1Exp-linking", 0.5], ["k1_bclxlExp", 0.5]], "bcr_scale": 1.0, "nik_scale": 1.0, "hazard_h": 0.008, "div_suppress": 0.7},
+    {"name": "rchop_ven", "start_h": 0, "targets": [["k1_109_IC-apoptosis-new", 3.0], ["k1_111_IC-apoptosis-new", 3.0], ["k1_113_IC-apoptosis-new", 3.0], ["k1_bcl2Exp-linking", 0.05], ["k1_mcl1Exp-linking", 0.5], ["k1_bclxlExp", 0.5]], "bcr_scale": 1.0, "nik_scale": 1.0, "hazard_h": 0.008, "div_suppress": 0.7},
+    {"name": "pola_rchp", "start_h": 0, "targets": [["k1_109_IC-apoptosis-new", 3.0], ["k1_111_IC-apoptosis-new", 3.0], ["k1_113_IC-apoptosis-new", 3.0], ["k1_bcl2Exp-linking", 0.5], ["k1_mcl1Exp-linking", 0.5], ["k1_bclxlExp", 0.5]], "bcr_scale": 1.0, "nik_scale": 1.0, "hazard_h": 0.012, "div_suppress": 0.15},
+    {"name": "nikinh", "start_h": 0, "targets": [], "bcr_scale": 1.0, "nik_scale": 0.05, "hazard_h": 0.0, "div_suppress": 0.0},
+    {"name": "nikinh_ven", "start_h": 0, "targets": [["k1_bcl2Exp-linking", 0.1]], "bcr_scale": 1.0, "nik_scale": 0.05, "hazard_h": 0.0, "div_suppress": 0.0},
+]
+BUILTIN_TREATMENTS = {t["name"] for t in TREATMENT_PRESETS}
+
+
+def clamp_cores(requested):
+    try:
+        c = int(requested)
+    except (TypeError, ValueError):
+        c = 8
+    return max(1, min(c, MAX_CORES))
+
+
+def dir_size_bytes(path):
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
+def process_rss_gb(pid):
+    try:
+        with open(f"/proc/{pid}/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return float(line.split()[1]) / 1024 / 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def slug_ok(s):
+    return bool(re.fullmatch(r"[A-Za-z0-9_.-]+", s or ""))
+
+
+# ---------------------------------------------------------------- frames cache
+_frames_cache = {}
+_frames_lock = threading.Lock()
+
+
+def load_frames(slug):
+    with _frames_lock:
+        if slug in _frames_cache:
+            return _frames_cache[slug]
+    path = os.path.join(RESULTS_DIR, slug, "snapshots.csv")
+    result = None
+    if os.path.isfile(path):
+        steps_map = {}
+        types = []
+        with open(path, newline="") as f:
+            r = csv.DictReader(f)
+            fields = [c for c in r.fieldnames if c not in
+                      ("step", "time_h", "id", "type", "founder", "gen", "parent", "x", "y", "z")]
+            for row in r:
+                th = float(row["time_h"])
+                typ = row["type"]
+                if typ not in types:
+                    types.append(typ)
+                concs = []
+                for cname in fields:
+                    v = row.get(cname, "")
+                    try:
+                        concs.append(float(v) if v not in ("", None) else None)
+                    except (ValueError, TypeError):
+                        concs.append(None)
+                cell = [float(row["x"]), float(row["y"]), float(row.get("z") or 0),
+                        int(float(row["gen"])), types.index(typ)] + concs
+                steps_map.setdefault(th, []).append(cell)
+        steps = sorted(steps_map)
+        result = {"steps": steps, "fields": fields, "types": types,
+                  "frames": [steps_map[s] for s in steps]}
+    with _frames_lock:
+        _frames_cache[slug] = result
+    return result
+
+
+# ---------------------------------------------------------------- jobs
+job_queue = queue.Queue()
+jobs_lock = threading.Lock()
+
+
+def job_paths(job_id):
+    d = os.path.join(JOBS_DIR, job_id)
+    return d, os.path.join(d, "status.json")
+
+
+def write_status(job_id, status):
+    d, p = job_paths(job_id)
+    os.makedirs(d, exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(status, f, indent=1)
+    os.replace(tmp, p)
+
+
+def read_status(job_id):
+    _d, p = job_paths(job_id)
+    try:
+        return json.load(open(p))
+    except Exception:
+        return None
+
+
+def list_jobs():
+    out = []
+    if os.path.isdir(JOBS_DIR):
+        for jid in os.listdir(JOBS_DIR):
+            st = read_status(jid)
+            if st:
+                out.append(st)
+    out.sort(key=lambda s: s.get("created", ""), reverse=True)
+    # queue positions for queued jobs
+    pos = 0
+    for st in out:
+        if st.get("status") == "queued":
+            pos += 1
+            st["queue_position"] = pos
+            st.setdefault("progress", {})["stage"] = "queued"
+        else:
+            st["queue_position"] = None
+    return out
+
+
+def julia_literal(v):
+    if isinstance(v, str):
+        return json.dumps(v)
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, list):
+        return "[" + ", ".join(julia_literal(x) for x in v) + "]"
+    if isinstance(v, dict):
+        inner = ", ".join(f"{julia_literal(k)} => {julia_literal(val)}" for k, val in v.items())
+        return f"Dict{{String,Any}}({inner})"
+    return json.dumps(str(v))
+
+
+def build_spatial_config(spec, jobdir, job_id, outdir):
+    """Write a spatial.jl config file for this job; return its path."""
+    curves = spec.get("curves", {})
+    def pts(sig, phase):
+        return curves.get(sig, {}).get(phase)
+    dim = int(spec.get("arrangement", {}).get("dim", 2)) if spec.get("mode") == "spatial" else 2
+    arr = spec.get("arrangement", {})
+    cfg = {
+        "runname": f"job-{job_id}",
+        "outdir": outdir,
+        "dim": dim,
+        "grid": "cubic" if dim == 3 else "hex",
+        "domain_um": 600.0, "pitch_um": 11.0,
+        "n_tumour": int(spec.get("n_founders", 200)),
+        "duration_h": float(spec.get("duration_h", 72)),
+        "dt_min": 60.0, "divCV": float(spec.get("divCV", 0.072)),
+        "seed": int(spec.get("seed", 123)), "max_cells": 4000, "max_gens": 25,
+        "screen_autonomous": True,
+        "tlr_curve": "none", "bcr_curve": "none", "c3d_bcr_boost": 0.0,
+    }
+    for sig, sskey, tckey in [("TLR", "tlr_ss_points", "tlr_tc_points"),
+                              ("BCR", "bcr_ss_points", "bcr_tc_points"),
+                              ("NIK", "nik_ss_points", "nik_tc_points")]:
+        if pts(sig, "SS"):
+            cfg[sskey] = [[float(t), float(v)] for t, v in pts(sig, "SS")]
+        if pts(sig, "TC"):
+            cfg[tckey] = [[float(t), float(v)] for t, v in pts(sig, "TC")]
+    # arrangement
+    if arr.get("kind") == "custom":
+        tpath = os.path.join(jobdir, "custom_template.csv")
+        import random as _random
+        rng = _random.Random(int(spec.get("seed", 123)))
+        n = int(spec.get("n_founders", 200))
+        with open(tpath, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["x_um", "y_um", "z_um", "type"])
+            for _ in range(n):
+                if dim == 3:
+                    w.writerow([rng.uniform(-300, 300), rng.uniform(-300, 300), rng.uniform(-300, 300), "tumour"])
+                else:
+                    w.writerow([rng.uniform(-300, 300), rng.uniform(-300, 300), 0.0, "tumour"])
+            for p in arr.get("points", []):
+                x, y, z, typ = (list(p) + [0, "Tfh"])[:4]
+                w.writerow([x, y, z, typ])
+        cfg["template_csv"] = tpath
+        cfg["archetype"] = "dispersed"
+    elif arr.get("preset"):
+        tfile = os.path.join(JULIA_DIR, "templates", arr["preset"] + ".csv")
+        if os.path.isfile(tfile):
+            cfg["template_csv"] = tfile
+        cfg["archetype"] = "dispersed"
+    # treatment
+    trt = spec.get("treatment", {})
+    tname = trt.get("name", "none")
+    targets = trt.get("targets", [])
+    if tname in BUILTIN_TREATMENTS:
+        cfg["treatment"] = tname
+        cfg["treatment_start_h"] = float(trt.get("start_h", 0))
+    elif targets:
+        cfg["treatment"] = "none"
+        cfg["treatment_start_h"] = 0.0
+        cfg["param_mods"] = {str(p): float(m) for p, m in targets}
+    else:
+        cfg["treatment"] = "none"
+        cfg["treatment_start_h"] = 0.0
+    path = os.path.join(jobdir, "spatial_config.jl")
+    body = "cfg = " + julia_literal(cfg) + "\n"
+    with open(path, "w") as f:
+        f.write(body)
+    return path
+
+
+def tail_file(path, nbytes=262144):
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            f.seek(max(0, size - nbytes))
+            return f.read().decode(errors="replace")
+    except OSError:
+        return ""
+
+
+def run_job(job_id):
+    status = read_status(job_id)
+    if not status:
+        return
+    spec = status["spec"]
+    jobdir, _p = job_paths(job_id)
+    outdir = os.path.join(jobdir, "output")
+    os.makedirs(outdir, exist_ok=True)
+    logpath = os.path.join(jobdir, "job.log")
+    cores = status["resources"]["cores"]
+    status["status"] = "running"
+    status["progress"] = {"stage": "setup", "fraction": None, "eta_seconds": None,
+                          "elapsed_seconds": 0, "detail": "starting…"}
+    write_status(job_id, status)
+    t_start = time.time()
+    env = dict(os.environ, JULIA_NUM_THREADS=str(cores))
+    if spec.get("mode") == "spatial":
+        cfg_path = build_spatial_config(spec, jobdir, job_id, outdir)
+        cmd = [JULIA_BIN, f"--project={JULIA_DIR}", os.path.join(JULIA_DIR, "src", "spatial.jl"), cfg_path]
+        expected_steps = float(spec.get("duration_h", 72))
+    else:
+        bulk_cfg = {
+            "name": spec.get("name", job_id), "n_founders": int(spec.get("n_founders", 100)),
+            "divCV": float(spec.get("divCV", 0.072)), "duration_h": float(spec.get("duration_h", 144)),
+            "seed": int(spec.get("seed", 123)), "screen": True, "max_gens": 12,
+            "curves": spec.get("curves", {}), "treatment": spec.get("treatment", {}),
+        }
+        cfg_path = os.path.join(jobdir, "bulk_config.json")
+        with open(cfg_path, "w") as f:
+            json.dump(bulk_cfg, f, indent=1)
+        cmd = [JULIA_BIN, f"--project={JULIA_DIR}", os.path.join(JULIA_DIR, "tools", "run_bulk.jl"), cfg_path, outdir]
+        expected_steps = float(spec.get("duration_h", 144))
+    log_tail = ""
+    with open(logpath, "w") as logf:
+        proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=JULIA_DIR,
+                                env=env, start_new_session=True)
+        first_obs = None
+        last_disk_check = 0.0
+        total_hint = None
+        while True:
+            rc = proc.poll()
+            now = time.time()
+            elapsed = int(now - t_start)
+            status["progress"]["elapsed_seconds"] = elapsed
+            # --- progress from outputs ---
+            done_steps = None
+            stage = status["progress"]["stage"]
+            log_tail = tail_file(logpath)
+            if spec.get("mode") == "spatial":
+                rundirs = sorted(glob.glob(os.path.join(outdir, f"job-{job_id}_*")))
+                summ = None
+                for rd in rundirs:
+                    sp = os.path.join(rd, "summary.csv")
+                    if os.path.isfile(sp):
+                        summ = sp
+                if summ:
+                    try:
+                        with open(summ) as fh:
+                            done_steps = max(0, sum(1 for _ in fh) - 1)
+                    except OSError:
+                        pass
+                    stage = "running"
+                elif "screen:" in log_tail or "SCREEN" in log_tail:
+                    stage = "screening"
+                elif "seeded tumour" in log_tail:
+                    stage = "running"
+            else:
+                m = re.findall(r"(?i)step\s+(\d+)\s*/\s*(\d+)", log_tail)
+                if m:
+                    done_steps = int(m[-1][0]); total_hint = int(m[-1][1]); stage = "running"
+                elif "SCREEN" in log_tail:
+                    stage = "screening"
+                if total_hint:
+                    expected_steps = total_hint
+            if done_steps is not None and expected_steps:
+                frac = min(done_steps / expected_steps, 0.99 if rc is None else 1.0)
+                status["progress"]["fraction"] = frac
+                if first_obs is None and done_steps > 0:
+                    first_obs = (now, done_steps)
+                if first_obs and now > first_obs[0] + 5 and done_steps > first_obs[1]:
+                    rate = (done_steps - first_obs[1]) / (now - first_obs[0])
+                    if rate > 0:
+                        status["progress"]["eta_seconds"] = int(max(0, (expected_steps - done_steps) / rate))
+                status["progress"]["stage"] = stage
+            # --- resources / guardrails ---
+            rss = process_rss_gb(proc.pid) if rc is None else None
+            if rss is not None:
+                status["resources"]["rss_gb"] = round(rss, 3)
+            if now - last_disk_check > 15:
+                last_disk_check = now
+                try:
+                    dgb = dir_size_bytes(jobdir) / 1024 ** 3
+                    status["resources"]["disk_gb"] = round(dgb, 3)
+                    if dgb > JOB_DISK_LIMIT_GB and rc is None:
+                        status["error"] = f"disk limit exceeded ({dgb:.1f} GiB > {JOB_DISK_LIMIT_GB} GiB); job terminated"
+                        _terminate(proc)
+                        rc = proc.wait()
+                        break
+                except OSError:
+                    pass
+            if rss is not None and rss > MEM_LIMIT_GB and rc is None:
+                status["error"] = f"memory limit exceeded ({rss:.1f} GiB > {MEM_LIMIT_GB} GiB); job terminated"
+                _terminate(proc)
+                rc = proc.wait()
+                break
+            write_status(job_id, status)
+            if rc is not None:
+                break
+            time.sleep(5)
+    status["progress"]["elapsed_seconds"] = int(time.time() - t_start)
+    if status.get("error"):
+        status["status"] = "failed"
+        status["progress"]["stage"] = "failed"
+        status["progress"]["detail"] = status["error"]
+        write_status(job_id, status)
+        return
+    if rc != 0:
+        status["status"] = "failed"
+        status["progress"]["stage"] = "failed"
+        status["progress"]["detail"] = f"process exited with code {rc}"
+        status["error"] = status["progress"]["detail"]
+        status["log_tail"] = tail_file(logpath, 20000)
+        write_status(job_id, status)
+        return
+    # --- import result ---
+    status["progress"]["stage"] = "importing"
+    status["progress"]["fraction"] = 1.0
+    write_status(job_id, status)
+    try:
+        slug = f"job-{job_id}"
+        meta_extra = {
+            "title": spec.get("name") or slug,
+            "treatment": (spec.get("treatment") or {}).get("name", "none"),
+            "treatment_start_h": float((spec.get("treatment") or {}).get("start_h", 0)),
+            "n_founders": int(spec.get("n_founders", 0)) or None,
+            "duration_h": float(spec.get("duration_h", 0)) or None,
+        }
+        if spec.get("mode") == "spatial":
+            rundirs = sorted(glob.glob(os.path.join(outdir, f"job-{job_id}_*")),
+                             key=os.path.getmtime)
+            rd = rundirs[-1] if rundirs else None
+            res = importer_mod.import_spatial_run_dir(rd, screened=True, slug_override=slug,
+                                                      meta_extra=meta_extra) if rd else None
+        else:
+            res = importer_mod.import_bulk_outdir(outdir, meta_extra, slug)
+        importer_mod.build_index()
+        status["result_slug"] = res
+        status["status"] = "done"
+        status["progress"]["stage"] = "done"
+        status["progress"]["detail"] = "complete"
+    except Exception as e:  # noqa: BLE001
+        status["status"] = "failed"
+        status["progress"]["stage"] = "failed"
+        status["error"] = f"import failed: {e}"
+    status["log_tail"] = tail_file(logpath, 20000)
+    status["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    write_status(job_id, status)
+
+
+def _terminate(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def worker_loop():
+    while True:
+        job_id = job_queue.get()
+        try:
+            run_job(job_id)
+        except Exception as e:  # noqa: BLE001
+            st = read_status(job_id)
+            if st:
+                st["status"] = "failed"
+                st["error"] = str(e)
+                write_status(job_id, st)
+        finally:
+            job_queue.task_done()
+
+
+# ---------------------------------------------------------------- HTTP handler
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    # -- helpers --
+    def _send(self, code, body, ctype="application/json", filename=None):
+        if isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        if filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj, code=200):
+        self._send(code, json.dumps(obj), "application/json")
+
+    def _read_json(self, cap=20 * 1024 * 1024):
+        n = int(self.headers.get("Content-Length", 0))
+        if n > cap:
+            raise ValueError("request too large")
+        raw = self.rfile.read(n) if n else b"{}"
+        return json.loads(raw.decode() or "{}")
+
+    def _err(self, code, msg):
+        self._json({"error": msg}, code)
+
+    # -- routes --
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        path = u.path
+        try:
+            if path == "/" or path == "/index.html":
+                p = os.path.join(STATIC_DIR, "index.html")
+                return self._send(200, open(p, "rb").read(), "text/html")
+            if path.startswith("/static/"):
+                rel = os.path.basename(urllib.parse.unquote(path[len("/static/"):]))
+                p = os.path.join(STATIC_DIR, rel)
+                if not os.path.isfile(p):
+                    return self._err(404, "not found")
+                ctype = "text/css" if rel.endswith(".css") else "application/javascript" if rel.endswith(".js") else "text/html"
+                return self._send(200, open(p, "rb").read(), ctype)
+            if path == "/api/results":
+                idx = os.path.join(RESULTS_DIR, "results_index.json")
+                if os.path.isfile(idx):
+                    return self._send(200, open(idx, "rb").read())
+                return self._json([])
+            m = re.match(r"^/api/results/([^/]+)$", path)
+            if m:
+                slug = m.group(1)
+                p = os.path.join(RESULTS_DIR, slug, "metadata.json")
+                if not slug_ok(slug) or not os.path.isfile(p):
+                    return self._err(404, "unknown run")
+                return self._send(200, open(p, "rb").read())
+            m = re.match(r"^/api/runs/([^/]+)/series$", path)
+            if m:
+                slug = m.group(1)
+                p = os.path.join(RESULTS_DIR, slug, "series.csv")
+                if not slug_ok(slug) or not os.path.isfile(p):
+                    return self._err(404, "no series")
+                with open(p, newline="") as f:
+                    r = list(csv.reader(f))
+                cols, rows = r[0], [[(float(v) if v not in ("", None) else None) for v in row] for row in r[1:]]
+                return self._json({"columns": cols, "rows": rows})
+            m = re.match(r"^/api/runs/([^/]+)/frames$", path)
+            if m:
+                slug = m.group(1)
+                fr = load_frames(slug) if slug_ok(slug) else None
+                if not fr:
+                    return self._err(404, "no snapshots for run")
+                return self._json({"steps": fr["steps"], "fields": fr["fields"], "types": fr["types"], "n_frames": len(fr["steps"])})
+            m = re.match(r"^/api/runs/([^/]+)/frame/(\d+)$", path)
+            if m:
+                slug, k = m.group(1), int(m.group(2))
+                fr = load_frames(slug) if slug_ok(slug) else None
+                if not fr or k >= len(fr["frames"]):
+                    return self._err(404, "frame not found")
+                return self._json({"cells": fr["frames"][k]})
+            m = re.match(r"^/api/runs/([^/]+)/file/([^/]+)$", path)
+            if m:
+                slug, name = m.group(1), os.path.basename(urllib.parse.unquote(m.group(2)))
+                p = os.path.join(RESULTS_DIR, slug, name)
+                if not slug_ok(slug) or not os.path.isfile(p):
+                    return self._err(404, "file not found")
+                return self._send(200, open(p, "rb").read(), "application/octet-stream", filename=name)
+            if path == "/api/model/parameters":
+                return self._json(model_parameters())
+            if path == "/api/model/files":
+                return self._json(model_files())
+            m = re.match(r"^/api/model/file/(.+)$", path)
+            if m:
+                rel = urllib.parse.unquote(m.group(1))
+                base = os.path.realpath(os.path.join(JULIA_DIR, "multiscaleModel_TF7_fast"))
+                p = os.path.realpath(os.path.join(base, rel))
+                if not p.startswith(base) or not os.path.isfile(p):
+                    return self._err(404, "file not found")
+                data = open(p, "rb").read(2 * 1024 * 1024)
+                return self._send(200, data, "text/plain; charset=utf-8")
+            if path == "/api/curves/presets":
+                return self._json(CURVE_PRESETS)
+            if path == "/api/treatments/presets":
+                return self._json(TREATMENT_PRESETS)
+            if path == "/api/arrangements":
+                return self._json(arrangements())
+            if path == "/api/jobs":
+                return self._json(list_jobs())
+            m = re.match(r"^/api/jobs/([^/]+)$", path)
+            if m:
+                st = read_status(m.group(1))
+                if not st:
+                    return self._err(404, "unknown job")
+                if st.get("status") == "running":
+                    jd, _ = job_paths(m.group(1))
+                    st["log_tail"] = tail_file(os.path.join(jd, "job.log"), 20000)
+                return self._json(st)
+            return self._err(404, "not found")
+        except BrokenPipeError:
+            pass
+        except Exception as e:  # noqa: BLE001
+            try:
+                self._err(500, str(e))
+            except Exception:
+                pass
+
+    def do_POST(self):
+        u = urllib.parse.urlparse(self.path)
+        path = u.path
+        try:
+            if path == "/api/model/upload":
+                body = self._read_json()
+                fname = os.path.basename(str(body.get("filename", "uploaded.txt")))
+                content = str(body.get("content", ""))
+                os.makedirs(MODELS_DIR, exist_ok=True)
+                p = os.path.join(MODELS_DIR, fname)
+                with open(p, "w") as f:
+                    f.write(content)
+                return self._json({"ok": True, "path": f"data/models/{fname}"})
+            if path == "/api/jobs":
+                body = self._read_json()
+                # disk guard: total jobs area cap
+                try:
+                    total_gb = dir_size_bytes(JOBS_DIR) / 1024 ** 3 if os.path.isdir(JOBS_DIR) else 0
+                except OSError:
+                    total_gb = 0
+                if total_gb > JOBS_DISK_LIMIT_GB:
+                    return self._err(507, f"jobs disk quota exceeded ({total_gb:.0f} GiB); delete old jobs")
+                job_id = time.strftime("%Y%m%dT%H%M%S") + "-" + os.urandom(3).hex()
+                cores = clamp_cores(body.get("cores", 8))
+                status = {
+                    "id": job_id, "status": "queued", "name": body.get("name", "untitled run"),
+                    "mode": body.get("mode", "bulkGuided"), "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    "spec": body,
+                    "progress": {"stage": "queued", "fraction": None, "eta_seconds": None,
+                                 "elapsed_seconds": 0, "detail": "waiting in queue"},
+                    "resources": {"cores": cores, "rss_gb": None, "mem_limit_gb": MEM_LIMIT_GB,
+                                  "disk_gb": 0.0, "disk_limit_gb": JOB_DISK_LIMIT_GB},
+                    "result_slug": None,
+                }
+                if status["mode"] == "bulkGuided":
+                    status["mode"] = "bulk"
+                write_status(job_id, status)
+                job_queue.put(job_id)
+                return self._json({"id": job_id, "status": "queued", "cores": cores})
+            return self._err(404, "not found")
+        except BrokenPipeError:
+            pass
+        except Exception as e:  # noqa: BLE001
+            try:
+                self._err(500, str(e))
+            except Exception:
+                pass
+
+
+def model_parameters():
+    # Merge every module parameters.csv (the combined table is generated at
+    # runtime by prepareForSim; module files are the editable source of truth).
+    seen = {}
+    files = sorted(glob.glob(os.path.join(JULIA_DIR, "multiscaleModel_TF7_fast", "moduleDefinitionFiles", "**", "parameters.csv"), recursive=True))
+    files += sorted(glob.glob(os.path.join(MODELS_DIR, "**", "parameters.csv"), recursive=True))
+    for path in files:
+        if "/old/" in path:
+            continue
+        with open(path, newline="") as f:
+            for row in csv.DictReader(f):
+                name = row.get("parameter")
+                if not name or name in seen:
+                    continue
+                try:
+                    val = float(row.get("value", "nan"))
+                except (TypeError, ValueError):
+                    val = row.get("value")
+                try:
+                    dist = int(float(row.get("distribute", 0) or 0))
+                except (TypeError, ValueError):
+                    dist = 0
+                seen[name] = {"name": name, "value": val, "distribute": dist}
+    return sorted(seen.values(), key=lambda r: r["name"])
+
+
+def model_files():
+    base = os.path.join(JULIA_DIR, "multiscaleModel_TF7_fast")
+    out = []
+    for root, _dirs, files in os.walk(base):
+        for fn in files:
+            p = os.path.join(root, fn)
+            out.append({"name": os.path.relpath(p, base), "size": os.path.getsize(p)})
+    return sorted(out, key=lambda x: x["name"])
+
+
+def arrangements():
+    out = []
+    tdir = os.path.join(JULIA_DIR, "templates")
+    if not os.path.isdir(tdir):
+        return out
+    for fn in sorted(os.listdir(tdir)):
+        if not fn.endswith(".csv"):
+            continue
+        name = fn[:-4]
+        pts = []
+        with open(os.path.join(tdir, fn), newline="") as f:
+            for row in csv.DictReader(f):
+                pts.append([float(row["x_um"]), float(row["y_um"]), float(row.get("z_um") or 0), row["type"]])
+        dim = 3 if ("3d" in name or "organoid" in name) else 2
+        out.append({"name": name, "dim": dim, "description": f"Template {name} ({len(pts)} cells)",
+                    "points": pts})
+    return out
+
+
+def main():
+    for d in [RESULTS_DIR, JOBS_DIR, MODELS_DIR, STATIC_DIR]:
+        os.makedirs(d, exist_ok=True)
+    # Requeue any jobs left queued/running by a previous server process.
+    for st in list_jobs():
+        if st.get("status") in ("queued", "running"):
+            st["status"] = "queued"
+            write_status(st["id"], st)
+            job_queue.put(st["id"])
+    threading.Thread(target=worker_loop, daemon=True).start()
+    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print(f"B-cell model app on port {PORT} (max cores {MAX_CORES}, mem limit {MEM_LIMIT_GB} GiB, "
+          f"job disk limit {JOB_DISK_LIMIT_GB} GiB, jobs disk cap {JOBS_DISK_LIMIT_GB} GiB)", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,4 @@
+﻿Substrate,Products,Kinetic Law,Modifiers,Parameters
+RasP,Ras,Mass action 2,,k1_RasGTPase k2_RasMutGTPase
+RasP,Ras,GAP mediated hydrolysis,,k1_GAPactivity k2_kmGAP
+Ras,RasP,GEF-mediated exchange,RasP,k1_GEFGDP k2_kmGDP k3_RasBCRsignal k4_BCRmutscaling k5_kmBCRsignal k6_GEFGTP k7_kmGTP 

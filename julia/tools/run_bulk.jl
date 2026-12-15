@@ -1,0 +1,571 @@
+# run_bulk.jl -- bulk (non-spatial) driver for the B-cell model.
+#
+# Usage:
+#   JULIA_NUM_THREADS=4 julia --project=/home/simon/bcellModelApp/julia \
+#       julia/tools/run_bulk.jl <config.json> <outdir>
+#
+# config.json keys: {name, n_founders, divCV, duration_h, seed,
+#   screen (bool, default true), max_gens (default 12),
+#   curves:{TLR:{SS:[[tmin,v],...],TC:[[tmin,v],...]},BCR:{...},NIK:{...}},
+#   treatment:{name,start_h,targets:[[parameterName,multiplier],...]}}
+# Curve times are minutes (absolute model time); values are linearly
+# interpolated between points and held constant outside the point range.
+#
+# Method mirrors src/spatial.jl: one shared core setup (prepareForSim),
+# founder steady states via findSSOfCell, hourly macro-steps, per-step
+# threaded cell solves, serial division/death post-processing.
+# Outputs in <outdir>: series.csv, events.csv, config.json (copy),
+# timing.txt.  Core run artefacts go under <outdir> via SPATIAL_OUTDIR.
+
+using Dates, Random, Statistics
+
+const T_START_WALL = time()
+const BULK_DT_MIN = 60.0  # hourly macro-step (minutes)
+
+# ---------------------------------------------------------------------------
+# Tiny JSON parser (fixed schema; JSON3/JSON are not in this env -- checked:
+# JSON3 absent from Project/Manifest, `using JSON3` fails under --project).
+# Supports objects, arrays, strings (with escapes), numbers, true/false/null.
+# ---------------------------------------------------------------------------
+mutable struct BulkJSONParser
+    chars::Vector{Char}
+    i::Int
+end
+_bjp_skip(p::BulkJSONParser) = begin
+    while p.i <= length(p.chars) && isspace(p.chars[p.i]); p.i += 1; end
+end
+function _bjp_string(p::BulkJSONParser)
+    # p.i at opening quote
+    p.i += 1
+    out = IOBuffer()
+    while p.i <= length(p.chars)
+        c = p.chars[p.i]; p.i += 1
+        if c == '"'
+            return String(take!(out))
+        elseif c == '\\'
+            p.i > length(p.chars) && error("bad JSON escape")
+            e = p.chars[p.i]; p.i += 1
+            if e == '"'; print(out, '"')
+            elseif e == '\\'; print(out, '\\')
+            elseif e == '/'; print(out, '/')
+            elseif e == 'b'; print(out, '\b')
+            elseif e == 'f'; print(out, '\f')
+            elseif e == 'n'; print(out, '\n')
+            elseif e == 'r'; print(out, '\r')
+            elseif e == 't'; print(out, '\t')
+            elseif e == 'u'
+                hex = join(p.chars[p.i:p.i + 3]); p.i += 4
+                print(out, Char(parse(UInt32, hex; base = 16)))
+            else
+                error("unsupported JSON escape \\$e")
+            end
+        else
+            print(out, c)
+        end
+    end
+    error("unterminated JSON string")
+end
+function _bjp_value(p::BulkJSONParser)
+    _bjp_skip(p)
+    p.i > length(p.chars) && error("unexpected end of JSON")
+    c = p.chars[p.i]
+    if c == '{'
+        p.i += 1
+        d = Dict{String,Any}()
+        _bjp_skip(p)
+        if p.i <= length(p.chars) && p.chars[p.i] == '}'
+            p.i += 1; return d
+        end
+        while true
+            _bjp_skip(p); k = _bjp_string(p); _bjp_skip(p)
+            (p.i <= length(p.chars) && p.chars[p.i] == ':') || error("expected ':' in JSON object")
+            p.i += 1
+            d[k] = _bjp_value(p)
+            _bjp_skip(p)
+            if p.i <= length(p.chars) && p.chars[p.i] == ','
+                p.i += 1; continue
+            elseif p.i <= length(p.chars) && p.chars[p.i] == '}'
+                p.i += 1; return d
+            else
+                error("expected ',' or '}' in JSON object")
+            end
+        end
+    elseif c == '['
+        p.i += 1
+        a = Any[]
+        _bjp_skip(p)
+        if p.i <= length(p.chars) && p.chars[p.i] == ']'
+            p.i += 1; return a
+        end
+        while true
+            push!(a, _bjp_value(p))
+            _bjp_skip(p)
+            if p.i <= length(p.chars) && p.chars[p.i] == ','
+                p.i += 1; continue
+            elseif p.i <= length(p.chars) && p.chars[p.i] == ']'
+                p.i += 1; return a
+            else
+                error("expected ',' or ']' in JSON array")
+            end
+        end
+    elseif c == '"'
+        return _bjp_string(p)
+    elseif c == 't'
+        startswith(join(p.chars[p.i:min(end, p.i + 3)]), "true") || error("bad JSON literal")
+        p.i += 4; return true
+    elseif c == 'f'
+        startswith(join(p.chars[p.i:min(end, p.i + 4)]), "false") || error("bad JSON literal")
+        p.i += 5; return false
+    elseif c == 'n'
+        startswith(join(p.chars[p.i:min(end, p.i + 3)]), "null") || error("bad JSON literal")
+        p.i += 4; return nothing
+    else
+        j = p.i
+        while j <= length(p.chars) && p.chars[j] in "-+0123456789.eE"; j += 1; end
+        j == p.i && error("bad JSON value at char $(p.i)")
+        v = parse(Float64, join(p.chars[p.i:j - 1])); p.i = j; return v
+    end
+end
+function bulk_parse_json_file(path)
+    p = BulkJSONParser(collect(read(path, String)), 1)
+    v = _bjp_value(p)
+    _bjp_skip(p)
+    p.i <= length(p.chars) && error("trailing characters in JSON config")
+    return v
+end
+
+_bcfg_f(x, dflt) = x isa Real ? Float64(x) :
+                     (x isa AbstractString && !isnothing(tryparse(Float64, x)) ? parse(Float64, x) : dflt)
+_bcfg_i(x, dflt) = x isa Real ? round(Int, Float64(x)) : dflt
+_bcfg_b(x, dflt) = x isa Bool ? x :
+                     (x isa AbstractString ? lowercase(strip(x)) in ("true", "1", "yes") : dflt)
+
+# Linear-interpolation curve closure, constant outside the point range.
+function bulk_make_curve(pts::Vector{Vector{Float64}})
+    isempty(pts) && return (t -> 0.0)
+    order = sortperm([p[1] for p in pts])
+    ts = Float64[pts[k][1] for k in order]
+    vs = Float64[pts[k][2] for k in order]
+    return function (t)
+        t <= ts[1] && return vs[1]
+        t >= ts[end] && return vs[end]
+        for k in 1:(length(ts) - 1)
+            if ts[k] <= t <= ts[k + 1]
+                ts[k + 1] == ts[k] && return vs[k + 1]
+                f = (t - ts[k]) / (ts[k + 1] - ts[k])
+                return vs[k] + f * (vs[k + 1] - vs[k])
+            end
+        end
+        return vs[end]
+    end
+end
+function bulk_curve_points(curves, sig::AbstractString, phase::AbstractString)
+    pts = Vector{Vector{Float64}}()
+    curves isa AbstractDict || return pts
+    d = get(curves, sig, nothing)
+    d isa AbstractDict || return pts
+    raw = get(d, phase, nothing)
+    raw isa AbstractVector || return pts
+    for p in raw
+        if p isa AbstractVector && length(p) >= 2
+            push!(pts, [_bcfg_f(p[1], 0.0), _bcfg_f(p[2], 0.0)])
+        end
+    end
+    return pts
+end
+
+# ---------------- arguments / config ----------------
+length(ARGS) >= 2 || error("usage: run_bulk.jl <config.json> <outdir>")
+const CONFIG_IN = abspath(ARGS[1])
+const OUTDIR = abspath(ARGS[2])
+mkpath(OUTDIR)
+const CFG_RAW = bulk_parse_json_file(CONFIG_IN)
+CFG_RAW isa AbstractDict || error("config JSON must be an object")
+cfgget(k, dflt = nothing) = get(CFG_RAW, k, dflt)
+
+const CFG_NAME = String(string(cfgget("name", "bulk")))
+const CFG_NFOUNDERS = _bcfg_i(cfgget("n_founders", cfgget("nFounders", 1)), 1)
+const CFG_DIVCV = _bcfg_f(cfgget("divCV", 0.072), 0.072)
+const CFG_DURATION_H = _bcfg_f(cfgget("duration_h", 24.0), 24.0)
+const CFG_SEED = _bcfg_i(cfgget("seed", 123), 123)
+const CFG_SCREEN = _bcfg_b(cfgget("screen", true), true)
+const CFG_MAX_GENS = _bcfg_i(cfgget("max_gens", cfgget("maxGens", 12)), 12)
+const CFG_CURVES = cfgget("curves", Dict{String,Any}())
+const TREAT_RAW = cfgget("treatment", nothing)
+const CFG_TREAT_NAME = (TREAT_RAW isa AbstractDict && haskey(TREAT_RAW, "name")) ? String(string(TREAT_RAW["name"])) : "none"
+const CFG_TREAT_START_H = (TREAT_RAW isa AbstractDict) ? _bcfg_f(get(TREAT_RAW, "start_h", 0.0), 0.0) : 0.0
+const CFG_TREAT_START_MIN = CFG_TREAT_START_H * 60.0
+const CFG_TREAT_TARGETS = Tuple{String,Float64}[]  # filled below (before core include, plain data)
+if TREAT_RAW isa AbstractDict
+    for tg in get(TREAT_RAW, "targets", Any[])
+        if tg isa AbstractVector && length(tg) >= 2
+            push!(CFG_TREAT_TARGETS, (String(string(tg[1])), _bcfg_f(tg[2], 1.0)))
+        end
+    end
+end
+
+# Copy of input config to outdir/config.json (guard identical path).
+_dst_cfg = joinpath(OUTDIR, "config.json")
+abspath(_dst_cfg) != CONFIG_IN && cp(CONFIG_IN, _dst_cfg; force = true)
+
+println("bulk run: name=$CFG_NAME n_founders=$CFG_NFOUNDERS duration_h=$(CFG_DURATION_H) " *
+        "divCV=$CFG_DIVCV seed=$CFG_SEED screen=$CFG_SCREEN max_gens=$CFG_MAX_GENS " *
+        "threads=$(Threads.nthreads()) treatment=$CFG_TREAT_NAME start_h=$CFG_TREAT_START_H")
+flush(stdout)
+
+# ---------------- core setup (confined to OUTDIR) ----------------
+ENV["SPATIAL_OUTDIR"] = OUTDIR
+cd(OUTDIR)
+include(joinpath(@__DIR__, "..", "core_setup.jl"))
+global maxGens = CFG_MAX_GENS          # spatial override pattern
+global maxTimeTC = CFG_DURATION_H * 60.0
+global divCV = CFG_DIVCV
+prepareForSim(SimName, ["bulk"], [["k1_MYD88SELFACTIVATION-TLR"]], [[0.0]])
+const TC_ALG = make_strategyA_solver(tcSolverAlg; autodiff = useAutodiff)
+
+# Verified core_setup globals (prepareForSim): indexOfRb, indexOfE2FRb,
+# indexOfpE2FRb, indexOfHypoPRb, indexOfSwitch, indexOfCdh1, indexOfFateSwitch,
+# indexOfCPARP, indexOfMass, indexOfGM, indexOfIRF4, indexOfAID, indexOfBlimp1,
+# indexOfPax5, indexOfBcl6, indexOfBcl2t, indexOfBclxLt, indexOfMcl1t,
+# indexOfLigand, indexOfNIK, indexOfNewSwitch.  No indexOfcMyc etc. globals
+# exist, so mean-species indexes are looked up in `syms` (as spatial.jl).
+const KEY_SPECIES_BULK = ["cMyc", "Bcl2c", "BclxL", "Mcl1", "RelAnp50n", "cRelnp50n", "RelBnp52n", "CPARP"]
+const KEY_IDX_BULK = Dict(s => findfirst(==(s), syms) for s in KEY_SPECIES_BULK)
+for s in KEY_SPECIES_BULK
+    KEY_IDX_BULK[s] === nothing && println("WARNING: species $s not in syms; mean_$s will be NaN")
+end
+const IDX_CYTO_BULK = findfirst(==("cCytoC"), syms)
+const IDX_SMAC_BULK = findfirst(==("cSmac"), syms)
+
+# Spatial setup pattern: basal fixed values in the shared initial conditions.
+InitConds[indexOfBcl2t] = 277.0
+indexOfLigand !== nothing && (InitConds[indexOfLigand] = 0.0)
+
+# ---------------- input curves ----------------
+const SS_TLR = bulk_make_curve(bulk_curve_points(CFG_CURVES, "TLR", "SS"))
+const SS_BCR = bulk_make_curve(bulk_curve_points(CFG_CURVES, "BCR", "SS"))
+const SS_NIK = bulk_make_curve(bulk_curve_points(CFG_CURVES, "NIK", "SS"))
+const TC_TLR = bulk_make_curve(bulk_curve_points(CFG_CURVES, "TLR", "TC"))
+const TC_BCR = bulk_make_curve(bulk_curve_points(CFG_CURVES, "BCR", "TC"))
+const TC_NIK = bulk_make_curve(bulk_curve_points(CFG_CURVES, "NIK", "TC"))
+const TC_DICT = Dict("TLR" => TC_TLR, "BCR" => TC_BCR, "NIK" => TC_NIK)
+# SS phase uses SS curves via inputFuncDict (findSSOfCell packs from it);
+# restored to TC closures after all founder SS solves below.
+inputFuncDict["TLR"] = SS_TLR
+inputFuncDict["BCR"] = SS_BCR
+inputFuncDict["NIK"] = SS_NIK
+
+# ---------------- callbacks ----------------
+# Continuous core callbacks. NOTE (deviation forced by macro-stepping, same
+# fix as spatial.jl's spatial_callbacks): core affectCdh! guards on
+# integrator.sol.prob.tspan[1], which in an hourly macro-step is the step
+# start, so it would suppress every Cdh1 crossing. The Cdh1 affect below
+# therefore replicates core affectCdh! verbatim except the guard uses the
+# cell's birth time (closure), constructed once per cell at birth and reused
+# for that cell's hourly steps. Rb/CPARP callbacks are the core functions.
+const CB_NODIV_BULK = CallbackSet(
+    ContinuousCallback(condition, affect!, affectNeg!, save_positions = (false, false)),
+    ContinuousCallback(conditionCPARP, affectCPARP!, nothing, save_positions = (false, false)))
+function bulk_callbacks(tbirth::Float64, allow_division::Bool)
+    allow_division || return CB_NODIV_BULK
+    cbRb = ContinuousCallback(condition, affect!, affectNeg!, save_positions = (false, false))
+    affectCdh_bulk = function (integrator)
+        if (integrator.t - tbirth) < 60.0
+            return
+        end
+        if integrator.u[indexOfMass] < 1.0
+            integrator.uprev[indexOfNewSwitch] = 0
+            integrator.u[indexOfNewSwitch] = 0
+            auto_dt_reset!(integrator)
+        else
+            integrator.uprev[indexOfNewSwitch] = 1
+            integrator.u[indexOfNewSwitch] = 1
+            integrator.uprev[indexOfFateSwitch] = 1
+            integrator.u[indexOfFateSwitch] = 1
+            terminate!(integrator)
+        end
+    end
+    cbCdh = ContinuousCallback(conditionCdh, affectCdh_bulk, nothing, save_positions = (false, false))
+    cbCPARP = ContinuousCallback(conditionCPARP, affectCPARP!, nothing, save_positions = (false, false))
+    return CallbackSet(cbRb, cbCdh, cbCPARP)
+end
+
+# ---------------- founder parameter draws ----------------
+const BULK_DIST = truncated(Normal(1.0, preCV); lower = 0.0)
+const PARAM_DISTRIBUTIONS = rand(MersenneTwister(CFG_SEED), BULK_DIST, length(paramVals), CFG_NFOUNDERS)
+const MYD88_IDX = findfirst(==("k1_MYD88SELFACTIVATION-TLR"), parameterNameList)
+const DIST_IDX = begin
+    v = Int[]
+    for (pname, distbool) in distributeDict
+        distbool == 1 || continue
+        j = findfirst(==(pname), parameterNameList)
+        j !== nothing && push!(v, j)
+    end
+    v
+end
+const TREAT_IDX = begin
+    v = Tuple{Int,Float64}[]
+    for (pname, mult) in CFG_TREAT_TARGETS
+        j = findfirst(==(pname), parameterNameList)
+        if j === nothing
+            println("WARNING: treatment target parameter not found: $pname (skipped)")
+        elseif !(paramVals[j] isa Real)
+            println("WARNING: treatment target parameter is not numeric: $pname (skipped)")
+        else
+            push!(v, (j, mult))
+        end
+    end
+    v
+end
+
+function bulk_founder_base_params(i::Int, attempt::Int)
+    pv = deepcopy(paramVals)
+    if MYD88_IDX !== nothing && pv[MYD88_IDX] isa Real
+        pv[MYD88_IDX] = pv[MYD88_IDX] * 0.0
+    end
+    mults = attempt == 1 ? view(PARAM_DISTRIBUTIONS, :, i) :
+            rand(MersenneTwister(hash((CFG_SEED, i, attempt + 1))), BULK_DIST, length(paramVals))
+    for j in DIST_IDX
+        pv[j] isa Real && (pv[j] = pv[j] * mults[j])
+    end
+    return pv
+end
+function bulk_apply_treatment!(pv)
+    for (j, mult) in TREAT_IDX
+        pv[j] isa Real && (pv[j] = pv[j] * mult)
+    end
+    return pv
+end
+
+mutable struct BCell
+    id::Int; founder::Int; gen::Int; parent::Int
+    y::Vector{Float64}
+    params::Vector{Any}
+    alive::Bool; tbirth::Float64; tdeath::Float64; cause::String
+    cb::Any
+    treated::Bool
+end
+mutable struct BulkScreenCell
+    y::Vector{Float64}; tb::Float64; gen::Int; cb::Any; id::Int
+end
+
+# Autonomous-proliferation screen (like spatial autonomous_draw, but with the
+# continuous bulk callbacks above): base draw, NO stimulus (TLR/BCR zero via
+# core zeroFunc, NIK constant 0.75 via core nikOffFunc), hourly macro-steps
+# for min(144h, duration). Sustained = >=4 divisions OR generation >=4.
+function bulk_autonomous_draw(pv_base, i::Int)
+    y0 = findSSOfCell(InitConds, false, preSimTime, distributeDict, pv_base, parameterNameList, i)
+    y0 = reset_birth_apoptosis!(y0)
+    local_dict = Dict("TLR" => zeroFunc, "BCR" => zeroFunc, "NIK" => nikOffFunc)
+    typed = pack_typed_params(pv_base, parameterNameList, odeMetaTC.td_indices, tdParamDict, local_dict)
+    lin = BulkScreenCell[BulkScreenCell(Float64.(vec(y0)), 0.0, 1, bulk_callbacks(0.0, 1 < CFG_MAX_GENS), 1_000_000 + i)]
+    ndiv = 0; maxgen = 1; nextid = 1_000_000 + i
+    nsteps_screen = round(Int, min(144.0, CFG_DURATION_H) * 60.0 / BULK_DT_MIN)
+    for s in 1:nsteps_screen
+        isempty(lin) && break
+        t = (s - 1) * BULK_DT_MIN
+        newlin = BulkScreenCell[]
+        for c in lin
+            prob = ODEProblem(odeFuncTC, c.y, (t, t + BULK_DT_MIN), typed)
+            sol = try
+                solve(prob, TC_ALG, callback = c.cb, abstol = 1e-6, reltol = 1e-3,
+                      save_everystep = false, dt = 0.1, maxiters = 10^7, force_dtmin = true)
+            catch
+                nothing
+            end
+            sol === nothing && continue
+            uend = sol.u[end]; tend = sol.t[end]
+            fate = Int(round(uend[indexOfFateSwitch]))
+            if sol.retcode == ReturnCode.Terminated && fate == 1 && c.gen < CFG_MAX_GENS
+                ndiv += 1
+                uNew = copy(uend); uNew[uNew .< 1e-12] .= 0
+                uL, uR = sampleInit(uNew, CFG_DIVCV, hash((i, c.gen, c.id)))
+                for u in (uL, uR)
+                    u[indexOfMass] *= 0.5; u[indexOfGM] *= 0.5
+                    u[indexOfSwitch] = 1; u[indexOfFateSwitch] = 0; u[indexOfCPARP] = 0; u[indexOfCdh1] = 1.0
+                end
+                maxgen = max(maxgen, c.gen + 1)
+                nextid += 1; push!(newlin, BulkScreenCell(Float64.(uL), tend, c.gen + 1,
+                    bulk_callbacks(tend, c.gen + 1 < CFG_MAX_GENS), nextid))
+                nextid += 1; push!(newlin, BulkScreenCell(Float64.(uR), tend, c.gen + 1,
+                    bulk_callbacks(tend, c.gen + 1 < CFG_MAX_GENS), nextid))
+                (ndiv >= 4 || maxgen >= 4) && return true
+            elseif sol.retcode == ReturnCode.Terminated && fate == 2
+                # died: branch ends
+            else
+                push!(newlin, BulkScreenCell(Float64.(uend), c.tb, c.gen, c.cb, c.id))
+            end
+        end
+        lin = newlin
+    end
+    return false
+end
+
+# ---------------- founders (threaded SS + screen) ----------------
+cells = Vector{BCell}(undef, CFG_NFOUNDERS)
+Threads.@threads for i in 1:CFG_NFOUNDERS
+    pv_base = nothing
+    if CFG_SCREEN
+        accepted = false
+        for attempt in 1:5
+            cand = bulk_founder_base_params(i, attempt)
+            if bulk_autonomous_draw(cand, i)
+                println("SCREEN founder $i rejected (autonomous proliferation, attempt $attempt)")
+                flush(stdout)
+            else
+                pv_base = cand; accepted = true; break
+            end
+            pv_base = cand  # fallback candidate if all attempts rejected
+        end
+        if !accepted
+            println("SCREEN founder $i accepted after 5 attempts (fallback)")
+            flush(stdout)
+        end
+    else
+        pv_base = bulk_founder_base_params(i, 1)
+    end
+    pv = deepcopy(pv_base)
+    treated = false
+    if CFG_TREAT_START_MIN == 0.0  # treatment from founder creation (incl. SS)
+        bulk_apply_treatment!(pv); treated = true
+    end
+    y0 = findSSOfCell(InitConds, false, preSimTime, distributeDict, pv, parameterNameList, i)
+    y0 = reset_birth_apoptosis!(y0)
+    cells[i] = BCell(i, i, 1, 0, Float64.(vec(y0)), pv, true, 0.0, 0.0, "",
+                     bulk_callbacks(0.0, 1 < CFG_MAX_GENS), treated)
+end
+
+# Restore TC curves in the global dict after founder SS (main loop also
+# packs TC_DICT explicitly per cell).
+inputFuncDict["TLR"] = TC_TLR
+inputFuncDict["BCR"] = TC_BCR
+inputFuncDict["NIK"] = TC_NIK
+
+const NEXT_ID = Threads.Atomic{Int}(CFG_NFOUNDERS + 1)
+
+# ---------------- recording ----------------
+series_io = open(joinpath(OUTDIR, "series.csv"), "w")
+ev_io = open(joinpath(OUTDIR, "events.csv"), "w")
+println(series_io, "time_h,n_tumour,n_genmax,births,deaths_mito,deaths_other," *
+        join(["mean_" * s for s in KEY_SPECIES_BULK], ","))
+println(ev_io, "time_h,id,parent,event,cause,gen,founder")
+
+function bulk_means(alive_now)
+    vals = Float64[]
+    for s in KEY_SPECIES_BULK
+        j = KEY_IDX_BULK[s]
+        if j === nothing || isempty(alive_now)
+            push!(vals, NaN)
+        else
+            push!(vals, mean(c.y[j] for c in alive_now))
+        end
+    end
+    return vals
+end
+function bulk_write_series(t_h, births, deaths_mito, deaths_other)
+    alive_now = [c for c in cells if c.alive]
+    gmax = isempty(alive_now) ? 0 : maximum(c.gen for c in alive_now)
+    println(series_io, "$t_h,$(length(alive_now)),$gmax,$births,$deaths_mito,$deaths_other," *
+            join(string.(bulk_means(alive_now)), ","))
+    flush(series_io)
+    return alive_now
+end
+
+bulk_write_series(0.0, 0, 0, 0)
+
+# ---------------- main macro-step loop (hourly, no positions) ----------------
+nsteps = round(Int, CFG_DURATION_H * 60.0 / BULK_DT_MIN)
+for step in 1:nsteps
+    t = (step - 1) * BULK_DT_MIN  # macro-step start (min, absolute)
+    if t >= CFG_TREAT_START_MIN
+        applied_any = false
+        for c in cells
+            c.alive || continue
+            c.treated && continue
+            bulk_apply_treatment!(c.params); c.treated = true; applied_any = true
+        end
+        if applied_any || step == 1
+            println("TREATMENT APPLIED at t=$(t / 60)h: $CFG_TREAT_NAME")
+            flush(stdout)
+        end
+    end
+    alive_idx = [k for k in eachindex(cells) if cells[k].alive]
+    base_n = length(alive_idx)
+    outcomes = Vector{Any}(undef, base_n)
+    Threads.@threads for ii in 1:base_n
+        ci = cells[alive_idx[ii]]
+        typed = pack_typed_params(ci.params, parameterNameList, odeMetaTC.td_indices, tdParamDict, TC_DICT)
+        prob = ODEProblem(odeFuncTC, ci.y, (t, t + BULK_DT_MIN), typed)
+        sol = try
+            solve(prob, TC_ALG, callback = ci.cb, abstol = 1e-6, reltol = 1e-3,
+                  save_everystep = false, dt = 0.1, maxiters = 10^7, force_dtmin = true)
+        catch
+            nothing
+        end
+        outcomes[ii] = sol === nothing ? nothing :
+            (u = copy(sol.u[end]), tend = sol.t[end], terminated = sol.retcode == ReturnCode.Terminated)
+    end
+
+    births = 0; deaths_mito = 0; deaths_other = 0
+    newcells = BCell[]
+    for ii in 1:base_n
+        ci = cells[alive_idx[ii]]
+        res = outcomes[ii]
+        if res === nothing
+            ci.alive = false; ci.tdeath = t + BULK_DT_MIN; ci.cause = "solverfail"
+            deaths_other += 1
+            println(ev_io, "$(ci.tdeath / 60),$(ci.id),$(ci.parent),death,solverfail,$(ci.gen),$(ci.founder)")
+            continue
+        end
+        uend = res.u
+        fate = Int(round(uend[indexOfFateSwitch]))
+        tend = res.tend
+        terminated = res.terminated
+        if terminated && fate == 1 && ci.gen < CFG_MAX_GENS
+            uNew = copy(uend); uNew[uNew .< 1e-12] .= 0
+            dseed = hash((ci.founder, ci.gen, ci.id))
+            uL, uR = sampleInit(uNew, CFG_DIVCV, dseed)
+            for u in (uL, uR)
+                u[indexOfMass] *= 0.5; u[indexOfGM] *= 0.5
+                u[indexOfSwitch] = 1; u[indexOfFateSwitch] = 0; u[indexOfCPARP] = 0; u[indexOfCdh1] = 1.0
+            end
+            idL = Threads.atomic_add!(NEXT_ID, 1); idR = Threads.atomic_add!(NEXT_ID, 1)
+            push!(newcells, BCell(idL, ci.founder, ci.gen + 1, ci.id, Float64.(uL), deepcopy(ci.params),
+                                  true, tend, 0.0, "", bulk_callbacks(tend, ci.gen + 1 < CFG_MAX_GENS), ci.treated))
+            push!(newcells, BCell(idR, ci.founder, ci.gen + 1, ci.id, Float64.(uR), deepcopy(ci.params),
+                                  true, tend, 0.0, "", bulk_callbacks(tend, ci.gen + 1 < CFG_MAX_GENS), ci.treated))
+            ci.alive = false; ci.tdeath = tend; ci.cause = "division"
+            births += 1
+            println(ev_io, "$(tend / 60),$(ci.id),$(ci.parent),division,,$(ci.gen),$(ci.founder)")
+        elseif terminated && fate == 2
+            mito = (IDX_CYTO_BULK !== nothing && uend[IDX_CYTO_BULK] >= 1000) ||
+                   (IDX_SMAC_BULK !== nothing && uend[IDX_SMAC_BULK] >= 50)
+            ci.alive = false; ci.tdeath = tend; ci.cause = mito ? "mito" : "other"
+            mito ? (deaths_mito += 1) : (deaths_other += 1)
+            println(ev_io, "$(tend / 60),$(ci.id),$(ci.parent),death,$(ci.cause),$(ci.gen),$(ci.founder)")
+        else
+            ci.y = Float64.(uend)
+        end
+    end
+    append!(cells, newcells)
+    flush(ev_io)
+    alive_now = bulk_write_series(step * BULK_DT_MIN / 60, births, deaths_mito, deaths_other)
+    println("step $step/$nsteps t=$(step * BULK_DT_MIN / 60)h alive=$(length(alive_now)) " *
+            "births=$births deaths_mito=$deaths_mito deaths_other=$deaths_other")
+    flush(stdout)
+end
+close(series_io); close(ev_io)
+
+open(joinpath(OUTDIR, "timing.txt"), "w") do io
+    println(io, "wall_seconds=", round(time() - T_START_WALL, digits = 1))
+    println(io, "threads=", Threads.nthreads())
+    println(io, "finish=", Dates.now())
+    println(io, "julia=", VERSION)
+    println(io, "name=", CFG_NAME)
+    println(io, "n_founders=", CFG_NFOUNDERS)
+    println(io, "duration_h=", CFG_DURATION_H)
+    println(io, "max_gens=", CFG_MAX_GENS)
+    println(io, "treatment=", CFG_TREAT_NAME)
+    println(io, "treatment_start_h=", CFG_TREAT_START_H)
+end
+println("BULK RUN COMPLETE: ", CFG_NAME, " cells_ever=", length(cells), " -> ", OUTDIR)

@@ -1,0 +1,17 @@
+Name,Definition
+Mass Action_old,[s1] * {k1}
+Mass Action Modifier_old,[s1] * [mod1]
+Mass Action Param Modifier_old,{k1} * [s1] * [mod1]
+Exp 2 param_old,{k1} * {k2}
+Exp 2 param 1 mod_old,{k1} * {k2} * [mod1]
+Mass Action Binding_old,[s1] * [s2] * {k1}
+Mass Action,[s1] * {k1}
+Mass Action Modifier,[s1] * [mod1]
+Mass Action Param Modifier,{k1} * [s1] * [mod1]
+Mass gain reaction,{k1} * {k2} * [mod1]
+
+CycA exp,{k1} * {k2} * [mod1] * [mod2]
+Exp 2 param,{k1} * {k2}
+Exp 2 param 1 mod,{k1} * {k2} * [mod1]
+
+Mass Action Binding,[s1] * [s2] * {k1}

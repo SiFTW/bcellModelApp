@@ -1,0 +1,12 @@
+﻿parameter,value,distribute
+k1_RasGTPase,3.50E-04,0
+k2_RasMutGTPase,1,0
+k3_RasBCRsignal,t->RASBCRFunc(t),0
+k4_BCRmutscaling,1,0
+k5_kmBCRsignal,1.00E-04,0
+k6_GEFGTP,1.44E-10,0
+k7_kmGTP,3.00E-04,0
+k1_GAPactivity,3.24E-10,0
+k2_kmGAP,2.30E-07,0
+k1_GEFGDP,7.80E-10,0
+k2_kmGDP,3.86E-04,0
