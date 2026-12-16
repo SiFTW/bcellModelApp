@@ -1961,6 +1961,7 @@ async function renderHome(app) {
       '<div class="model-selector-row">' +
         '<label class="field" for="modelSelect"><span class="lbl">Model</span><select id="modelSelect"><option value="tf7-combined" selected>TF7 combined model (default)</option></select></label>' +
         '<button type="button" id="defineModelToggle" class="small define-model-toggle" aria-expanded="false" aria-controls="customModelPanel">Define custom model…</button>' +
+        '<button type="button" id="importModelToggle" class="small" aria-expanded="false" aria-controls="importModelPanel">Import notebook sheet…</button>' +
       '</div>' +
       '<p id="modelInfo" class="muted model-info"></p>' +
       '<div id="customModelSuccess" class="success-text custom-model-success" style="display:none"></div>' +
@@ -2008,6 +2009,40 @@ async function renderHome(app) {
         '</div>' +
         '<div id="customModelError" class="error-text custom-model-error" role="alert"></div>' +
         '<div class="btn-row"><button type="button" id="saveCustomModel" class="primary">Save model</button></div>' +
+      '</div>' +
+      '<div id="importModelPanel" class="hidden-section custom-model-panel">' +
+        '<p class="muted custom-model-note" style="font-size:13px;margin-top:10px">Upload a Jupyter notebook sheet (.ipynb). The notebook is analysed for its module list, linking module, simulation parameters, SS/TC input curves, conditions and mutations. You will then be prompted for the detected module definition files (reactions, rate laws, parameters for each module) and the linking module files. Identical existing models are reused automatically; otherwise you can name and save the uploaded model.</p>' +
+        '<div class="grid-form">' +
+          '<label class="field"><span class="lbl">Notebook file (.ipynb)</span><input type="file" id="importNotebookFile" accept=".ipynb,application/json"></label>' +
+        '</div>' +
+        '<div class="btn-row"><button type="button" id="analyzeNotebookBtn" class="primary">Analyze notebook</button></div>' +
+        '<div id="importNotebookStatus" class="status-box" style="display:none"></div>' +
+        '<div id="importNotebookSummary" class="import-summary hidden-section"></div>' +
+        '<div id="importFilesArea" class="hidden-section">' +
+          '<h3>Linking module files</h3>' +
+          '<div class="linking-module-card">' +
+            '<div class="grid-form">' +
+              '<label class="field"><span class="lbl">Linking module name</span><input type="text" id="importLinkName" value="linking2023"></label>' +
+            '</div>' +
+            '<div class="grid-form" style="margin-top:10px">' +
+              '<label class="field"><span class="lbl">Reactions</span><input type="file" id="importLinkReactions"></label>' +
+              '<label class="field"><span class="lbl">Rate laws</span><input type="file" id="importLinkRateLaws"></label>' +
+              '<label class="field"><span class="lbl">Parameters</span><input type="file" id="importLinkParameters"></label>' +
+            '</div>' +
+          '</div>' +
+          '<h3>Module files <span id="importModuleCount" class="muted"></span></h3>' +
+          '<p class="muted" style="font-size:12.5px">Choose reactions, rate laws and parameters CSVs for every module detected in the notebook.</p>' +
+          '<div id="importModulesList"></div>' +
+          '<div id="importModelError" class="error-text custom-model-error" role="alert"></div>' +
+          '<div class="btn-row"><button type="button" id="resolveImportModel" class="primary">Import model</button></div>' +
+          '<div id="importNameWrap" class="hidden-section">' +
+            '<div class="linking-module-card" style="margin-top:10px">' +
+              '<label class="field"><span class="lbl">No identical model found — name the uploaded model</span><input type="text" id="importModelName" placeholder="e.g. My GR validation model"></label>' +
+              '<div class="btn-row"><button type="button" id="saveImportedModel" class="primary">Save uploaded model</button></div>' +
+            '</div>' +
+          '</div>' +
+          '<div id="importModelStatus" class="status-box" style="display:none"></div>' +
+        '</div>' +
       '</div></section>' +
 
     '<section class="card"><h2>Run parameters</h2><div class="grid-form">' +
@@ -2727,6 +2762,333 @@ async function renderHome(app) {
   const addMutationBtn = $('#addMutation');
   if (addMutationBtn) addMutationBtn.addEventListener('click', () => addMutationRow('', 1));
 
+  /* --- notebook-sheet model import --- */
+  const importState = { analysis: null, content: '', notebookName: '', resolvedModelId: null, applied: false, busy: false, autoJobName: '' };
+  const importPanel = $('#importModelPanel');
+  const importToggle = $('#importModelToggle');
+  if (importToggle && importPanel) {
+    importToggle.addEventListener('click', () => {
+      const nowHidden = importPanel.classList.toggle('hidden-section');
+      importToggle.setAttribute('aria-expanded', String(!nowHidden));
+    });
+  }
+  function importSignalSummary(signals) {
+    const sigs = signals || {};
+    const keys = Object.keys(sigs);
+    if (!keys.length) return 'none detected';
+    return keys.map(k => {
+      const d = sigs[k] || {};
+      const phases = ['SS', 'TC'].filter(ph => d[ph] && d[ph].function).map(ph => ph + ': ' + d[ph].function);
+      return k.toUpperCase() + (phases.length ? ' (' + phases.join(', ') + ')' : '');
+    }).join('; ');
+  }
+  function renderImportConditionDetail(idx) {
+    const el = $('#importConditionDetail');
+    const a = importState.analysis;
+    if (!el || !a) return;
+    const conds = Array.isArray(a.conditions) ? a.conditions : [];
+    const cond = conds[idx];
+    if (!cond) { el.textContent = 'No active condition selected.'; return; }
+    const muts = Array.isArray(cond.mutations) ? cond.mutations : [];
+    const mTxt = muts.length ? muts.map(m => esc(m[0]) + ' × ' + esc(m[1])).join(', ') : 'none';
+    const sigs = cond.signals || {};
+    const sTxt = Object.keys(sigs).length
+      ? Object.keys(sigs).map(k => {
+          const d = sigs[k] || {};
+          return k.toUpperCase() + ' [' + ['SS', 'TC'].filter(ph => d[ph]).map(ph => ph + ': ' + esc(d[ph].function || '')).join(', ') + ']';
+        }).join('; ')
+      : 'inherits notebook signal assignments';
+    el.innerHTML = '<strong>Mutations:</strong> ' + mTxt + '<br><strong>Inputs:</strong> ' + sTxt;
+  }
+  function renderImportSummary(a) {
+    const host = $('#importNotebookSummary');
+    if (!host) return;
+    const p = a.parameters || {};
+    const bits = [];
+    if (p.numCells !== null && p.numCells !== undefined) bits.push('numCells = ' + esc(p.numCells));
+    if (p.maxTimeTC_min !== null && p.maxTimeTC_min !== undefined) bits.push('maxTimeTC = ' + esc(p.maxTimeTC_min) + ' min' + (p.duration_h !== null && p.duration_h !== undefined ? ' (' + esc(p.duration_h) + ' h)' : ''));
+    if (p.divCV !== null && p.divCV !== undefined) bits.push('divCV = ' + esc(p.divCV));
+    if (p.maxGens !== null && p.maxGens !== undefined) bits.push('maxGens = ' + esc(p.maxGens));
+    if (p.preCV !== null && p.preCV !== undefined) bits.push('preCV = ' + esc(p.preCV));
+    if (p.preSimTime_min !== null && p.preSimTime_min !== undefined) bits.push('preSimTime = ' + esc(p.preSimTime_min) + ' min');
+    const conds = Array.isArray(a.conditions) ? a.conditions : [];
+    let html = '<div class="linking-module-card" style="margin-top:10px">' +
+      '<h3>Detected notebook contents</h3>' +
+      '<p style="font-size:13px;margin:4px 0"><strong>Modules (' + esc(a.n_modules || (a.modules || []).length) + '):</strong> ' + esc((a.modules || []).join(', ') || '—') + '</p>' +
+      '<p style="font-size:13px;margin:4px 0"><strong>Linking module:</strong> ' + esc(a.linking || 'linking2023') + '</p>' +
+      '<p style="font-size:13px;margin:4px 0"><strong>Parameters:</strong> ' + (bits.length ? bits.join(' · ') : '—') + '</p>' +
+      '<p style="font-size:13px;margin:4px 0"><strong>Input signals:</strong> ' + esc(importSignalSummary(a.signals)) + '</p>' +
+      '<p style="font-size:13px;margin:4px 0"><strong>Conditions:</strong> ' + (conds.length ? conds.length + ' active condition' + (conds.length === 1 ? '' : 's') + ' detected' : 'none active') + '</p>';
+    if (conds.length) {
+      html += '<label class="field" style="max-width:560px;margin-top:8px"><span class="lbl">Condition to load into the run builder</span><select id="importConditionSelect">' +
+        conds.map((c, i) => '<option value="' + i + '">' + esc(c.name) + ' (' + ((c.mutations || []).length) + ' mutation' + (((c.mutations || []).length) === 1 ? '' : 's') + ')</option>').join('') +
+        '</select></label><div id="importConditionDetail" class="muted" style="font-size:12.5px;margin-top:6px"></div>';
+    }
+    const extra = Object.keys(a.signals || {}).filter(k => ['tlr', 'bcr', 'nik'].indexOf(k) === -1);
+    if (extra.length) {
+      html += '<p class="muted" style="font-size:12.5px;margin-top:6px">Additional signals detected: <strong>' + esc(extra.map(s => s.toUpperCase()).join(', ')) + '</strong>. The run builder has curve editors for TLR, BCR and NIK; extra signals are reported here and preserved in the model notebook.</p>';
+    }
+    if (a.curve_error) html += '<p class="error-text" style="font-size:12.5px">Curve evaluation warning: ' + esc(a.curve_error) + '</p>';
+    html += '</div>';
+    host.innerHTML = html;
+    host.classList.remove('hidden-section');
+    const condSel = $('#importConditionSelect');
+    if (condSel) {
+      renderImportConditionDetail(parseInt(condSel.value, 10) || 0);
+      condSel.addEventListener('change', () => {
+        const idx = parseInt(condSel.value, 10) || 0;
+        renderImportConditionDetail(idx);
+        if (importState.resolvedModelId) applyImportedSheet(idx);
+      });
+    }
+  }
+  function setImportedEditorPoints(editor, pts) {
+    if (!editor || !Array.isArray(pts) || !pts.length) return;
+    if (!Array.from(editor.presetSel.options).some(o => o.value === '__imported')) {
+      const opt = document.createElement('option');
+      opt.value = '__imported';
+      opt.textContent = 'Imported from notebook';
+      editor.presetSel.appendChild(opt);
+    }
+    editor.presetSel.value = '__imported';
+    setEditorPoints(editor, pts);
+  }
+  function applyImportedSheet(condIdx) {
+    const a = importState.analysis;
+    if (!a) return;
+    const p = a.parameters || {};
+    if (p.numCells !== null && p.numCells !== undefined && Number(p.numCells) >= 1) $('#nFounders').value = Math.round(Number(p.numCells));
+    if (p.duration_h !== null && p.duration_h !== undefined && Number(p.duration_h) > 0) $('#durationH').value = num(p.duration_h);
+    if (p.divCV !== null && p.divCV !== undefined && Number.isFinite(Number(p.divCV))) {
+      const dv = Number(p.divCV);
+      const sel = $('#divCVSel');
+      const match = Array.from(sel.options).some(o => o.value !== 'custom' && Math.abs(Number(o.value) - dv) < 1e-12);
+      if (match) sel.value = Array.from(sel.options).find(o => o.value !== 'custom' && Math.abs(Number(o.value) - dv) < 1e-12).value;
+      else { sel.value = 'custom'; $('#divCVCustom').value = dv; }
+      $('#divCVCustWrap').classList.toggle('hidden-section', sel.value !== 'custom');
+    }
+    const conds = Array.isArray(a.conditions) ? a.conditions : [];
+    const cond = conds[condIdx] || null;
+    const jobEl = $('#jobName');
+    if (cond && jobEl) {
+      const curJob = String(jobEl.value || '').trim();
+      if (!curJob || curJob === importState.autoJobName) {
+        jobEl.value = cond.name;
+        importState.autoJobName = cond.name;
+      }
+    }
+    ['TLR', 'BCR', 'NIK'].forEach(kind => {
+      const key = kind.toLowerCase();
+      const sig = (cond && cond.signals && cond.signals[key]) || (a.signals && a.signals[key]) || null;
+      if (!sig) return;
+      ['SS', 'TC'].forEach(ph => {
+        const entry = sig[ph];
+        if (entry && Array.isArray(entry.points) && entry.points.length) {
+          setImportedEditorPoints(editors[kind + ':' + ph], entry.points);
+        }
+      });
+    });
+    const mutHost = $('#mutationRows');
+    if (mutHost) {
+      mutHost.innerHTML = '';
+      const muts = (cond && Array.isArray(cond.mutations)) ? cond.mutations : [];
+      let added = 0;
+      muts.forEach(m => {
+        if (!Array.isArray(m) || !m[0]) return;
+        const pname = String(m[0]);
+        if (pname === 'k1_MYD88SELFACTIVATION-TLR') return; // forced to zero by the engines
+        addMutationRow(pname, num(m[1], 1));
+        added++;
+      });
+      if (!added) addMutationRow('', 1);
+    }
+    importState.applied = true;
+  }
+  async function finishImportModel(modelId, modelName, manifest) {
+    $('#importNameWrap').classList.add('hidden-section');
+    await refreshModelSelector(modelId, modelName, manifest || {});
+    importState.resolvedModelId = String(modelId || '');
+    const condSel = $('#importConditionSelect');
+    const idx = condSel ? parseInt(condSel.value, 10) : 0;
+    applyImportedSheet(Number.isFinite(idx) ? idx : 0);
+    setStatus($('#importModelStatus'), 'Model "' + (modelName || modelId) + '" selected. Applied notebook parameters, input curves and condition mutations to the run builder.', 'success');
+  }
+  function renderImportFileInputs(a) {
+    const host = $('#importModulesList');
+    if (!host) return;
+    host.innerHTML = '';
+    (a.modules || []).forEach(name => {
+      const card = document.createElement('div');
+      card.className = 'custom-module-card import-module-card';
+      card.setAttribute('data-module', name);
+      card.innerHTML =
+        '<div class="grid-form"><label class="field"><span class="lbl">Module</span><input type="text" value="' + esc(name) + '" readonly></label></div>' +
+        '<div class="grid-form" style="margin-top:10px">' +
+          '<label class="field"><span class="lbl">Reactions</span><input type="file" class="import-module-reactions"></label>' +
+          '<label class="field"><span class="lbl">Rate laws</span><input type="file" class="import-module-rate-laws"></label>' +
+          '<label class="field"><span class="lbl">Parameters</span><input type="file" class="import-module-parameters"></label>' +
+        '</div>';
+      host.appendChild(card);
+    });
+    const cnt = $('#importModuleCount');
+    if (cnt) cnt.textContent = '(' + (a.modules || []).length + ' module' + ((a.modules || []).length === 1 ? '' : 's') + ' × 3 files + linking × 3 files)';
+    ['#importLinkReactions', '#importLinkRateLaws', '#importLinkParameters'].forEach(id => { const el = $(id); if (el) el.value = ''; });
+    const linkInput = $('#importLinkName');
+    if (linkInput) linkInput.value = a.linking || 'linking2023';
+    $('#importNameWrap').classList.add('hidden-section');
+    const nameInput = $('#importModelName');
+    if (nameInput) nameInput.value = '';
+    const filesArea = $('#importFilesArea');
+    if (filesArea) filesArea.classList.remove('hidden-section');
+  }
+  async function analyzeImportNotebook() {
+    const input = $('#importNotebookFile');
+    const statusEl = $('#importNotebookStatus');
+    const btn = $('#analyzeNotebookBtn');
+    const errEl = $('#importModelError');
+    if (errEl) errEl.textContent = '';
+    if (!input || !input.files || !input.files[0]) {
+      setStatus(statusEl, 'Choose a Jupyter notebook (.ipynb) file first.', 'error');
+      return;
+    }
+    if (importState.busy) return;
+    importState.busy = true;
+    if (btn) btn.disabled = true;
+    setStatus(statusEl, 'Reading notebook and analysing modules, parameters, conditions and input curves…', 'info');
+    try {
+      const file = input.files[0];
+      const content = await readFileText(file);
+      const data = await fetchJSON('/api/models/import/analyze', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: file.name, content })
+      });
+      if (!data || data.ok === false) throw new Error((data && data.error) || 'Notebook analysis failed.');
+      importState.analysis = data;
+      importState.content = content;
+      importState.notebookName = file.name;
+      importState.resolvedModelId = null;
+      importState.applied = false;
+      renderImportSummary(data);
+      renderImportFileInputs(data);
+      setStatus(statusEl, 'Detected ' + (data.modules || []).length + ' module' + ((data.modules || []).length === 1 ? '' : 's') + ' and linking module "' + (data.linking || 'linking2023') + '". Choose the matching module definition files below.', 'success');
+      const mStatus = $('#importModelStatus');
+      if (mStatus) { mStatus.style.display = 'none'; mStatus.textContent = ''; }
+    } catch (err) {
+      importState.analysis = null;
+      const summary = $('#importNotebookSummary');
+      if (summary) summary.classList.add('hidden-section');
+      const filesArea = $('#importFilesArea');
+      if (filesArea) filesArea.classList.add('hidden-section');
+      setStatus(statusEl, 'Could not analyze notebook: ' + (err && err.message ? err.message : err), 'error');
+    } finally {
+      importState.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+  function importFileInput(input, label) {
+    if (!input || !input.files || !input.files[0]) throw new Error(label + ': please choose a file.');
+    return input.files[0];
+  }
+  async function collectImportPayload() {
+    const linkName = String(($('#importLinkName') || {}).value || '').trim();
+    if (!linkName) throw new Error('Linking module name is required.');
+    const linking = {
+      name: linkName,
+      reactions: await readFileText(importFileInput($('#importLinkReactions'), 'Linking module (' + linkName + ') Reactions')),
+      rate_laws: await readFileText(importFileInput($('#importLinkRateLaws'), 'Linking module (' + linkName + ') Rate laws')),
+      parameters: await readFileText(importFileInput($('#importLinkParameters'), 'Linking module (' + linkName + ') Parameters'))
+    };
+    const cards = $$('.import-module-card', $('#importModulesList'));
+    if (!cards.length) throw new Error('No detected modules to upload.');
+    const modules = [];
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
+      const name = String(card.getAttribute('data-module') || '').trim();
+      if (!name) throw new Error('Module ' + (i + 1) + ' has no detected name.');
+      modules.push({
+        name,
+        reactions: await readFileText(importFileInput($('.import-module-reactions', card), 'Module ' + name + ' Reactions')),
+        rate_laws: await readFileText(importFileInput($('.import-module-rate-laws', card), 'Module ' + name + ' Rate laws')),
+        parameters: await readFileText(importFileInput($('.import-module-parameters', card), 'Module ' + name + ' Parameters'))
+      });
+    }
+    return {
+      modules, linking,
+      notebook_content: importState.content,
+      notebook_name: importState.notebookName,
+      analysis: importState.analysis
+    };
+  }
+  async function postImportResolve(payload, name) {
+    const body = Object.assign({}, payload);
+    if (name) body.name = name;
+    return await fetchJSON('/api/models/import/resolve', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+  }
+  const analyzeNotebookBtn = $('#analyzeNotebookBtn');
+  if (analyzeNotebookBtn) analyzeNotebookBtn.addEventListener('click', analyzeImportNotebook);
+  const importNotebookFile = $('#importNotebookFile');
+  if (importNotebookFile) importNotebookFile.addEventListener('change', () => {
+    const s = $('#importNotebookStatus');
+    if (s) { s.style.display = 'none'; s.textContent = ''; }
+    analyzeImportNotebook();
+  });
+  const resolveImportModelBtn = $('#resolveImportModel');
+  if (resolveImportModelBtn) {
+    resolveImportModelBtn.addEventListener('click', async () => {
+      const errEl = $('#importModelError');
+      const statusEl = $('#importModelStatus');
+      if (errEl) errEl.textContent = '';
+      if (!importState.analysis) { setStatus(errEl, 'Analyze a notebook first.', 'error'); return; }
+      resolveImportModelBtn.disabled = true;
+      try {
+        const payload = await collectImportPayload();
+        const res = await postImportResolve(payload, '');
+        if (res && res.matched) {
+          const m = res.matched;
+          await finishImportModel(res.matched_id || (m && m.id), (m && m.name) || '', m);
+        } else if (res && res.needs_name) {
+          const wrap = $('#importNameWrap');
+          if (wrap) wrap.classList.remove('hidden-section');
+          const nameInput = $('#importModelName');
+          if (nameInput) nameInput.focus();
+          setStatus(statusEl, 'No identical existing model found. Enter a model name and save the uploaded model files.', 'info');
+        } else if (res && res.created) {
+          const m = res.created;
+          await finishImportModel(m.id, m.name, m);
+        } else {
+          throw new Error('Unexpected response from server.');
+        }
+      } catch (err) {
+        if (errEl) errEl.textContent = err && err.message ? err.message : String(err);
+      } finally {
+        resolveImportModelBtn.disabled = false;
+      }
+    });
+  }
+  const saveImportedModelBtn = $('#saveImportedModel');
+  if (saveImportedModelBtn) {
+    saveImportedModelBtn.addEventListener('click', async () => {
+      const errEl = $('#importModelError');
+      if (errEl) errEl.textContent = '';
+      const name = String(($('#importModelName') || {}).value || '').trim();
+      if (!name) { setStatus(errEl, 'Model name is required.', 'error'); return; }
+      saveImportedModelBtn.disabled = true;
+      try {
+        const payload = await collectImportPayload();
+        const res = await postImportResolve(payload, name);
+        if (!res || !res.created) throw new Error((res && res.error) || 'Server did not return the created model.');
+        const m = res.created;
+        await finishImportModel(m.id, m.name, m);
+      } catch (err) {
+        if (errEl) errEl.textContent = err && err.message ? err.message : String(err);
+      } finally {
+        saveImportedModelBtn.disabled = false;
+      }
+    });
+  }
+
   /* --- mode / divCV / spatial toggles --- */
   function currentMode() { const r = $('input[name="mode"]:checked'); return r ? r.value : 'bulk'; }
   $$('input[name="mode"]').forEach(r => r.addEventListener('change', () => {
@@ -3288,7 +3650,7 @@ async function renderResults(app) {
     displayedSlugs = filtered.map(r => String(r.slug || '')).filter(Boolean);
     const wrap = $('#resTableWrap');
     if (!filtered.length) { wrap.innerHTML = '<p class="muted">No results match the current filters.</p>'; return; }
-    wrap.innerHTML = '<table class="data"><thead><tr><th>Compare</th><th>Run</th><th>Kind</th><th>Condition</th><th>Treatment</th><th class="num">Founders</th><th class="num">divCV</th><th class="num">Duration (h)</th><th>Snapshots</th></tr></thead><tbody>' +
+    wrap.innerHTML = '<table class="data"><thead><tr><th>Compare</th><th>Run</th><th>Kind</th><th>Condition</th><th>Treatment</th><th class="num">Founders</th><th class="num">divCV</th><th class="num">Duration (h)</th><th>Snapshots</th><th>Repro</th></tr></thead><tbody>' +
       filtered.map(r => {
         const slug = String(r.slug || '');
         return '<tr><td><input type="checkbox" class="cmp-check" data-slug="' + esc(slug) + '"' + (compareSet.has(slug) ? ' checked' : '') + ' aria-label="Select ' + esc(slug) + ' for compare"></td>' +
@@ -3296,7 +3658,8 @@ async function renderResults(app) {
           '<td>' + (r.kind ? '<span class="badge ' + esc(r.kind) + '">' + esc(r.kind) + '</span>' : '—') + '</td>' +
           '<td>' + esc(r.condition || '—') + '</td><td>' + esc(r.treatment || '—') + '</td>' +
           '<td class="num">' + esc(fmt(r.n_founders)) + '</td><td class="num">' + esc(fmt(r.divCV)) + '</td><td class="num">' + esc(fmt(r.duration_h)) + '</td>' +
-          '<td>' + (r.has_snapshots ? 'yes' : 'no') + '</td></tr>';
+          '<td>' + (r.has_snapshots ? 'yes' : 'no') + '</td>' +
+          '<td>' + (slug ? '<a href="/api/results/' + enc(slug) + '/repro.zip" download="reproduce_' + esc(slug) + '.zip" title="Download self-contained JupyterHub reproduction package (.zip)">Repro .zip</a>' : '—') + '</td></tr>';
       }).join('') + '</tbody></table>';
     $$('.cmp-check', wrap).forEach(cb => cb.addEventListener('change', () => {
       const slug = cb.getAttribute('data-slug');
@@ -3452,9 +3815,13 @@ async function renderRun(app, slug) {
   ]);
   /* downloads */
   const files = Array.isArray(meta.files) ? meta.files : [];
-  $('#downloadsWrap').innerHTML = files.length
+  const reproBlock = '<div class="repro-download" style="margin-bottom:12px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)">' +
+    '<a class="btn primary" href="/api/results/' + enc(slug) + '/repro.zip" download="reproduce_' + esc(slug) + '.zip">Download reproduction package (.zip)</a>' +
+    '<p class="muted" style="font-size:12.5px;margin:8px 0 0">Self-contained JupyterHub package: Julia notebook in the sheet format (parameters, conditions, mutations, SS/TC input curves) plus the model definition files, initial conditions, solver helpers, Project.toml and Manifest.toml' +
+    (String(meta.kind || '').toLowerCase() === 'spatial' ? ', template arrangement and the spatial engine.' : '.') + '</p></div>';
+  $('#downloadsWrap').innerHTML = reproBlock + (files.length
     ? '<ul class="files-list">' + files.map(f => '<li><a href="/api/runs/' + enc(slug) + '/file/' + enc(f) + '" download="' + esc(f) + '">' + esc(f) + '</a></li>').join('') + '</ul>'
-    : '<p class="muted">No files listed for this run.</p>';
+    : '<p class="muted">No files listed for this run.</p>');
 
   /* time series */
   let seriesData = null;

@@ -12,7 +12,22 @@ or any concentration as a Z-score. Results are saved as "previous results",
 can be compared/overlaid, downloaded, and shared by link
 (`#/run/<slug>`, `#/compare?runs=…`).
 
-The app **defaults to the TF5 combined model** used in the reproduction
+The New run panel can **import a notebook sheet** (`.ipynb`): the server
+detects the module list, linking module, simulation parameters, SS/TC input
+signals (evaluated curves), conditions and mutations; the UI then prompts for
+the detected n×3 module definition files plus the linking module's three
+files, reuses an identical existing model automatically, or asks for a name
+and saves the uploaded model under `data/models/<id>/`. Imported parameters,
+input curves, the selected condition and its mutations are loaded into the
+run builder. Every result also has a **downloadable reproduction package**
+(`/api/results/<slug>/repro.zip` / Repro `.zip` link on Results and run
+detail): a self-contained JupyterHub bundle containing a Julia notebook in
+the sheet format (parameters, `conditions`, `paramsToChange`,
+`modifyAmount`, SS/TC signal functions/arrays), model definition files,
+initial conditions, solver helpers, Project/Manifest and — for spatial runs —
+the exact spatial config, template and engine.
+
+The app **defaults to the TF7 combined model** used in the reproduction
 package (TLR + BCR + NFκB-new + cellCycle + apoptosis-new + differentiation
 + linking2023), with the packaged pulse curves, and with the
 **sustained-autonomous-proliferation founder screen** enabled by default
@@ -63,6 +78,7 @@ Julia jobs need the project in `julia/` (Julia 1.13.5):
 | `julia/tools/run_bulk.jl` | bulk (non-spatial) driver built on the same core |
 | `julia/core_setup.jl`, `julia/multiscaleModel_TF7_fast/` | core model machinery + module definitions (parameters, rate laws, reactions, linking) |
 | `julia/templates/` | spatial arrangement templates (2D slices are exact subsets of the 3D templates) |
+| `templates/sheet_template.ipynb` | base Julia sheet used to generate bulk reproduction notebooks |
 | `data/results/` | imported previous results (git-ignored; rebuild with the importer) |
 | `data/jobs/` | web-submitted jobs (git-ignored) |
 | `data/models/` | user-uploaded model definition files |

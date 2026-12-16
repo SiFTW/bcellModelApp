@@ -19,6 +19,7 @@ lines) and estimates fraction + ETA, exposed at GET /api/jobs/<id>.
 """
 import csv
 import glob
+import io
 import json
 import os
 import queue
@@ -30,6 +31,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -613,6 +615,15 @@ class Handler(BaseHTTPRequestHandler):
                         if mdim:
                             meta["dim"] = int(mdim.group(1))
                 return self._json(meta)
+            m = re.match(r"^/api/results/([^/]+)/repro\.zip$", path)
+            if m:
+                slug = urllib.parse.unquote(m.group(1))
+                if not slug_ok(slug):
+                    return self._err(404, "unknown run")
+                data, err = generate_repro_zip(slug)
+                if err or data is None:
+                    return self._err(404, err or "could not build reproduction package")
+                return self._send(200, data, "application/zip", filename=f"reproduce_{slug}.zip")
             m = re.match(r"^/api/runs/([^/]+)/series$", path)
             if m:
                 slug = m.group(1)
@@ -807,6 +818,22 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         path = u.path
         try:
+            if path == "/api/models/import/analyze":
+                body = self._read_json(cap=20 * 1024 * 1024)
+                content = body.get("content")
+                if not isinstance(content, str) or not content.strip():
+                    return self._err(400, "notebook content is required")
+                res = analyze_sheet(content, str(body.get("filename", "uploaded.ipynb")))
+                return self._json(res, 200 if res.get("ok") else 400)
+            if path == "/api/models/import/resolve":
+                body = self._read_json(cap=50 * 1024 * 1024)
+                res = resolve_imported_model(
+                    body.get("modules") or [], body.get("linking") or {},
+                    name=body.get("name"), notebook_content=body.get("notebook_content"),
+                    analysis=body.get("analysis"), notebook_name=str(body.get("notebook_name", "")))
+                if "error" in res:
+                    return self._err(400, res["error"])
+                return self._json({**res, "ok": True})
             if path == "/api/models":
                 body = self._read_json()
                 name = str(body.get("name", "")).strip()
@@ -1168,6 +1195,596 @@ def model_species():
                 if names:
                     return names
     return ["cMyc", "Bcl2c", "BclxL", "Mcl1", "RelAnp50n", "cRelnp50n", "RelBnp52n", "CPARP", "cCytoC"]
+
+
+# ---------------------------------------------------------------- reproducibility bundles
+def _norm_pts(pts, default):
+    out = []
+    if isinstance(pts, (list, tuple)):
+        for p in pts:
+            try:
+                out.append([float(p[0]), float(p[1])])
+            except (TypeError, ValueError, IndexError):
+                pass
+    return out if len(out) >= 2 else [[float(p[0]), float(p[1])] for p in default]
+
+
+def _bulk_sheet_curves_mutations_from_condition(cond):
+    """Map standard sheet condition labels / job specs to sheet-style curves & mutations."""
+    zero = [[0.0, 0.0], [100000.0, 0.0]]
+    cpg = [[0.0, 1.0], [4320.0, 1.0], [4380.0, 0.0], [100000.0, 0.0]]
+    bcrp = [[0.0, 0.103], [4320.0, 0.103], [4380.0, 0.0], [100000.0, 0.0]]
+    nikbase = [[0.0, 0.75], [100000.0, 0.75]]
+    nikon = [[0.0, 0.0], [100000.0, 0.0]]
+    cond_s = str(cond or "")
+    toks = [t.strip() for t in cond_s.split("+")]
+    base = toks[0] if toks else "noStim"
+    tlr_ss, bcr_ss, nik_ss = zero, zero, nikbase
+    tlr_tc = cpg if base == "CpG" else zero
+    bcr_tc = bcrp if base == "BCR" else zero
+    nik_tc = nikon if ("NIK" in toks or base == "NIK") else nikbase
+    muts = []
+    for tok in toks:
+        m = re.match(r"^(1\.5|5)x?(cMyc|Bcl2)$", tok)
+        if m:
+            fac = float(m.group(1))
+            pname = "k1_mycExp-linking" if m.group(2) == "cMyc" else "k1_bcl2Exp-linking"
+            muts.append([pname, fac])
+    return {"tlr_ss": tlr_ss, "tlr_tc": tlr_tc, "bcr_ss": bcr_ss, "bcr_tc": bcr_tc,
+            "nik_ss": nik_ss, "nik_tc": nik_tc, "mutations": muts}
+
+
+def _bulk_repro_spec(slug, meta):
+    spec, jid = _load_job_spec(slug)
+    n_founders = meta.get("n_founders") or 100
+    divcv = meta.get("divCV")
+    try:
+        divcv = float(divcv)
+    except (TypeError, ValueError):
+        divcv = 0.072
+    duration = meta.get("duration_h") or 144.0
+    try:
+        duration = float(duration)
+    except (TypeError, ValueError):
+        duration = 144.0
+    pre_cv = 0.11
+    max_gens = 12
+    name = urllib.parse.unquote(str(meta.get("condition") or meta.get("title") or slug))
+    if spec and spec.get("mode") == "bulk":
+        curves = spec.get("curves") or {}
+        def _cp(sig, phase, dflt):
+            try:
+                return _norm_pts((curves.get(sig) or {}).get(phase), dflt)
+            except Exception:
+                return _norm_pts(None, dflt)
+        zero = [[0.0, 0.0], [100000.0, 0.0]]
+        nikbase = [[0.0, 0.75], [100000.0, 0.75]]
+        curv = {"tlr_ss": _cp("TLR", "SS", zero), "tlr_tc": _cp("TLR", "TC", zero),
+                "bcr_ss": _cp("BCR", "SS", zero), "bcr_tc": _cp("BCR", "TC", zero),
+                "nik_ss": _cp("NIK", "SS", nikbase), "nik_tc": _cp("NIK", "TC", nikbase)}
+        muts = []
+        for m in spec.get("mutations") or []:
+            try:
+                muts.append([str(m[0]), float(m[1])])
+            except (TypeError, IndexError, ValueError):
+                pass
+        trt = spec.get("treatment") or {}
+        if trt.get("targets"):
+            for m in trt.get("targets") or []:
+                try:
+                    muts.append([str(m[0]), float(m[1])])
+                except (TypeError, IndexError, ValueError):
+                    pass
+        n_founders = spec.get("n_founders", n_founders)
+        divcv = float(spec.get("divCV", divcv))
+        duration = float(spec.get("duration_h", duration))
+        max_gens = int(spec.get("max_gens", max_gens))
+        name = str(spec.get("name") or name)
+        return {"curves": curv, "mutations": muts, "n_founders": int(n_founders or 100),
+                "divCV": divcv, "duration_h": duration, "preCV": pre_cv, "max_gens": max_gens,
+                "condition_name": name, "model_id": spec.get("model_id", "tf7-combined")}
+    cm = _bulk_sheet_curves_mutations_from_condition(meta.get("condition"))
+    return {"curves": {k: cm[k] for k in ("tlr_ss", "tlr_tc", "bcr_ss", "bcr_tc", "nik_ss", "nik_tc")},
+            "mutations": cm["mutations"], "n_founders": int(n_founders or 100), "divCV": divcv,
+            "duration_h": duration, "preCV": pre_cv, "max_gens": max_gens,
+            "condition_name": str(meta.get("condition") or slug), "model_id": "tf7-combined"}
+
+
+def _jl_vec(pairs):
+    return "[" + ", ".join("[" + ", ".join(repr(float(v)) for v in p[:2]) + "]" for p in pairs) + "]"
+
+
+def _jl_str(s):
+    return json.dumps(str(s))
+
+
+def _safe_cond_name(name):
+    s = re.sub(r"[^A-Za-z0-9_.+-]+", "_", str(name or "run")).strip("_")
+    return s[:80] or "run"
+
+
+def _sheet_conditions_cell_text(name, curves, mutations):
+    zero = [[0.0, 0.0], [100000.0, 0.0]]
+    nikbase = [[0.0, 0.75], [100000.0, 0.75]]
+    tlr_ss = _norm_pts(curves.get("tlr_ss"), zero)
+    tlr_tc = _norm_pts(curves.get("tlr_tc"), zero)
+    bcr_ss = _norm_pts(curves.get("bcr_ss"), zero)
+    bcr_tc = _norm_pts(curves.get("bcr_tc"), zero)
+    nik_ss = _norm_pts(curves.get("nik_ss"), nikbase)
+    nik_tc = _norm_pts(curves.get("nik_tc"), nikbase)
+    pnames = []
+    pvals = []
+    # Match the app engines: MYD88 self-activation is always forced to 0
+    seen = set()
+    pnames.append("k1_MYD88SELFACTIVATION-TLR"); pvals.append(0.0); seen.add("k1_MYD88SELFACTIVATION-TLR")
+    for m in mutations:
+        try:
+            pn, val = str(m[0]), float(m[1])
+        except (TypeError, IndexError, ValueError):
+            continue
+        if pn in seen:
+            # duplicate modifiers multiply: represent via sequential entries? sheet modifies sequentially too
+            pnames.append(pn); pvals.append(val)
+        else:
+            pnames.append(pn); pvals.append(val); seen.add(pn)
+    cond_name = _safe_cond_name(name)
+    plist = "[" + ", ".join(_jl_str(p) for p in pnames) + "]"
+    vlist = "[" + ", ".join(repr(float(v)) for v in pvals) + "]"
+    return f'''########################################################################
+### Conditions for this reproduction (generated from Multiscale Modelling Tool result) ###
+### Follows the sheet convention: input curves are defined for SS and TC phases   ###
+### (time in minutes), then conditions, mutations and signal arrays are push!ed.  ###
+########################################################################
+
+# Linear interpolation helper for input curves (time in minutes, value).
+function _interpCurve(pts)
+    # Returns slopes as is (not forced to Float64) so ForwardDiff dual time points work.
+    return t -> begin
+        t <= pts[1][1] && return pts[1][2]
+        t >= pts[end][1] && return pts[end][2]
+        for i in 1:length(pts)-1
+            if pts[i][1] <= t <= pts[i+1][1]
+                return pts[i][2] + (pts[i+1][2] - pts[i][2]) * (t - pts[i][1]) / (pts[i+1][1] - pts[i][1])
+            end
+        end
+        return pts[end][2]
+    end
+end
+
+# SS / TC input curve specifications
+tlrPointsSS = {_jl_vec(tlr_ss)}
+tlrPointsTC = {_jl_vec(tlr_tc)}
+bcrPointsSS = {_jl_vec(bcr_ss)}
+bcrPointsTC = {_jl_vec(bcr_tc)}
+nikPointsSS = {_jl_vec(nik_ss)}
+nikPointsTC = {_jl_vec(nik_tc)}
+
+tlrSignalSS = _interpCurve(tlrPointsSS)
+tlrSignalTC = _interpCurve(tlrPointsTC)
+bcrSignalSS = _interpCurve(bcrPointsSS)
+bcrSignalTC = _interpCurve(bcrPointsTC)
+nikSignalSS = _interpCurve(nikPointsSS)
+nikSignalTC = _interpCurve(nikPointsTC)
+
+# Parameters that are mutated / modified in this run; these are NOT distributed
+_MUTATED_PARAMS = Set{{String}}({json.dumps(pnames)})
+
+conditions=[]
+paramsToChange=[]
+modifyAmount=[]
+BCRSSArray=[]
+BCRTCArray=[]
+TLRSSArray=[]
+TLRTCArray=[]
+NIKSSArray=[]
+NIKTCArray=[]
+
+push!(conditions, {_jl_str(cond_name)})
+push!(paramsToChange, {plist})
+push!(modifyAmount, {vlist})
+push!(BCRSSArray, bcrSignalSS)
+push!(BCRTCArray, bcrSignalTC)
+push!(TLRSSArray, tlrSignalSS)
+push!(TLRTCArray, tlrSignalTC)
+push!(NIKSSArray, nikSignalSS)
+push!(NIKTCArray, nikSignalTC)
+'''
+
+
+def _patch_sheet_params_cell(src, sim_name, n_founders, duration_h, max_gens, pre_cv, div_cv):
+    def sub_line(pattern, replacement, s):
+        return re.sub(pattern, lambda m: m.group(1) + replacement, s, count=1)
+    src = sub_line(r'(?m)^(\s*global\s+SimName\s*=\s*)"[^"]*"', _jl_str(sim_name), src)
+    src = sub_line(r'(?m)^(\s*numCells\s*=\s*)[^\s#]+', str(int(n_founders)), src)
+    src = sub_line(r'(?m)^(\s*global\s+maxTimeTC\s*=\s*)(?:float\([^\n)]*\)|[^\s#\n]+)', f'float(60*{float(duration_h)})', src)
+    src = sub_line(r'(?m)^(\s*maxGens\s*=\s*)[^\s#]+', str(int(max_gens)), src)
+    src = sub_line(r'(?m)^(\s*preCV\s*=\s*)[^\s#]+', repr(float(pre_cv)), src)
+    src = sub_line(r'(?m)^(\s*divCV\s*=\s*)[^\s#]+', repr(float(div_cv)), src)
+    return src
+
+
+def _model_raw_files(manifest):
+    if not manifest:
+        return None
+    if manifest.get("predefined"):
+        base = os.path.join(JULIA_DIR, "multiscaleModel_TF7_fast", "moduleDefinitionFiles")
+    else:
+        base = os.path.join(MODELS_DIR, str(manifest.get("id", "")))
+    mods = list(manifest.get("modules", []))
+    link = manifest.get("linking", "linking2023")
+    def read3(d):
+        out = {}
+        for key, fn in [("reactions", "reactions.csv"), ("rate_laws", "rateLaws.csv"), ("parameters", "parameters.csv")]:
+            p = os.path.join(d, fn)
+            out[key] = open(p, encoding="utf-8-sig", errors="replace").read() if os.path.isfile(p) else ""
+        return out
+    return {"modules": {m: read3(os.path.join(base, m)) for m in mods},
+            "linking": {"name": link, "files": read3(os.path.join(base, link))}}
+
+
+def _zadd_tree(zf, src_dir, zip_prefix):
+    if not os.path.isdir(src_dir):
+        return
+    for root, dirs, files in os.walk(src_dir):
+        for fn in files:
+            p = os.path.join(root, fn)
+            zf.write(p, arcname=os.path.join(zip_prefix, os.path.relpath(p, src_dir)))
+
+
+def _bundle_model_into_zip(zf, manifest, include_project=True):
+    """Add model files (moduleDefinitionFiles), helper dirs, Project/Manifest into the zip."""
+    app_model = os.path.join(JULIA_DIR, "multiscaleModel_TF7_fast")
+    for sub in ("csv2Julia", "initialConditions", "utilityFunctions"):
+        _zadd_tree(zf, os.path.join(app_model, sub), os.path.join("multiscaleModel_TF7_fast", sub))
+    for fn in ("scanIncludes.jl", "variableNames.jl"):
+        p = os.path.join(app_model, fn)
+        if os.path.isfile(p):
+            zf.write(p, arcname=os.path.join("multiscaleModel_TF7_fast", fn))
+    raw = _model_raw_files(manifest)
+    for mn, files in raw["modules"].items():
+        for key, fn in [("reactions", "reactions.csv"), ("rate_laws", "rateLaws.csv"), ("parameters", "parameters.csv")]:
+            zf.writestr(os.path.join("multiscaleModel_TF7_fast", "moduleDefinitionFiles", mn, fn), files[key])
+    ln = raw["linking"]["name"]
+    for key, fn in [("reactions", "reactions.csv"), ("rate_laws", "rateLaws.csv"), ("parameters", "parameters.csv")]:
+        zf.writestr(os.path.join("multiscaleModel_TF7_fast", "moduleDefinitionFiles", ln, fn), raw["linking"]["files"][key])
+    if include_project:
+        for fn in ("Project.toml", "Manifest.toml"):
+            p = os.path.join(JULIA_DIR, fn)
+            if os.path.isfile(p):
+                zf.write(p, arcname=fn)
+
+
+def _generate_bulk_sheet_notebook(slug, meta, spec, manifest):
+    tmpl_path = os.path.join(APP_ROOT, "templates", "sheet_template.ipynb")
+    nb = json.load(open(tmpl_path))
+    cells = nb.get("cells", [])
+    params_idx = cond_idx = combine_idx = override_idx = None
+    for i, c in enumerate(cells):
+        if c.get("cell_type") != "code":
+            continue
+        s = "".join(c.get("source", []))
+        if params_idx is None and "numCells=" in s and "divCV" in s and "maxTimeTC" in s:
+            params_idx = i
+        if "push!(conditions" in s and re.search(r"(?m)^\s*conditions\s*=\s*\[\s*\]", s):
+            cond_idx = i
+        if combine_idx is None and "modulesToInclude" in s:
+            combine_idx = i
+        if override_idx is None and "PARAM_OVERRIDES" in s:
+            override_idx = i
+    if params_idx is None or cond_idx is None:
+        raise RuntimeError("sheet template missing parameter/conditions cells")
+    # patch parameters cell
+    s = "".join(cells[params_idx]["source"])
+    s = _patch_sheet_params_cell(s, "reproduce_" + _safe_cond_name(slug), spec["n_founders"],
+                                 spec["duration_h"], spec["max_gens"], spec["preCV"], spec["divCV"])
+    cells[params_idx]["source"] = s.splitlines(keepends=True)
+    # replace conditions cell
+    cells[cond_idx]["source"] = _sheet_conditions_cell_text(spec["condition_name"], spec["curves"], spec["mutations"]).splitlines(keepends=True)
+    # patch model combine cell for custom models
+    if combine_idx is not None and manifest:
+        s = "".join(cells[combine_idx]["source"])
+        mods = manifest.get("modules", [])
+        mod_list = "[" + ",".join(_jl_str(m) for m in mods) + "]"
+        s = re.sub(r"modulesToInclude\s*=\s*\[[^\]]*\]", "modulesToInclude=" + mod_list, s, count=1)
+        s = re.sub(r'linkingModuleName\s*=\s*"[^"]*"', "linkingModuleName=" + _jl_str(manifest.get("linking", "linking2023")), s, count=1)
+        cells[combine_idx]["source"] = s.splitlines(keepends=True)
+    # patch override cell: skip modules not present (for custom models); apply overrides when present
+    if override_idx is not None:
+        s = "".join(cells[override_idx]["source"])
+        if "isfile(_pf) || continue" not in s:
+            s = s.replace('    _pf = joinpath(_dstmod, mod, "parameters.csv")',
+                          '    _pf = joinpath(_dstmod, mod, "parameters.csv")\n    isfile(_pf) || continue', 1)
+        cells[override_idx]["source"] = s.splitlines(keepends=True)
+    # patch getWhichParamsToDistribute to skip mutated parameters
+    for i, c in enumerate(cells):
+        if c.get("cell_type") == "code":
+            s = "".join(c.get("source", []))
+            if "function getWhichParamsToDistribute" in s and "distributeDict[thisParams[j,1]]" in s:
+                s = s.replace("global distributeDict[thisParams[j,1]]=thisParams[j,3]",
+                              "global distributeDict[thisParams[j,1]] = (String(thisParams[j,1]) in _MUTATED_PARAMS) ? 0 : thisParams[j,3]")
+                c["source"] = s.splitlines(keepends=True)
+                break
+    # clear outputs
+    for c in cells:
+        if c.get("cell_type") == "code":
+            c["outputs"] = []; c["execution_count"] = None
+    return json.dumps(nb, indent=1).encode()
+
+
+def _load_job_spec(slug):
+    """Find the job spec for a result slug (direct result_slug link, job-<id> slug, or source path)."""
+    if not os.path.isdir(JOBS_DIR):
+        return None, None
+    try:
+        jids = os.listdir(JOBS_DIR)
+    except OSError:
+        jids = []
+    for jid in jids:
+        st = read_status(jid)
+        if not st:
+            continue
+        if st.get("result_slug") == slug or slug == "job-" + jid:
+            return st.get("spec"), jid
+    src = ""
+    try:
+        mp = os.path.join(RESULTS_DIR, slug, "metadata.json")
+        if os.path.isfile(mp):
+            src = str(json.load(open(mp)).get("source", ""))
+    except Exception:
+        src = ""
+    m = re.search(r"/jobs/([^/]+)/", src)
+    if m:
+        st = read_status(m.group(1))
+        if st:
+            return st.get("spec"), m.group(1)
+    return None, None
+
+
+def _cfg_regex_value(text, key):
+    m = re.search(r'"' + re.escape(key) + r'"\s*=>\s*("(?:[^"]*)"|true|false|[-0-9.+eE]+)', text)
+    if not m:
+        return None
+    v = m.group(1)
+    if v == "true": return True
+    if v == "false": return False
+    if v.startswith('"'): return v[1:-1]
+    try:
+        return float(v) if any(c in v for c in ".eE") else int(v)
+    except ValueError:
+        return v
+
+
+def _cfg_points_from_text(text, key, fallback):
+    m = re.search(r'"' + re.escape(key) + r'"\s*=>\s*(\[\[.*?\]\])', text, re.S)
+    if m:
+        try:
+            arr = json.loads(m.group(1))
+            return _norm_pts(arr, fallback)
+        except Exception:
+            pass
+    return _norm_pts(None, fallback)
+
+
+def _generate_spatial_notebook(slug, meta, cfg_text, manifest):
+    zero = [[0.0, 0.0], [100000.0, 0.0]]
+    nikbase = [[0.0, 0.75], [100000.0, 0.75]]
+    cpg = [[0.0, 1.0], [4320.0, 1.0], [4380.0, 0.0], [100000.0, 0.0]]
+    bcrp = [[0.0, 0.103], [4320.0, 0.103], [4380.0, 0.0], [100000.0, 0.0]]
+    tlr_name = _cfg_regex_value(cfg_text, "tlr_curve") or "none"
+    bcr_name = _cfg_regex_value(cfg_text, "bcr_curve") or "none"
+    tlr_tc_default = cpg if str(tlr_name).lower() == "cpg" else zero
+    bcr_tc_default = bcrp if str(bcr_name).lower() == "bcr" else zero
+    tlr_ss = _cfg_points_from_text(cfg_text, "tlr_ss_points", zero)
+    tlr_tc = _cfg_points_from_text(cfg_text, "tlr_tc_points", tlr_tc_default)
+    bcr_ss = _cfg_points_from_text(cfg_text, "bcr_ss_points", zero)
+    bcr_tc = _cfg_points_from_text(cfg_text, "bcr_tc_points", bcr_tc_default)
+    nik_ss = _cfg_points_from_text(cfg_text, "nik_ss_points", nikbase)
+    nik_tc = _cfg_points_from_text(cfg_text, "nik_tc_points", nikbase)
+    condition_name = _safe_cond_name(meta.get("condition") or meta.get("title") or meta.get("treatment") or slug)
+    # mutations from job spec if available else from param_mods in cfg text
+    spec, _jid = _load_job_spec(slug)
+    muts = []
+    if spec and spec.get("mode") == "spatial":
+        for m in spec.get("mutations") or []:
+            try:
+                muts.append([str(m[0]), float(m[1])])
+            except (TypeError, IndexError, ValueError):
+                pass
+    treatment = _cfg_regex_value(cfg_text, "treatment") or "none"
+    treatment_start = _cfg_regex_value(cfg_text, "treatment_start_h") or 0.0
+    params = {
+        "SimName": "reproduce_" + _safe_cond_name(slug),
+        "duration_h": _cfg_regex_value(cfg_text, "duration_h"),
+        "n_tumour": _cfg_regex_value(cfg_text, "n_tumour"),
+        "divCV": _cfg_regex_value(cfg_text, "divCV"),
+        "seed": _cfg_regex_value(cfg_text, "seed"),
+        "grid": _cfg_regex_value(cfg_text, "grid"),
+        "domain_um": _cfg_regex_value(cfg_text, "domain_um"),
+        "pitch_um": _cfg_regex_value(cfg_text, "pitch_um"),
+        "max_cells": _cfg_regex_value(cfg_text, "max_cells"),
+        "max_gens": _cfg_regex_value(cfg_text, "max_gens") or 25,
+        "screen_autonomous": _cfg_regex_value(cfg_text, "screen_autonomous"),
+        "treatment": treatment,
+        "treatment_start_h": treatment_start,
+        "model_modules": manifest.get("modules", []) if manifest else [],
+        "model_linking": manifest.get("linking", "linking2023") if manifest else "linking2023",
+    }
+    pnames = ["k1_MYD88SELFACTIVATION-TLR"] + [m[0] for m in muts]
+    pvals = [0.0] + [m[1] for m in muts]
+    plist = "[" + ", ".join(_jl_str(p) for p in pnames) + "]"
+    vlist = "[" + ", ".join(repr(float(v)) for v in pvals) + "]"
+    param_lines = []
+    for k in ("duration_h", "n_tumour", "divCV", "seed", "grid", "domain_um", "pitch_um", "max_cells", "max_gens", "screen_autonomous", "treatment", "treatment_start_h"):
+        v = params[k]
+        if isinstance(v, bool):
+            sv = "true" if v else "false"
+        elif isinstance(v, str):
+            sv = _jl_str(v)
+        elif v is None:
+            sv = "nothing"
+        else:
+            sv = repr(v)
+        param_lines.append(f"{k} = {sv}")
+    cell_params = "# Simulation parameters (spatial multiscale run)\nSimName = " + _jl_str(params["SimName"]) + "\n" + "\n".join(param_lines)
+    cell_cond = _sheet_conditions_cell_text(condition_name,
+        {"tlr_ss": tlr_ss, "tlr_tc": tlr_tc, "bcr_ss": bcr_ss, "bcr_tc": bcr_tc,
+         "nik_ss": nik_ss, "nik_tc": nik_tc}, muts)
+    # Build the spatial cfg from the original config literal (preserves all fields/signals/curves)
+    env_lines = []
+    if manifest and not manifest.get("predefined"):
+        mods_join = ",".join(manifest.get("modules", []))
+        env_lines += [
+            'ENV["BCELL_MODEL_MODULES_DIR"] = joinpath(@__DIR__, "multiscaleModel_TF7_fast", "moduleDefinitionFiles")',
+            'ENV["BCELL_MODEL_MODULES"] = ' + _jl_str(mods_join),
+            'ENV["BCELL_MODEL_LINKING"] = ' + _jl_str(manifest.get("linking", "linking2023")),
+        ]
+    if manifest and manifest.get("callbacks"):
+        cbk_path = os.path.join(DATA_DIR, "tmp")
+        os.makedirs(cbk_path, exist_ok=True)
+        # callback file is bundled separately; written by caller
+        env_lines.append('isfile(joinpath(@__DIR__, "custom_callbacks.jl")) && (ENV["BCELL_CALLBACKS_FILE"] = joinpath(@__DIR__, "custom_callbacks.jl"))')
+        if "switch" in (manifest.get("callbacks") or {}):
+            env_lines.append('ENV["SPATIAL_RB_CONTINUOUS"] = "1"')
+    cell_run = "\n".join(env_lines) + ("\n" if env_lines else "") + '''# Build the spatial run config, write it, and run the spatial engine in a fresh Julia process.
+# The configuration below is the exact configuration used for the original run (outputs go to ./outputs).
+cfg = ''' + cfg_text + '''
+cfg["outdir"] = joinpath(@__DIR__, "outputs")
+if isfile(joinpath(@__DIR__, "template.csv"))
+    cfg["template_csv"] = joinpath(@__DIR__, "template.csv")
+end
+open(joinpath(@__DIR__, "repro_config.jl"), "w") do io
+    println(io, "cfg = " * repr(cfg))
+end
+juliabin = joinpath(Sys.BINDIR, "julia")
+run(`$juliabin --project=. --threads=auto src/spatial.jl repro_config.jl`)
+'''
+    nb = {
+        "cells": [
+            {"cell_type": "markdown", "metadata": {}, "source": [f"# Reproduce spatial run: {slug}\n",
+                "\n", "Generated by the Multiscale Modelling Tool. Unzip this bundle into a folder and open this notebook in JupyterHub with a Julia kernel. The cells below follow the sheet convention for parameters, conditions, mutations and input curves, then run the spatial engine with the exact original configuration.\n"]},
+            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell_params.splitlines(keepends=True)},
+            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell_cond.splitlines(keepends=True)},
+            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell_run.splitlines(keepends=True)},
+        ],
+        "metadata": {"kernelspec": {"display_name": "Julia", "language": "julia", "name": "julia"}, "language_info": {"name": "julia"}},
+        "nbformat": 4, "nbformat_minor": 5,
+    }
+    return json.dumps(nb, indent=1).encode()
+
+
+def _job_model_manifest(spec):
+    mid = None
+    if spec:
+        mid = spec.get("model_id", "tf7-combined")
+    if mid and mid != "tf7-combined":
+        m = get_model(mid)
+        if m:
+            m = dict(m); m["predefined"] = bool(m.get("predefined", False))
+            return m
+    return dict(PREDEFINED_MODELS[0])
+
+
+def generate_repro_zip(slug):
+    rdir = os.path.join(RESULTS_DIR, slug)
+    mp = os.path.join(rdir, "metadata.json")
+    if not (slug_ok(slug) and os.path.isfile(mp)):
+        return None, "unknown run"
+    meta = json.load(open(mp))
+    kind = str(meta.get("kind", "")).lower()
+    spec, _jid = _load_job_spec(slug)
+    manifest = _job_model_manifest(spec)
+    if kind == "spatial":
+        cfg_text = ""
+        for cand in (os.path.join(rdir, "config.txt"), os.path.join(meta.get("source") or "", "config.txt")):
+            if os.path.isfile(cand):
+                cfg_text = open(cand, errors="replace").read().strip()
+                break
+        if not cfg_text:
+            return None, "no run configuration (config.txt) available for this result"
+        if spec and spec.get("mode") == "spatial":
+            manifest = _job_model_manifest(spec)
+        nb_bytes = _generate_spatial_notebook(slug, meta, cfg_text, manifest)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("reproduce.ipynb", nb_bytes)
+            zf.writestr("README.txt", _repro_readme(slug, meta, "spatial"))
+            _bundle_model_into_zip(zf, manifest)
+            for fn, arc in [("src/spatial.jl", "src/spatial.jl"), ("core_setup.jl", "core_setup.jl")]:
+                srcp = os.path.join(JULIA_DIR, fn)
+                if os.path.isfile(srcp):
+                    zf.write(srcp, arcname=arc)
+            # template arrangement csv (result dir, source output dir, config path, or built-in template)
+            tpath = None
+            cands = [os.path.join(rdir, "template.csv"),
+                     os.path.join(meta.get("source") or "", "template.csv"),
+                     os.path.join(os.path.dirname(os.path.realpath(os.path.join(rdir, "config.txt"))), "template.csv")]
+            _tcfg = _cfg_regex_value(cfg_text, "template_csv")
+            if _tcfg:
+                cands.append(str(_tcfg))
+                _preset = _cfg_regex_value(cfg_text, "preset")
+                if _preset and _preset in ("dispersed3d", "dispersed_slice2d", "excluded3d", "excluded_slice2d", "follicle_slice2d", "organoid3d"):
+                    cands.append(os.path.join(JULIA_DIR, "templates", _preset + ".csv"))
+            # fallback: infer template name from run name (e.g. follicle2d -> follicle_slice2d)
+            _rn = str(_cfg_regex_value(cfg_text, "runname") or "")
+            for key, fn in (("follicle", "follicle_slice2d.csv"), ("dispersed", "dispersed_slice2d.csv"),
+                            ("excluded", "excluded_slice2d.csv"), ("organoid", "organoid3d.csv")):
+                if key in _rn.lower():
+                    cands.append(os.path.join(JULIA_DIR, "templates", fn))
+            for cand in cands:
+                if cand and os.path.isfile(cand):
+                    tpath = cand; break
+            if tpath:
+                zf.write(tpath, arcname="template.csv")
+            # custom callbacks (if any)
+            if manifest and manifest.get("callbacks"):
+                tmpdir = tempfile.mkdtemp(prefix="cbk-", dir=os.path.join(DATA_DIR, "tmp")) if os.path.isdir(os.path.join(DATA_DIR, "tmp")) else tempfile.mkdtemp(prefix="cbk-")
+                try:
+                    cp = make_callbacks_file(manifest["callbacks"], os.path.join(tmpdir, "custom_callbacks.jl"))
+                    zf.write(cp, arcname="custom_callbacks.jl")
+                finally:
+                    shutil.rmtree(tmpdir, ignore_errors=True)
+        return buf.getvalue(), None
+    # bulk
+    bspec = _bulk_repro_spec(slug, meta)
+    if bspec.get("model_id") and bspec["model_id"] != "tf7-combined":
+        m = get_model(bspec["model_id"])
+        if m:
+            manifest = dict(m); manifest["predefined"] = bool(manifest.get("predefined", False))
+    nb_bytes = _generate_bulk_sheet_notebook(slug, meta, bspec, manifest)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("reproduce.ipynb", nb_bytes)
+        zf.writestr("README.txt", _repro_readme(slug, meta, "bulk"))
+        _bundle_model_into_zip(zf, manifest)
+        if manifest and manifest.get("callbacks"):
+            tmpdir = tempfile.mkdtemp(prefix="cbk-", dir=os.path.join(DATA_DIR, "tmp")) if os.path.isdir(os.path.join(DATA_DIR, "tmp")) else tempfile.mkdtemp(prefix="cbk-")
+            try:
+                cp = make_callbacks_file(manifest["callbacks"], os.path.join(tmpdir, "custom_callbacks.jl"))
+                zf.write(cp, arcname="custom_callbacks.jl")
+            finally:
+                shutil.rmtree(tmpdir, ignore_errors=True)
+    return buf.getvalue(), None
+
+
+def _repro_readme(slug, meta, kind):
+    lines = [
+        "Multiscale Modelling Tool — reproducibility bundle",
+        f"Result: {slug}",
+        f"Title: {meta.get('title', '')}",
+        f"Kind: {kind}",
+        "",
+        "How to run:",
+        "1. Unzip this archive into a folder in your JupyterHub workspace.",
+        "2. Open reproduce.ipynb in JupyterHub with a Julia kernel (Project.toml and Manifest.toml are included).",
+        "3. Run the cells in order. Outputs are written under outputs/ (spatial) or the run's SSDoutputs folder (bulk sheet).",
+        "",
+        "The notebook follows the multiscale sheet format for simulation parameters, conditions, mutations and SS/TC input curves.",
+    ]
+    if kind == "spatial":
+        lines.append("The spatial notebook's final cell runs the spatial engine (src/spatial.jl) with this run's exact configuration (template.csv included if used).")
+    else:
+        lines.append("The bulk sheet bundles multiscaleModel_TF7_fast (module definitions, initial conditions, csv2Julia, utilityFunctions) and defines this run's condition(s), mutations and input curves in the conditions cell.")
+    return "\n".join(lines) + "\n"
 
 
 # ---------------------------------------------------------------- lineage trees
@@ -1548,6 +2165,564 @@ def list_custom_models():
                 except Exception:
                     pass
     return out
+
+
+# ---------------------------------------------------------------- sheet / notebook import
+def _julia_strip_comments(src):
+    """Remove # line comments (and #= =# blocks) while preserving double-quoted/triple-quoted
+    strings, character literals and newlines. Single-quote transposes are not treated as strings."""
+    import re as _re
+    out = []
+    i = 0
+    n = len(src)
+    in_triple = False
+    in_double = False
+    while i < n:
+        ch = src[i]
+        if in_triple:
+            if src.startswith('"""', i):
+                out.append('"""'); i += 3; in_triple = False; continue
+            out.append(ch); i += 1; continue
+        if in_double:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(src[i + 1]); i += 2; continue
+            if ch == '"':
+                in_double = False
+            i += 1; continue
+        if src.startswith('"""', i):
+            out.append('"""'); i += 3; in_triple = True; continue
+        if ch == '"':
+            out.append(ch); i += 1; in_double = True; continue
+        if ch == "'":
+            m = _re.match(r"'(?:\\.|[^'\\])'", src[i:])
+            if m:
+                out.append(m.group(0)); i += len(m.group(0)); continue
+            out.append(ch); i += 1; continue
+        if ch == "#":
+            if i + 1 < n and src[i + 1] == "=":
+                depth = 1; i += 2
+                while i < n and depth > 0:
+                    if src.startswith("#=", i): depth += 1; i += 2
+                    elif src.startswith("=#", i): depth -= 1; i += 2
+                    else:
+                        if src[i] == "\n": out.append("\n")
+                        i += 1
+                continue
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        out.append(ch); i += 1
+    return "".join(out)
+
+
+def _eval_julia_arith(expr):
+    """Safely evaluate simple numeric/bool Julia expressions (numbers, + - * / ^, float(), π)."""
+    import ast as _ast
+    import math as _math
+    s = str(expr).strip().rstrip(";")
+    if not s:
+        return None
+    low = s.lower()
+    if low in ("true", "false"):
+        return low == "true"
+    s = s.replace("π", "pi").replace("^", "**")
+    try:
+        tree = _ast.parse(s, mode="eval")
+    except Exception:
+        return None
+    def ev(node):
+        if isinstance(node, _ast.Expression): return ev(node.body)
+        if isinstance(node, _ast.Constant):
+            if isinstance(node.value, (int, float, bool)): return node.value
+            raise ValueError()
+        if isinstance(node, _ast.UnaryOp) and isinstance(node.op, (_ast.USub, _ast.UAdd)):
+            v = ev(node.operand); return -v if isinstance(node.op, _ast.USub) else v
+        if isinstance(node, _ast.BinOp) and isinstance(node.op, (_ast.Add, _ast.Sub, _ast.Mult, _ast.Div, _ast.Pow)):
+            a, b = ev(node.left), ev(node.right)
+            if isinstance(node.op, _ast.Add): return a + b
+            if isinstance(node.op, _ast.Sub): return a - b
+            if isinstance(node.op, _ast.Mult): return a * b
+            if isinstance(node.op, _ast.Div): return a / b
+            return a ** b
+        if isinstance(node, _ast.Name) and node.id == "pi": return _math.pi
+        if isinstance(node, _ast.Call) and isinstance(node.func, _ast.Name) and node.func.id in ("float", "Float64", "Int", "int"):
+            return ev(node.args[0])
+        raise ValueError()
+    try:
+        return ev(tree)
+    except Exception:
+        return None
+
+
+def _julia_split_topitems(s):
+    """Split a Julia vector literal body into top-level element strings (commas or newlines)."""
+    items = []
+    cur = []
+    depth = 0
+    in_str = None
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if in_str:
+            cur.append(ch)
+            if ch == "\\" and i + 1 < len(s):
+                cur.append(s[i + 1]); i += 2; continue
+            if ch == in_str:
+                in_str = None
+            i += 1; continue
+        if ch in ('"', "'"):
+            in_str = ch; cur.append(ch); i += 1; continue
+        if ch in "([{":
+            depth += 1; cur.append(ch); i += 1; continue
+        if ch in ")]}":
+            depth -= 1; cur.append(ch); i += 1; continue
+        if depth == 0 and ch in (",", "\n"):
+            item = "".join(cur).strip()
+            if item:
+                items.append(item)
+            cur = []
+            i += 1; continue
+        cur.append(ch); i += 1
+    item = "".join(cur).strip()
+    if item:
+        items.append(item)
+    return items
+
+
+def _parse_julia_value(expr):
+    s = str(expr).strip()
+    if not s:
+        return None
+    if s[0] == '"' and s[-1] == '"' and len(s) >= 2:
+        try:
+            return json.loads(s)
+        except Exception:
+            return s[1:-1]
+    if s[0] == "[" and s[-1] == "]":
+        body = s[1:-1]
+        return [_parse_julia_value(it) for it in _julia_split_topitems(body)]
+    low = s.lower()
+    if low == "true": return True
+    if low == "false": return False
+    v = _eval_julia_arith(s)
+    if v is not None:
+        return v
+    # identifier / symbol
+    return s
+
+
+def _blank_julia_function_blocks(code):
+    """Blank out lines inside `function ... end` / `macro ... end` blocks so helper-function
+    push! calls (e.g. generateScanCombos) are not mistaken for top-level condition definitions."""
+    import re as _re
+    out = []
+    depth = 0
+    open_kw = _re.compile(r"(?<![A-Za-z0-9_])(function|macro|if|for|while|try|let|begin|do|struct|mutable|quote)(?![A-Za-z0-9_])")
+    close_kw = _re.compile(r"(?<![A-Za-z0-9_])end(?![A-Za-z0-9_])")
+    for line in code.split("\n"):
+        stripped = line.strip()
+        if depth == 0:
+            if _re.match(r"^(function|macro)\b", stripped):
+                opens = len(open_kw.findall(stripped))
+                closes = len(close_kw.findall(stripped))
+                depth = max(0, opens - closes - 1) + 1 if (opens - closes) <= 0 else max(0, opens - closes)
+                # typical header line has opens=1, closes=0 -> depth=1
+                if opens <= closes:
+                    depth = 0
+                out.append("")
+                continue
+            out.append(line)
+            continue
+        opens = len(open_kw.findall(stripped))
+        closes = len(close_kw.findall(stripped))
+        depth += opens - closes
+        if depth < 0:
+            depth = 0
+        out.append("")
+    return "\n".join(out)
+
+
+def _extract_push_calls(code, target_pattern):
+    """Find push!(name, expr) calls in comment-stripped code; return list of (name, expr_text)."""
+    import re as _re
+    out = []
+    n = len(code)
+    i = 0
+    in_str = None
+    while i < n:
+        if code.startswith("push!(", i):
+            m = _re.match(r"push!\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,", code[i:])
+            if m:
+                name = m.group(1)
+                j = i + m.end()
+                depth = 1
+                st = None
+                cur = []
+                while j < n and depth > 0:
+                    ch = code[j]
+                    if st:
+                        cur.append(ch)
+                        if ch == "\\" and j + 1 < n:
+                            cur.append(code[j + 1]); j += 2; continue
+                        if ch == st: st = None
+                        j += 1; continue
+                    if ch in ('"', "'"):
+                        st = ch; cur.append(ch); j += 1; continue
+                    if ch in "([{":
+                        depth += 1; cur.append(ch); j += 1; continue
+                    if ch in ")]}":
+                        depth -= 1
+                        if depth == 0:
+                            j += 1; break
+                        cur.append(ch); j += 1; continue
+                    cur.append(ch); j += 1
+                if target_pattern(name):
+                    out.append((name, "".join(cur).strip()))
+                i = j
+                continue
+        i += 1
+    return out
+
+
+def _evaluate_sheet_curves(input_cells_code, func_names, tmax_min, globals_values=None):
+    """Evaluate named Julia input functions from sheet code at a time grid using Julia."""
+    names = sorted(set([str(x) for x in func_names if x]))
+    if not names:
+        return {}, None
+    const_lines = ["const _SHEET_TMAX = " + repr(float(tmax_min))]
+    # provide common sheet scalar globals so functions referencing them work
+    for nm, val in (globals_values or {}).items():
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            const_lines.append(f"const {nm} = {repr(float(val))}")
+    script = "\n".join(const_lines) + "\n" + "\n".join(input_cells_code) + "\n" + """
+const _sheet_ts = collect(range(0.0, _SHEET_TMAX, length=81))
+const _sheet_names = """ + json.dumps(names) + """
+for _nm in _sheet_names
+    if isdefined(Main, Symbol(_nm))
+        _v = getfield(Main, Symbol(_nm))
+        if _v isa Function
+            _vals = String[]
+            for _t in _sheet_ts
+                _r = try Float64(_v(_t)) catch; NaN end
+                push!(_vals, string(_r))
+            end
+            println("SHEETCURVE\\t" * _nm * "\\t" * join(_vals, ","))
+        end
+    end
+end
+"""
+    tmp_root = os.path.join(DATA_DIR, "tmp")
+    os.makedirs(tmp_root, exist_ok=True)
+    tmpdir = tempfile.mkdtemp(prefix="sheet-", dir=tmp_root)
+    sp = os.path.join(tmpdir, "curve_eval.jl")
+    try:
+        with open(sp, "w") as f:
+            f.write(script)
+        proc = subprocess.run([JULIA_BIN, sp], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        vals = {}
+        for line in (proc.stdout or b"").decode(errors="replace").splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 3 and parts[0] == "SHEETCURVE":
+                arr = []
+                for i, x in enumerate(parts[2].split(",")):
+                    try:
+                        v = float(x)
+                    except ValueError:
+                        v = 0.0
+                    if v != v:
+                        v = 0.0
+                    arr.append([round(i * float(tmax_min) / 80.0, 4), round(v, 6)])
+                vals[parts[1]] = arr
+        err = None if proc.returncode == 0 else (proc.stderr or b"").decode(errors="replace")[-400:]
+        return vals, err
+    except Exception as e:
+        return {}, str(e)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+
+def analyze_sheet(notebook_content, filename=""):
+    try:
+        nb = json.loads(notebook_content)
+    except Exception as e:
+        return {"ok": False, "error": f"not a valid notebook JSON: {e}"}
+    code_cells = []
+    for c in nb.get("cells", []):
+        if c.get("cell_type") == "code":
+            src = "".join(c.get("source", []))
+            code_cells.append(src)
+    raw_code = "\n".join(code_cells)
+    clean = _julia_strip_comments(raw_code)
+    import re as _re
+
+    # module list + linking module
+    modules = []
+    m = _re.search(r"modulesToInclude\s*=\s*\[([^\]]*)\]", clean)
+    if m:
+        modules = _re.findall(r'"([^"]+)"', m.group(1))
+    if not modules:
+        m = _re.search(r"modulesToInclude\s*=\s*\[([^\]]*)\]", raw_code)
+        if m:
+            modules = _re.findall(r'"([^"]+)"', m.group(1))
+    m = _re.search(r'linkingModuleName\s*=\s*"([^"]+)"', clean)
+    linking = m.group(1) if m else "linking2023"
+
+    # numeric simulation parameters
+    params = {}
+    env = {}
+    for line in clean.splitlines():
+        m = _re.match(r"^\s*(?:global\s+|const\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$", line)
+        if m and not line.strip().startswith("if "):
+            nm, rhs = m.group(1), m.group(2)
+            if nm in ("numCells", "maxTimeTC", "maxGens", "preCV", "divCV", "preSimTime", "delay", "bcrSignalEnd", "startGen", "SaveAllCells"):
+                if nm in params:
+                    continue
+                val = _eval_julia_arith(rhs)
+                if val is not None:
+                    params[nm] = val
+    try:
+        max_time = float(params.get("maxTimeTC", 0)) or 8640.0
+    except (TypeError, ValueError):
+        max_time = 8640.0
+
+    # signal assignments like tlrSignalTC=inputFuncHigh
+    signal_vars = {}
+    for line in clean.splitlines():
+        m = _re.match(r"^\s*([A-Za-z0-9_]+)Signal(SS|TC)\s*=\s*([A-Za-z0-9_]+)\s*$", line)
+        if m:
+            signal_vars.setdefault(m.group(1).lower(), {})[m.group(2)] = m.group(3)
+
+    # push! arrays (conditions, mutations, signal arrays)
+    push_code = _blank_julia_function_blocks(clean)
+    push_calls = _extract_push_calls(push_code, lambda nm: nm in ("conditions", "paramsToChange", "modifyAmount") or nm.endswith("Array"))
+    arrays = {}
+    for nm, expr in push_calls:
+        val = _parse_julia_value(expr)
+        arrays.setdefault(nm, []).append(val)
+    conditions_raw = arrays.get("conditions", [])
+    p2c = arrays.get("paramsToChange", [])
+    ma = arrays.get("modifyAmount", [])
+    signal_array_names = [nm for nm in arrays.keys() if nm.endswith("Array") and nm not in ("paramsToChange", "modifyAmount")]
+    func_names_needed = set()
+    for kind, d in signal_vars.items():
+        for ph, fn in d.items():
+            func_names_needed.add(fn)
+    for nm in signal_array_names:
+        for v in arrays.get(nm, []):
+            if isinstance(v, str):
+                func_names_needed.add(v)
+    # cells likely defining input functions: the cell(s) containing signal assignments, plus any defining referenced functions
+    input_cells = []
+    for src in code_cells:
+        cs = _julia_strip_comments(src)
+        has_sig = bool(_re.search(r"Signal(?:SS|TC)\s*=", cs))
+        defines_fn = any(_re.search(r"function\s+" + _re.escape(fn) + r"\s*\(", cs) for fn in func_names_needed if fn)
+        if has_sig or (defines_fn and len(cs) < 20000):
+            input_cells.append(src)
+    # de-dup cells preserving order
+    seen_cells = set(); input_cells = [x for x in input_cells if not (x in seen_cells or seen_cells.add(x))]
+    curves, curve_err = _evaluate_sheet_curves(input_cells, func_names_needed, max_time, {k: v for k, v in params.items() if isinstance(v, (int, float)) and not isinstance(v, bool)})
+
+    def _sig_obj(kind):
+        d = signal_vars.get(str(kind).lower(), {})
+        out = {}
+        for ph in ("SS", "TC"):
+            fn = d.get(ph)
+            if fn:
+                out[ph] = {"function": fn, "points": curves.get(fn)}
+        return out
+
+    signals = {}
+    all_kinds = set(signal_vars.keys())
+    for kind in all_kinds:
+        signals[kind] = _sig_obj(kind)
+
+    # conditions with mutations and condition-specific signal arrays
+    def _array_kind_phase(nm):
+        # e.g. BCRSSArray -> bcr, SS
+        low = nm[:-5] if nm.endswith("Array") else nm
+        m = _re.match(r"^([A-Za-z0-9]+?)(SS|TC)$", low, _re.I)
+        if m:
+            return m.group(1).lower(), m.group(2).upper()
+        return None, None
+
+    conditions = []
+    ncond = kv = len(conditions_raw)
+    for i in range(ncond):
+        cname = conditions_raw[i]
+        if not isinstance(cname, str):
+            cname = str(cname)
+        muts = []
+        if i < len(p2c) and i < len(ma):
+            plist = p2c[i] if isinstance(p2c[i], list) else []
+            alist = ma[i] if isinstance(ma[i], list) else []
+            for a, b in zip(plist, alist):
+                if isinstance(a, str) and isinstance(b, (int, float)):
+                    muts.append([a, float(b)])
+        csig = {}
+        for nm in signal_array_names:
+            kind, phase = _array_kind_phase(nm)
+            if not kind:
+                continue
+            arr = arrays.get(nm, [])
+            if i < len(arr):
+                fn = arr[i] if isinstance(arr[i], str) else None
+                if fn:
+                    csig.setdefault(kind, {})[phase] = {"function": fn, "points": curves.get(fn)}
+        conditions.append({"name": cname, "mutations": muts, "signals": csig})
+
+    # sheet_parameters convenience
+    def _minutes_to_h(v):
+        try:
+            return round(float(v) / 60.0, 4)
+        except (TypeError, ValueError):
+            return None
+
+    return {
+        "ok": True, "filename": filename,
+        "modules": modules, "linking": linking, "n_modules": len(modules),
+        "parameters": {
+            "numCells": params.get("numCells"),
+            "maxTimeTC_min": params.get("maxTimeTC"),
+            "duration_h": _minutes_to_h(params.get("maxTimeTC")),
+            "maxGens": params.get("maxGens"),
+            "preCV": params.get("preCV"),
+            "divCV": params.get("divCV"),
+            "preSimTime_min": params.get("preSimTime"),
+            "delay": params.get("delay"),
+            "bcrSignalEnd": params.get("bcrSignalEnd"),
+        },
+        "raw_parameters": params,
+        "signals": signals,
+        "conditions": conditions,
+        "curve_error": curve_err,
+        "has_notebook_conditions": len(conditions) > 0,
+    }
+
+
+def _norm_model_text(txt):
+    return "\n".join(line.rstrip() for line in str(txt).replace("\r\n", "\n").replace("\r", "\n").split("\n")).lstrip("\ufeff").strip()
+
+
+def _model_file_map_from_manifest(manifest):
+    """Return normalized content dict {'modules': {mod: {'reactions','rate_laws','parameters'}}, 'linking': {...}, 'modules_order': [...] }"""
+    if not manifest:
+        return None
+    mods = list(manifest.get("modules", []))
+    link = manifest.get("linking", "linking2023")
+    if manifest.get("predefined"):
+        base = os.path.join(JULIA_DIR, "multiscaleModel_TF7_fast", "moduleDefinitionFiles")
+    else:
+        base = os.path.join(MODELS_DIR, str(manifest.get("id", "")))
+    out_mods = {}
+    for mod in mods:
+        d = os.path.join(base, mod)
+        files = {}
+        for key, fn in [("reactions", "reactions.csv"), ("rate_laws", "rateLaws.csv"), ("parameters", "parameters.csv")]:
+            p = os.path.join(d, fn)
+            files[key] = _norm_model_text(open(p, encoding="utf-8-sig", errors="replace").read()) if os.path.isfile(p) else None
+        out_mods[mod] = files
+    d = os.path.join(base, link)
+    lfiles = {}
+    for key, fn in [("reactions", "reactions.csv"), ("rate_laws", "rateLaws.csv"), ("parameters", "parameters.csv")]:
+        p = os.path.join(d, fn)
+        lfiles[key] = _norm_model_text(open(p, encoding="utf-8-sig", errors="replace").read()) if os.path.isfile(p) else None
+    return {"modules": out_mods, "linking": {"name": link, "files": lfiles}, "modules_order": mods}
+
+
+def _all_models():
+    out = []
+    for m in PREDEFINED_MODELS:
+        mm = dict(m); mm["id"] = m["id"]; out.append(mm)
+    for cm in list_custom_models():
+        out.append(cm)
+    return out
+
+
+def resolve_imported_model(modules_payload, linking_payload, name=None, notebook_content=None, analysis=None, notebook_name=""):
+    """Modules payload: [{name, reactions, rate_laws, parameters}], linking: {name, reactions, rate_laws, parameters}.
+    Returns {'matched': manifest} | {'needs_name': True} | {'created': manifest} | {'error': msg}."""
+    mods = []
+    seen = set()
+    for mod in modules_payload or []:
+        mn = str(mod.get("name", "")).strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", mn or ""):
+            return {"error": f"invalid module name: {mn!r}"}
+        if mn in seen:
+            return {"error": f"duplicate module name: {mn}"}
+        seen.add(mn)
+        for k in ("reactions", "rate_laws", "parameters"):
+            if not isinstance(mod.get(k), str) or not mod.get(k).strip():
+                return {"error": f"module {mn}: missing file content for {k}"}
+        mods.append({"name": mn, "reactions": mod["reactions"], "rate_laws": mod["rate_laws"], "parameters": mod["parameters"]})
+    if not mods:
+        return {"error": "at least one module is required"}
+    link = linking_payload or {}
+    link_name = str(link.get("name", "linking2023") or "linking2023").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", link_name):
+        return {"error": f"invalid linking module name: {link_name!r}"}
+    for k in ("reactions", "rate_laws", "parameters"):
+        if not isinstance(link.get(k), str) or not link.get(k).strip():
+            return {"error": f"linking module: missing file content for {k}"}
+    uploaded = {"modules": {m["name"]: {k: _norm_model_text(m[k]) for k in ("reactions", "rate_laws", "parameters")} for m in mods},
+                "linking": {"name": link_name, "files": {k: _norm_model_text(link[k]) for k in ("reactions", "rate_laws", "parameters")}},
+                "modules_order": [m["name"] for m in mods]}
+    for cand in _all_models():
+        try:
+            cmap = _model_file_map_from_manifest({**cand, "predefined": bool(cand.get("predefined"))})
+        except Exception:
+            cmap = None
+        if not cmap:
+            continue
+        if set(cmap["modules_order"]) != set(uploaded["modules_order"]):
+            continue
+        if cmap["linking"]["name"] != uploaded["linking"]["name"]:
+            continue
+        if cmap["linking"]["files"] != uploaded["linking"]["files"]:
+            continue
+        ok = True
+        for mn in uploaded["modules_order"]:
+            if cmap["modules"].get(mn) != uploaded["modules"].get(mn):
+                ok = False; break
+        if ok:
+            return {"matched": {k: cand.get(k) for k in ("id", "name", "modules", "linking", "predefined")}, "matched_id": cand.get("id")}
+    if not name or not str(name).strip():
+        return {"needs_name": True}
+    name = str(name).strip()
+    mid = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "model"
+    base_id, suffix = mid, 2
+    while os.path.isdir(os.path.join(MODELS_DIR, mid)):
+        mid = f"{base_id}-{suffix}"; suffix += 1
+    mdir = os.path.join(MODELS_DIR, mid)
+    def _write(dname, d):
+        md = os.path.join(mdir, dname); os.makedirs(md, exist_ok=True)
+        for key, fn in [("reactions", "reactions.csv"), ("rate_laws", "rateLaws.csv"), ("parameters", "parameters.csv")]:
+            with open(os.path.join(md, fn), "w") as f:
+                f.write(d[key])
+    for m in mods:
+        _write(m["name"], m)
+    _write(link_name, link)
+    manifest = {"id": mid, "name": name, "predefined": False, "modules": [m["name"] for m in mods],
+                "linking": link_name, "created": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    if analysis:
+        summary = {
+            "parameters": analysis.get("parameters"),
+            "signals": {k: {ph: v.get("function") for ph, v in (d or {}).items()} for k, d in (analysis.get("signals") or {}).items()},
+            "conditions": analysis.get("conditions"),
+        }
+        manifest["sheet_import"] = summary
+    if notebook_content:
+        try:
+            with open(os.path.join(mdir, "source_notebook.ipynb"), "w") as f:
+                f.write(notebook_content)
+            manifest["source_notebook"] = "source_notebook.ipynb"
+        except Exception:
+            pass
+    with open(os.path.join(mdir, "manifest.json"), "w") as f:
+        json.dump(manifest, f, indent=1)
+    return {"created": manifest}
 
 
 def get_model(model_id):
