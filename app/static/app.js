@@ -1954,7 +1954,7 @@ async function renderHome(app) {
   const selectedSpecies = new Set(DEFAULT_STORED_SPECIES);
 
   app.innerHTML =
-    '<div class="page-head"><h1>New run</h1><p class="subtitle">Configure a bulk or spatial B-cell lymphoma simulation, choose signalling curves and treatment, then submit.</p></div>' +
+    '<div class="page-head"><h1>New run</h1><p class="subtitle">Configure a bulk or spatial multiscale simulation — choose a model, signalling curves, treatment, and submit.</p></div>' +
     '<form id="builderForm" novalidate>' +
 
     '<section class="card" id="modelCard"><h2>Model</h2>' +
@@ -3436,7 +3436,7 @@ async function renderRun(app, slug) {
     $('#downloadsWrap').innerHTML = '<p class="muted">No file list available.</p>';
     return;
   }
-  document.title = (meta.title || slug) + ' — B-cell Lymphoma Model';
+  document.title = (meta.title || slug) + ' — Multiscale Modelling Tool';
   $('#runTitle').textContent = meta.title || slug;
   $('#metaTable').innerHTML = metaTableHTML([
     ['Title', esc(meta.title || slug)], ['Slug', esc(meta.slug || slug)],
@@ -6053,7 +6053,7 @@ async function renderModel(app) {
   app.innerHTML =
     '<div class="page-head"><h1>Model</h1><p class="subtitle">Default model description, simulation parameters and editable module files.</p></div>' +
     '<section class="card"><h2>About the default model</h2>' +
-      '<p>This application runs a modular B-cell lymphoma model. Signalling through TLR, BCR and NIK pathways is driven by user-specified time curves (SS/TC), founder cells divide with a configurable division coefficient of variation, optional treatments scale selected parameters from a chosen start time, and spatial runs place tumour founders and stromal cells (for example Tfh, FDC, macrophages, fibroblasts and endothelium) in a tissue domain.</p>' +
+      '<p>This portal is a general multiscale modelling tool for running modular models in bulk or spatial (2D/3D) mode. The default model is the TF7 combined B-cell lymphoma model; additional models can be defined as modular reaction, rate-law and parameter files. For the default model, signalling through TLR, BCR and NIK pathways is driven by user-specified time curves (SS/TC), founder cells divide with a configurable division coefficient of variation, optional treatments or mutations scale selected parameters from a chosen start time, and spatial runs place tumour founders and stromal cells (for example Tfh, FDC, macrophages, fibroblasts and endothelium) in a tissue domain.</p>' +
       '<p class="muted">Parameters and module files below are served by the simulation server — editing a module file affects subsequent runs. Use search to find a parameter by name.</p></section>' +
     '<section class="card"><h2>Custom models</h2>' +
       '<div id="customModelsStatus" class="status-box" style="display:none"></div>' +

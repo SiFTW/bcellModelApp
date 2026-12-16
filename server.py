@@ -300,6 +300,9 @@ def build_spatial_config(spec, jobdir, job_id, outdir):
         cfg["treatment_start_h"] = 0.0
         if muts:
             cfg["param_mods"] = muts
+    if muts:
+        # engines use this to stop distributing mutated parameters across founders
+        cfg["mutation_mods"] = muts
     path = os.path.join(jobdir, "spatial_config.jl")
     body = "cfg = " + julia_literal(cfg) + "\n"
     with open(path, "w") as f:

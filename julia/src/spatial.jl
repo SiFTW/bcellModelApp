@@ -92,6 +92,15 @@ let _mp = String(getc("mutations_tsv", ""))
     end
 end
 
+# Mutated parameters (app mutation_mods / mutations_tsv) are NOT distributed across founders:
+# every founder receives the base parameter value with the mutation multiplier applied.
+const MUTATION_PNAMES = let s = Set{String}()
+    for k in keys(getc("mutation_mods", Dict{String,Any}())); push!(s, String(k)); end
+    for k in keys(MUT_MODS); push!(s, String(k)); end
+    s
+end
+isempty(MUTATION_PNAMES) || println("mutated parameters excluded from founder distribution: ", join(sort(collect(MUTATION_PNAMES)), ", "))
+
 const RUNID = RUNNAME * "_" * string(Dates.now())
 const RUNDIR = String(getc("rundir", joinpath(OUTROOT, RUNID)))  # fixed rundir when chunking (same dir across chunks)
 mkpath(RUNDIR)
@@ -514,7 +523,7 @@ function founder_base_params(i, attempt)
     mults = attempt == 1 ? view(param_dist, :, i) :
             rand(MersenneTwister(hash((SEED, i, attempt))), thisDist, length(paramVals))
     for (pname, distbool) in distributeDict
-        if distbool == 1
+        if distbool == 1 && !(String(pname) in MUTATION_PNAMES)  # mutated parameters are no longer distributed
             j = findfirst(==(pname), parameterNameList)
             j !== nothing && (pv[j] = pv[j] * mults[j])
         end

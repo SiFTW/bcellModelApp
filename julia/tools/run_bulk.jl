@@ -324,10 +324,15 @@ end
 const BULK_DIST = truncated(Normal(1.0, preCV); lower = 0.0)
 const PARAM_DISTRIBUTIONS = rand(MersenneTwister(CFG_SEED), BULK_DIST, length(paramVals), CFG_NFOUNDERS)
 const MYD88_IDX = findfirst(==("k1_MYD88SELFACTIVATION-TLR"), parameterNameList)
+# Mutated parameters are NOT distributed across founders (mutation multiplier applies to the
+# base value for every founder). The mutated multiplier itself is applied later per founder.
+const MUTATED_PNAMES = Set{String}([String(m[1]) for m in CFG_MUTATIONS])
+isempty(MUTATED_PNAMES) || println("mutated parameters excluded from founder distribution: ", join(sort(collect(MUTATED_PNAMES)), ", ")); flush(stdout)
 const DIST_IDX = begin
     v = Int[]
     for (pname, distbool) in distributeDict
         distbool == 1 || continue
+        String(pname) in MUTATED_PNAMES && continue  # mutated parameters are no longer distributed
         j = findfirst(==(pname), parameterNameList)
         j !== nothing && push!(v, j)
     end

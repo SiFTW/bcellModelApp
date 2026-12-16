@@ -1,4 +1,6 @@
-# B-cell multiscale modelling app
+# Multiscale Modelling Tool
+
+A general portal for modular multiscale models in bulk or spatial (2D/3D) mode. The default model is the TF7 combined B-cell lymphoma model; additional models can be defined from modular reaction, rate-law and parameter files:
 
 A modular web application for the multiscale B-cell lymphoma model:
 define/reuse a model, choose **bulk** or **spatial** simulation, specify
