@@ -1390,6 +1390,358 @@ function wireLineageUI(cfg) {
   return { load: load, redraw: redraw, getData: () => data, getLayout: () => layout };
 }
 
+/* ---------- region comparison (violin / box plots with individual cell dots, statistics, exports) ---------- */
+const REGION_COLORS = ['#e45756', '#4c78a8', '#54a24b', '#f58518', '#b279a2', '#72b7b2', '#9d755d', '#eeca3b'];
+function regionQuantile(sorted, q) {
+  const n = sorted.length;
+  if (!n) return NaN;
+  if (n === 1) return sorted[0];
+  const pos = (n - 1) * q;
+  const lo = Math.floor(pos), hi = Math.ceil(pos);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+}
+function regionNormalCdf(z) {
+  const t = 1 / (1 + 0.2316419 * Math.abs(z));
+  const d = 0.3989422804014327 * Math.exp(-z * z / 2);
+  const p = d * t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+  return z >= 0 ? 1 - p : p;
+}
+function regionLgamma(z) {
+  if (z < 0.5) return Math.log(Math.PI / Math.sin(Math.PI * z)) - regionLgamma(1 - z);
+  const coef = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313,
+    -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+  z -= 1;
+  let x = coef[0];
+  for (let i = 1; i < 9; i++) x += coef[i] / (z + i);
+  const t = z + 7.5;
+  return 0.5 * Math.log(2 * Math.PI) + (z + 0.5) * Math.log(t) - t + Math.log(x);
+}
+function regionGammaQ(a, x) {
+  if (!(x > 0)) return 1;
+  const logPref = -x + a * Math.log(x) - regionLgamma(a);
+  if (x < a + 1) {
+    let ap = a, sum = 1 / a, del = sum;
+    for (let n = 1; n < 300; n++) { ap += 1; del *= x / ap; sum += del; if (Math.abs(del) < Math.abs(sum) * 1e-13) break; }
+    return clamp(1 - sum * Math.exp(logPref), 0, 1);
+  }
+  let b = x + 1 - a, c = 1e300, d = 1 / b, h = d;
+  for (let i = 1; i < 300; i++) {
+    const an = -i * (i - a);
+    b += 2;
+    d = an * d + b; if (Math.abs(d) < 1e-300) d = 1e-300;
+    c = b + an / c; if (Math.abs(c) < 1e-300) c = 1e-300;
+    d = 1 / d;
+    const del = d * c; h *= del;
+    if (Math.abs(del - 1) < 1e-13) break;
+  }
+  return clamp(h * Math.exp(logPref), 0, 1);
+}
+function regionRanks(vals) {
+  const n = vals.length;
+  const idx = vals.map((v, i) => i).sort((a, b) => vals[a] - vals[b]);
+  const ranks = new Array(n);
+  let tieSum = 0, i = 0;
+  while (i < n) {
+    let j = i;
+    while (j + 1 < n && vals[idx[j + 1]] === vals[idx[i]]) j++;
+    const r = (i + j) / 2 + 1;
+    for (let k = i; k <= j; k++) ranks[idx[k]] = r;
+    const t = j - i + 1;
+    if (t > 1) tieSum += t * t * t - t;
+    i = j + 1;
+  }
+  return { ranks, tieSum };
+}
+function regionMannWhitney(a, b) {
+  const n1 = a.length, n2 = b.length;
+  if (!n1 || !n2) return null;
+  const { ranks, tieSum } = regionRanks(a.concat(b));
+  let R1 = 0;
+  for (let i = 0; i < n1; i++) R1 += ranks[i];
+  const U1 = R1 - n1 * (n1 + 1) / 2;
+  const U2 = n1 * n2 - U1;
+  const meanU = n1 * n2 / 2;
+  const N = n1 + n2;
+  const varU = n1 * n2 / 12 * ((N + 1) - tieSum / (N * (N - 1)));
+  let p = 1, z = 0;
+  if (varU > 0) {
+    z = Math.max(0, (Math.abs(U1 - meanU) - 0.5) / Math.sqrt(varU));
+    p = 2 * (1 - regionNormalCdf(z));
+  }
+  const r = 1 - 2 * U1 / (n1 * n2);
+  return { U1, U2, U: Math.min(U1, U2), z, p: clamp(p, 0, 1), r };
+}
+function regionKruskalWallis(groups) {
+  const flat = [];
+  groups.forEach(g => g.forEach(v => flat.push(v)));
+  if (flat.length < 2 || groups.length < 2) return null;
+  const { ranks, tieSum } = regionRanks(flat);
+  const N = flat.length;
+  let off = 0, sum = 0;
+  groups.forEach(g => {
+    let R = 0;
+    for (let i = 0; i < g.length; i++) R += ranks[off + i];
+    off += g.length;
+    if (g.length) sum += R * R / g.length;
+  });
+  let H = 12 / (N * (N + 1)) * sum - 3 * (N + 1);
+  const tieCorr = 1 - tieSum / (N * N * N - N);
+  if (tieCorr > 0) H /= tieCorr;
+  const df = groups.length - 1;
+  return { H, df, p: regionGammaQ(df / 2, H / 2) };
+}
+function regionSummaries(rawGroups) {
+  const groups = rawGroups.map(g => {
+    const vals = (g.values || []).filter(Number.isFinite).slice().sort((a, b) => a - b);
+    const n = vals.length;
+    const sum = vals.reduce((a, b) => a + b, 0);
+    const mean = n ? sum / n : NaN;
+    const sd = n > 1 ? Math.sqrt(vals.reduce((a, v) => a + (v - mean) * (v - mean), 0) / (n - 1)) : (n === 1 ? 0 : NaN);
+    return { label: g.label, color: g.color, values: vals, n, mean, sd,
+             median: regionQuantile(vals, 0.5), q1: regionQuantile(vals, 0.25), q3: regionQuantile(vals, 0.75),
+             min: n ? vals[0] : NaN, max: n ? vals[n - 1] : NaN };
+  });
+  const pairwise = [];
+  for (let i = 0; i < groups.length; i++) for (let j = i + 1; j < groups.length; j++) {
+    if (groups[i].n && groups[j].n) {
+      const mw = regionMannWhitney(groups[i].values, groups[j].values);
+      if (mw) pairwise.push({ a: i, b: j, U: mw.U, U1: mw.U1, U2: mw.U2, p: mw.p, r: mw.r });
+    }
+  }
+  const omnibus = groups.length > 2 ? regionKruskalWallis(groups.map(g => g.values)) : null;
+  return { groups, pairwise, omnibus };
+}
+function regionJitter(gi, i) {
+  let x = Math.imul(gi + 1, 374761393) + Math.imul(i + 1, 668265263);
+  x = Math.imul(x ^ (x >>> 13), 1274126177);
+  x = x ^ (x >>> 16);
+  return ((x >>> 0) / 4294967295) * 2 - 1;
+}
+function buildRegionPlotGeometry(W, H, rawGroups, opts) {
+  opts = opts || {};
+  const plotType = opts.plotType === 'box' ? 'box' : 'violin';
+  const title = opts.title || '';
+  const statsLines = Array.isArray(opts.statsLines) ? opts.statsLines : [];
+  const padL = 70, padR = 18;
+  const padT = title ? 56 : 24;
+  const statsH = statsLines.length ? (statsLines.length * 16 + 10) : 0;
+  const padB = 46 + statsH;
+  const plotW = Math.max(10, W - padL - padR), plotH = Math.max(10, H - padT - padB);
+  const groups = rawGroups.map(g => ({ label: g.label, color: g.color, values: (g.values || []).filter(Number.isFinite) }));
+  let yMin = Infinity, yMax = -Infinity;
+  groups.forEach(g => g.values.forEach(v => { if (v < yMin) yMin = v; if (v > yMax) yMax = v; }));
+  if (!Number.isFinite(yMin)) { yMin = 0; yMax = 1; }
+  if (yMin === yMax) { yMin -= 1; yMax += 1; }
+  const yr = yMax - yMin; yMin -= yr * 0.08; yMax += yr * 0.08;
+  const yTicks = niceTicks(yMin, yMax, 6);
+  const Y = v => padT + (1 - (v - yMin) / (yMax - yMin)) * plotH;
+  const k = Math.max(1, groups.length);
+  const catW = plotW / k;
+  const marks = groups.map((g, gi) => {
+    const cx = padL + (gi + 0.5) * catW;
+    const vals = g.values.slice().sort((a, b) => a - b);
+    const n = vals.length;
+    const dots = [];
+    g.values.forEach((v, i) => {
+      dots.push({ x: cx + regionJitter(gi, i) * catW * 0.30, y: Y(v), r: n > 1200 ? 1.6 : (n > 500 ? 2.0 : 2.5), v });
+    });
+    let violin = null, box = null;
+    if (n >= 2) {
+      const mean = vals.reduce((a, b) => a + b, 0) / n;
+      const sd = Math.sqrt(vals.reduce((a, v) => a + (v - mean) * (v - mean), 0) / Math.max(1, n - 1));
+      let h = 1.06 * sd * Math.pow(n, -0.2);
+      if (!(h > 0)) h = Math.max((vals[n - 1] - vals[0]) * 0.15, 1e-9);
+      const lo = vals[0] - 1.1 * h, hi = vals[n - 1] + 1.1 * h;
+      const steps = 44, halfMax = catW * 0.36;
+      const norm = 1 / (n * h * Math.sqrt(2 * Math.PI));
+      const zs = [], dens = [];
+      let dmax = 0;
+      for (let s = 0; s <= steps; s++) {
+        const z = lo + (hi - lo) * s / steps;
+        let d = 0;
+        for (let i = 0; i < n; i++) { const u = (z - vals[i]) / h; d += Math.exp(-0.5 * u * u); }
+        d *= norm;
+        zs.push(z); dens.push(d);
+        if (d > dmax) dmax = d;
+      }
+      const pts = [];
+      const py = z => clamp(Y(z), padT, padT + plotH);
+      for (let s = 0; s <= steps; s++) pts.push([cx + (dmax > 0 ? dens[s] / dmax * halfMax : 0), py(zs[s])]);
+      for (let s = steps; s >= 0; s--) pts.push([cx - (dmax > 0 ? dens[s] / dmax * halfMax : 0), py(zs[s])]);
+      violin = { points: pts };
+    }
+    if (n >= 1) {
+      const q1 = regionQuantile(vals, 0.25), med = regionQuantile(vals, 0.5), q3 = regionQuantile(vals, 0.75);
+      const iqr = q3 - q1;
+      const loF = q1 - 1.5 * iqr, hiF = q3 + 1.5 * iqr;
+      let wLo = vals[0], wHi = vals[n - 1];
+      for (let i = 0; i < n; i++) { if (vals[i] >= loF) { wLo = vals[i]; break; } }
+      for (let i = n - 1; i >= 0; i--) { if (vals[i] <= hiF) { wHi = vals[i]; break; } }
+      const bw = catW * 0.20;
+      box = { cx: cx, bw: bw, yQ1: Y(q1), yQ3: Y(q3), yMed: Y(med), yLo: Y(wLo), yHi: Y(wHi) };
+    }
+    return { cx: cx, label: g.label, color: g.color, n: n, dots: dots, violin: violin, box: box };
+  });
+  return { W: W, H: H, padL: padL, padR: padR, padT: padT, padB: padB, plotW: plotW, plotH: plotH,
+           yMin: yMin, yMax: yMax, yTicks: yTicks, catW: catW, marks: marks, plotType: plotType,
+           title: title, statsLines: statsLines, statsH: statsH };
+}
+function regionExportGeometry(groups, opts) {
+  opts = opts || {};
+  const lines = Array.isArray(opts.statsLines) ? opts.statsLines : [];
+  const W = 1100;
+  const H = 430 + lines.length * 16 + (opts.title ? 16 : 0);
+  return buildRegionPlotGeometry(W, H, groups, opts);
+}
+function drawRegionGeometryCanvas(ctx, geom) {
+  const W = geom.W, H = geom.H;
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
+  if (geom.title) {
+    ctx.fillStyle = '#17202a'; ctx.font = '600 18px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText(geom.title, 16, 28);
+  }
+  ctx.font = '12px sans-serif';
+  geom.yTicks.forEach(ty => {
+    const y = geom.padT + (1 - (ty - geom.yMin) / (geom.yMax - geom.yMin)) * geom.plotH;
+    ctx.strokeStyle = '#eef1f5'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(geom.padL, y); ctx.lineTo(geom.padL + geom.plotW, y); ctx.stroke();
+    ctx.fillStyle = '#5d6b7a'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText(fmtTick(ty), geom.padL - 6, y);
+  });
+  ctx.strokeStyle = '#8a99aa'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(geom.padL, geom.padT); ctx.lineTo(geom.padL, geom.padT + geom.plotH); ctx.lineTo(geom.padL + geom.plotW, geom.padT + geom.plotH); ctx.stroke();
+  geom.marks.forEach(m => {
+    const col = m.color || '#4c78a8';
+    if (geom.plotType === 'violin' && m.violin) {
+      ctx.beginPath();
+      m.violin.points.forEach((p, idx) => { if (idx === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]); });
+      ctx.closePath();
+      ctx.fillStyle = col; ctx.globalAlpha = 0.22; ctx.fill(); ctx.globalAlpha = 1;
+      ctx.strokeStyle = col; ctx.lineWidth = 1.4; ctx.stroke();
+    }
+    if (geom.plotType === 'box' && m.box) {
+      const b = m.box;
+      ctx.strokeStyle = col; ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(b.cx, b.yQ3); ctx.lineTo(b.cx, b.yHi);
+      ctx.moveTo(b.cx, b.yQ1); ctx.lineTo(b.cx, b.yLo);
+      ctx.moveTo(b.cx - b.bw * 0.5, b.yHi); ctx.lineTo(b.cx + b.bw * 0.5, b.yHi);
+      ctx.moveTo(b.cx - b.bw * 0.5, b.yLo); ctx.lineTo(b.cx + b.bw * 0.5, b.yLo);
+      ctx.stroke();
+      ctx.fillStyle = col; ctx.globalAlpha = 0.20;
+      ctx.fillRect(b.cx - b.bw, b.yQ3, b.bw * 2, Math.max(1, b.yQ1 - b.yQ3));
+      ctx.globalAlpha = 1;
+      ctx.strokeRect(b.cx - b.bw, b.yQ3, b.bw * 2, Math.max(1, b.yQ1 - b.yQ3));
+      ctx.beginPath(); ctx.moveTo(b.cx - b.bw, b.yMed); ctx.lineTo(b.cx + b.bw, b.yMed); ctx.lineWidth = 2.6; ctx.stroke();
+    }
+    m.dots.forEach(d => {
+      ctx.beginPath(); ctx.arc(d.x, d.y, d.r, 0, 6.2832);
+      ctx.fillStyle = col; ctx.globalAlpha = 0.55; ctx.fill(); ctx.globalAlpha = 1;
+      ctx.lineWidth = 0.5; ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.stroke();
+    });
+  });
+  ctx.font = '12px sans-serif'; ctx.fillStyle = '#334155'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  geom.marks.forEach(m => {
+    String(m.label).split('\n').forEach((ln, li) => ctx.fillText(ln, m.cx, geom.padT + geom.plotH + 8 + li * 14));
+  });
+  if (geom.statsLines.length) {
+    ctx.font = '11.5px sans-serif'; ctx.fillStyle = '#334155'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    const y0 = geom.padT + geom.plotH + 46;
+    geom.statsLines.forEach((ln, i) => ctx.fillText(ln, geom.padL, y0 + i * 15 + 8));
+  }
+}
+function regionGeometryToSVG(geom) {
+  const W = geom.W, H = geom.H;
+  const fc = v => (Math.round(v * 100) / 100).toString();
+  const parts = ['<?xml version="1.0" encoding="UTF-8"?>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" font-family="sans-serif">',
+    '<rect width="100%" height="100%" fill="#ffffff"/>'];
+  if (geom.title) parts.push('<text x="16" y="28" font-size="18" font-weight="600" fill="#17202a">' + xmlEscape(geom.title) + '</text>');
+  geom.yTicks.forEach(ty => {
+    const y = geom.padT + (1 - (ty - geom.yMin) / (geom.yMax - geom.yMin)) * geom.plotH;
+    parts.push('<line x1="' + fc(geom.padL) + '" y1="' + fc(y) + '" x2="' + fc(geom.padL + geom.plotW) + '" y2="' + fc(y) + '" stroke="#eef1f5" stroke-width="1"/>');
+    parts.push('<text x="' + fc(geom.padL - 6) + '" y="' + fc(y + 4) + '" font-size="12" fill="#5d6b7a" text-anchor="end">' + xmlEscape(fmtTick(ty)) + '</text>');
+  });
+  parts.push('<path d="M ' + fc(geom.padL) + ' ' + fc(geom.padT) + ' L ' + fc(geom.padL) + ' ' + fc(geom.padT + geom.plotH) + ' L ' + fc(geom.padL + geom.plotW) + ' ' + fc(geom.padT + geom.plotH) + '" fill="none" stroke="#8a99aa" stroke-width="1"/>');
+  geom.marks.forEach(m => {
+    const col = xmlEscape(m.color || '#4c78a8');
+    if (geom.plotType === 'violin' && m.violin) {
+      parts.push('<polygon points="' + m.violin.points.map(p => fc(p[0]) + ',' + fc(p[1])).join(' ') + '" fill="' + col + '" fill-opacity="0.22" stroke="' + col + '" stroke-width="1.4"/>');
+    }
+    if (geom.plotType === 'box' && m.box) {
+      const b = m.box;
+      parts.push('<line x1="' + fc(b.cx) + '" y1="' + fc(b.yQ3) + '" x2="' + fc(b.cx) + '" y2="' + fc(b.yHi) + '" stroke="' + col + '" stroke-width="1.5"/>');
+      parts.push('<line x1="' + fc(b.cx) + '" y1="' + fc(b.yQ1) + '" x2="' + fc(b.cx) + '" y2="' + fc(b.yLo) + '" stroke="' + col + '" stroke-width="1.5"/>');
+      parts.push('<line x1="' + fc(b.cx - b.bw * 0.5) + '" y1="' + fc(b.yHi) + '" x2="' + fc(b.cx + b.bw * 0.5) + '" y2="' + fc(b.yHi) + '" stroke="' + col + '" stroke-width="1.5"/>');
+      parts.push('<line x1="' + fc(b.cx - b.bw * 0.5) + '" y1="' + fc(b.yLo) + '" x2="' + fc(b.cx + b.bw * 0.5) + '" y2="' + fc(b.yLo) + '" stroke="' + col + '" stroke-width="1.5"/>');
+      parts.push('<rect x="' + fc(b.cx - b.bw) + '" y="' + fc(b.yQ3) + '" width="' + fc(b.bw * 2) + '" height="' + fc(Math.max(1, b.yQ1 - b.yQ3)) + '" fill="' + col + '" fill-opacity="0.2" stroke="' + col + '" stroke-width="1.5"/>');
+      parts.push('<line x1="' + fc(b.cx - b.bw) + '" y1="' + fc(b.yMed) + '" x2="' + fc(b.cx + b.bw) + '" y2="' + fc(b.yMed) + '" stroke="' + col + '" stroke-width="2.6"/>');
+    }
+  });
+  geom.marks.forEach(m => {
+    const col = xmlEscape(m.color || '#4c78a8');
+    m.dots.forEach(d => parts.push('<circle cx="' + fc(d.x) + '" cy="' + fc(d.y) + '" r="' + fc(d.r) + '" fill="' + col + '" fill-opacity="0.55" stroke="#ffffff" stroke-opacity="0.7" stroke-width="0.5"/>'));
+  });
+  geom.marks.forEach(m => {
+    String(m.label).split('\n').forEach((ln, li) => parts.push('<text x="' + fc(m.cx) + '" y="' + fc(geom.padT + geom.plotH + 20 + li * 14) + '" font-size="12" fill="#334155" text-anchor="middle">' + xmlEscape(ln) + '</text>'));
+  });
+  if (geom.statsLines.length) {
+    const y0 = geom.padT + geom.plotH + 46;
+    geom.statsLines.forEach((ln, i) => parts.push('<text x="' + fc(geom.padL) + '" y="' + fc(y0 + i * 15 + 8) + '" font-size="11.5" fill="#334155">' + xmlEscape(ln) + '</text>'));
+  }
+  parts.push('</svg>');
+  return new Blob([parts.join('\n')], { type: 'image/svg+xml' });
+}
+function drawRegionChartPage(canvas, groups, opts) {
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = Math.round(canvas.clientWidth || canvas.width || 1000);
+  const cssH = Math.round(canvas.clientHeight || canvas.height || 460);
+  if (canvas.width !== cssW * dpr) canvas.width = cssW * dpr;
+  if (canvas.height !== cssH * dpr) canvas.height = cssH * dpr;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const geom = buildRegionPlotGeometry(cssW, cssH, groups, opts || {});
+  drawRegionGeometryCanvas(ctx, geom);
+}
+async function exportRegionPlotPNG(groups, opts, filenameBase) {
+  const geom = regionExportGeometry(groups, opts);
+  const scale = 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = geom.W * scale; canvas.height = geom.H * scale;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  drawRegionGeometryCanvas(ctx, geom);
+  const blob = await canvasToBlobPromise(canvas, 'image/png');
+  downloadBlob(blob, sanitizeExportBase(filenameBase) + '.png');
+  return blob;
+}
+async function exportRegionPlotTIFF(groups, opts, filenameBase) {
+  const geom = regionExportGeometry(groups, opts);
+  const scale = 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = geom.W * scale; canvas.height = geom.H * scale;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  drawRegionGeometryCanvas(ctx, geom);
+  const pngBlob = await canvasToBlobPromise(canvas, 'image/png');
+  const dataUrl = await blobToDataURL(pngBlob);
+  const res = await fetch('/api/export/tiff', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ png: dataUrl })
+  });
+  if (!res.ok) {
+    let txt = '';
+    try { txt = await res.text(); } catch (e) { /* ignore */ }
+    let msg = txt;
+    try { const parsed = JSON.parse(txt); if (parsed && parsed.error) msg = String(parsed.error); } catch (e) { /* not JSON */ }
+    throw new Error('TIFF export failed (HTTP ' + res.status + ')' + (msg ? ': ' + msg : ''));
+  }
+  const blob = await res.blob();
+  downloadBlob(blob, sanitizeExportBase(filenameBase) + '.tiff');
+  return blob;
+}
+
 /* ---------- progress helpers (jobs) ---------- */
 function stageLabel(stage) {
   if (!stage) return '—';
@@ -3016,6 +3368,11 @@ async function renderRun(app, slug) {
           '<span id="exportEstimate" class="export-estimate" aria-live="polite"></span>' +
         '</div>' +
         '<div class="player-result-row"><span id="exportStatus" class="export-status" aria-live="polite"></span><span id="exportLinkWrap" class="export-link-wrap"></span></div>' +
+        '<div class="player-region-row">' +
+          '<button type="button" id="regionDrawBtn">Select region</button>' +
+          '<span id="regionDrawHint" class="muted">Press “Select region”, then drag a rectangle on the frame to capture cells.</span>' +
+          '<button type="button" id="regionClearBtn">Clear regions</button>' +
+        '</div>' +
         '<div class="export-note">Exports at the current canvas size with current colouring/focal-plane/overlay settings. Shorter exports use higher frame rates (1× = 15 fps, capped at 60 fps); MP4/MOV are H.264 (transcoded server-side when the browser cannot record them natively).</div>' +
         '<div class="toolbar">' +
           '<label class="field"><span class="lbl">Colouring</span><select id="colourMode">' +
@@ -3049,6 +3406,19 @@ async function renderRun(app, slug) {
           '<div id="playerFieldError" class="error-text field-error hidden-section"></div>' +
         '</div>' +
       '</div><p id="snapNone" class="muted hidden-section">This run has no snapshots.</p></section>' +
+    '<section class="card hidden-section" id="regionCard"><h2>Region comparison</h2>' +
+      '<div class="toolbar">' +
+        '<label class="field"><span class="lbl">Measurement</span><select id="regionMeasure"></select></label>' +
+        '<label class="field"><span class="lbl">Plot type</span><select id="regionPlotType"><option value="violin" selected>Violin</option><option value="box">Box (with points)</option></select></label>' +
+        '<button type="button" id="regionExportCsv">Export data (CSV)</button>' +
+        '<span class="export-label">Export plot:</span>' +
+        '<button type="button" id="regionExportPng">PNG</button><button type="button" id="regionExportTiff">TIFF</button><button type="button" id="regionExportSvg">SVG</button>' +
+      '</div>' +
+      '<div id="regionStatus" class="status-box" style="display:none"></div>' +
+      '<div id="regionList" class="region-list muted">No regions defined yet — press “Select region”, then drag a rectangle on a frame above.</div>' +
+      '<canvas id="regionChart" class="main-chart region-chart" width="1000" height="460"></canvas>' +
+      '<div id="regionStats" class="region-stats"></div>' +
+    '</section>' +
     '<section class="card"><h2>Downloads</h2><div id="downloadsWrap"><p class="muted">Loading…</p></div></section>';
 
   $('#runSlug').textContent = slug;
@@ -3321,6 +3691,7 @@ async function renderRun(app, slug) {
   if (!steps.length) { $('#snapNone').classList.remove('hidden-section'); return; }
   $('#snapNone').classList.add('hidden-section');
   $('#snapBody').classList.remove('hidden-section');
+  $('#regionCard').classList.remove('hidden-section');
 
   /* Snapshot player section start: capture the generation token for prefetch/stats chains. */
   const playerGenToken = ++playerRenderGeneration;
@@ -3367,6 +3738,181 @@ async function renderRun(app, slug) {
   function isTumourCell(c) {
     const tn = String(types[num(c[4], -1)] || '');
     return /tumour|tumor/i.test(tn);
+  }
+  /* ---------- region selection (on a snapshot frame) + comparison pane ---------- */
+  let regions = [];   // {id, label, color, frameK, rect:[nx0,ny0,nx1,ny1], cells:[...]}
+  let regionSeq = 0;
+  let regionMode = false;
+  let regionDrag = null;  // {x0,y0,x1,y1} in backing canvas pixels
+  function regionMeasurementLabel(measure) { return measure === '__generation' ? 'generation' : String(measure); }
+  function regionTumourValue(c, measure) {
+    if (measure === '__generation') return isTumourCell(c) ? num(c[3]) : null;
+    const idx = fields.indexOf(measure);
+    if (idx === -1) return null;
+    const v = c[5 + idx];
+    return (v === null || v === undefined) ? null : Number(v);
+  }
+  function snapshotScreenPositions(cells) {
+    const canvas = $('#snapCanvas');
+    if (!canvas) return [];
+    const W = canvas.width, H = canvas.height;
+    const threeD = runIs3D || is3DRun(cells);
+    if (threeD) {
+      const domainUm = num(meta.domain_um, 600);
+      const Rwell = (Number.isFinite(domainUm) && domainUm > 0) ? domainUm / 2 : 300;
+      const cx = W / 2, cy = H / 2;
+      const scale = (Math.min(W, H) / 2 - 26) / (Rwell * 1.08);
+      return cells.map(c => {
+        const x = num(c[0]), y = num(c[1]), z = num(c[2], 0);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+        const pr = project3DPoint(x, y, Number.isFinite(z) ? z : 0, playerRot.az, playerRot.el, cx, cy, scale);
+        return [pr[0], pr[1]];
+      });
+    }
+    const pad = 34;
+    let half = 300;
+    cells.forEach(c => { half = Math.max(half, Math.abs(num(c[0], 0)), Math.abs(num(c[1], 0))); });
+    half = Math.ceil(half / 100) * 100;
+    const X = x => pad + ((x + half) / (2 * half)) * (W - 2 * pad);
+    const Y = y => (H - pad) - ((y + half) / (2 * half)) * (H - 2 * pad);
+    return cells.map(c => {
+      const x = num(c[0]), y = num(c[1]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      return [X(x), Y(y)];
+    });
+  }
+  function drawRegionOverlays(ctx, W, H) {
+    regions.forEach(r => {
+      if (r.frameK !== currentK) return;
+      const x = r.rect[0] * W, y = r.rect[1] * H, w = (r.rect[2] - r.rect[0]) * W, h = (r.rect[3] - r.rect[1]) * H;
+      ctx.save();
+      ctx.fillStyle = r.color; ctx.globalAlpha = 0.12; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1;
+      ctx.strokeStyle = r.color; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.strokeRect(x, y, w, h); ctx.setLineDash([]);
+      const lbl = r.label;
+      ctx.font = '600 ' + Math.max(11, Math.round(13 * Math.min(W, H) / 600)) + 'px sans-serif';
+      const tw = ctx.measureText(lbl).width + 8;
+      ctx.fillStyle = r.color; ctx.globalAlpha = 0.9; ctx.fillRect(x + 2, y + 2, tw, 18); ctx.globalAlpha = 1;
+      ctx.fillStyle = '#ffffff'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(lbl, x + 6, y + 11.5);
+      ctx.restore();
+    });
+    if (regionDrag) {
+      const x = Math.min(regionDrag.x0, regionDrag.x1), y = Math.min(regionDrag.y0, regionDrag.y1);
+      const w = Math.abs(regionDrag.x1 - regionDrag.x0), h = Math.abs(regionDrag.y1 - regionDrag.y0);
+      ctx.save();
+      ctx.fillStyle = 'rgba(37,99,235,0.10)'; ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = '#1d4ed8'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]); ctx.strokeRect(x, y, w, h); ctx.setLineDash([]);
+      ctx.restore();
+    }
+  }
+  function updateRegionModeUI() {
+    const b = $('#regionDrawBtn');
+    if (b) { b.textContent = regionMode ? 'Done selecting' : 'Select region'; b.classList.toggle('active', regionMode); }
+    const canv = $('#snapCanvas');
+    if (canv) canv.classList.toggle('region-select', regionMode);
+    const hint = $('#regionDrawHint');
+    if (hint) hint.textContent = regionMode
+      ? 'Region mode: drag a rectangle on the frame to add a region (repeat for more regions).'
+      : 'Press “Select region”, then drag a rectangle on the frame to capture cells.';
+  }
+  function fmtRegionP(p) {
+    if (!Number.isFinite(p)) return '—';
+    if (p < 0.001) return p.toExponential(2);
+    return p.toFixed(4);
+  }
+  function renderRegionList() {
+    const el = $('#regionList');
+    if (!el) return;
+    if (!regions.length) {
+      el.innerHTML = '<span class="muted">No regions defined yet — press “Select region”, then drag a rectangle on a frame above.</span>';
+      return;
+    }
+    el.innerHTML = regions.map((r, i) =>
+      '<span class="region-chip" style="border-color:' + esc(r.color) + '"><span class="region-swatch" style="background:' + esc(r.color) + '"></span>' +
+      esc(r.label) + ' · t = ' + esc(fmt(steps[r.frameK], 1)) + ' h · ' + r.cells.length + ' cells ' +
+      '<button type="button" class="small region-del" data-idx="' + i + '" title="Remove region" aria-label="Remove ' + esc(r.label) + '">×</button></span>').join('');
+    $$('.region-del', el).forEach(btn => btn.addEventListener('click', () => {
+      const idx = Number(btn.getAttribute('data-idx'));
+      regions.splice(idx, 1);
+      renderRegionComparison();
+      if (currentFrame) drawSnapshot(currentFrame);
+    }));
+  }
+  function currentRegionGroups() {
+    const measureSel = $('#regionMeasure');
+    const measure = measureSel ? measureSel.value : '__generation';
+    const groups = regions.map(r => {
+      const vals = [];
+      r.cells.forEach(c => { const v = regionTumourValue(c, measure); if (Number.isFinite(v)) vals.push(v); });
+      return { label: r.label + '\n(t = ' + fmt(steps[r.frameK], 1) + ' h)', color: r.color, values: vals, region: r };
+    });
+    return { measure: measure, measureLabel: regionMeasurementLabel(measure), groups: groups };
+  }
+  function regionStatsLines(ctxGroups) {
+    const summ = regionSummaries(ctxGroups);
+    const lines = [];
+    summ.groups.forEach((g, i) => {
+      const reg = regions[i];
+      lines.push(reg.label + ' (' + fmt(steps[reg.frameK], 1) + ' h): n=' + g.n + ', mean=' + fmt(g.mean, 3) + ', SD=' + fmt(g.sd, 3) + ', median=' + fmt(g.median, 3) + ', IQR=' + fmt(g.q1, 3) + '–' + fmt(g.q3, 3));
+    });
+    summ.pairwise.forEach(pw => lines.push(regions[pw.a].label + ' vs ' + regions[pw.b].label + ': Mann–Whitney U=' + fmt(pw.U, 1) + ', p=' + fmtRegionP(pw.p) + ', rank-biserial r=' + fmt(pw.r, 2)));
+    if (summ.omnibus) lines.push('Kruskal–Wallis H(' + summ.omnibus.df + ')=' + fmt(summ.omnibus.H, 3) + ', p=' + fmtRegionP(summ.omnibus.p));
+    return { lines: lines, summ: summ };
+  }
+  function drawRegionEmpty(canvas) {
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    const cw = Math.round(canvas.clientWidth || canvas.width || 1000), ch = Math.round(canvas.clientHeight || 460);
+    if (canvas.width !== cw * dpr) canvas.width = cw * dpr;
+    if (canvas.height !== ch * dpr) canvas.height = ch * dpr;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cw, ch);
+    ctx.fillStyle = '#8593a3'; ctx.font = '13px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(regions.length ? 'No tumour-cell values in the defined regions for this measurement.' : 'Define one or more regions on a frame to compare cells.', cw / 2, ch / 2);
+  }
+  function renderRegionComparison() {
+    renderRegionList();
+    const canvas = $('#regionChart');
+    const statsEl = $('#regionStats');
+    const statusEl = $('#regionStatus');
+    if (!regions.length) {
+      drawRegionEmpty(canvas);
+      if (statsEl) statsEl.innerHTML = '';
+      return;
+    }
+    const ctx = currentRegionGroups();
+    const plotType = ($('#regionPlotType') || {}).value === 'box' ? 'box' : 'violin';
+    const { lines, summ } = regionStatsLines(ctx.groups);
+    const anyValues = ctx.groups.some(g => g.values.length > 0);
+    if (canvas) {
+      if (!anyValues) drawRegionEmpty(canvas);
+      else drawRegionChartPage(canvas, ctx.groups.map(g => ({ label: g.label, color: g.color, values: g.values })), { plotType: plotType });
+    }
+    if (statsEl) {
+      let h = '<div class="table-wrap"><table class="data"><thead><tr><th>Region</th><th>Frame time (h)</th><th class="num">n</th><th class="num">Mean</th><th class="num">SD</th><th class="num">Median</th><th class="num">Q1</th><th class="num">Q3</th><th class="num">Min</th><th class="num">Max</th></tr></thead><tbody>';
+      summ.groups.forEach((g, i) => {
+        const reg = regions[i];
+        h += '<tr><td><span class="region-swatch" style="background:' + esc(reg.color) + '"></span>' + esc(reg.label) + '</td><td>' + esc(fmt(steps[reg.frameK], 1)) + '</td>' +
+          '<td class="num">' + g.n + '</td><td class="num">' + fmt(g.mean, 3) + '</td><td class="num">' + fmt(g.sd, 3) + '</td>' +
+          '<td class="num">' + fmt(g.median, 3) + '</td><td class="num">' + fmt(g.q1, 3) + '</td><td class="num">' + fmt(g.q3, 3) + '</td>' +
+          '<td class="num">' + fmt(g.min, 3) + '</td><td class="num">' + fmt(g.max, 3) + '</td></tr>';
+      });
+      h += '</tbody></table></div>';
+      if (ctx.measure === '__generation') h += '<p class="chart-note">Measurement: tumour-cell generation. ' + 'n = number of tumour cells in the region.</p>';
+      if (summ.omnibus && summ.groups.length > 2) {
+        h += '<p class="chart-note" style="font-weight:600;color:#334155">Kruskal–Wallis H(' + summ.omnibus.df + ') = ' + fmt(summ.omnibus.H, 3) + ', p = ' + fmtRegionP(summ.omnibus.p) + '</p>';
+      }
+      if (summ.pairwise.length) {
+        h += '<ul class="region-tests">' + summ.pairwise.map(pw =>
+          '<li><span class="region-swatch" style="background:' + esc(regions[pw.a].color) + '"></span>' + esc(regions[pw.a].label) + ' vs ' +
+          '<span class="region-swatch" style="background:' + esc(regions[pw.b].color) + '"></span>' + esc(regions[pw.b].label) +
+          ': Mann–Whitney U = ' + fmt(pw.U, 1) + ' (n = ' + summ.groups[pw.a].n + ' vs ' + summ.groups[pw.b].n + '), two-sided p = ' + fmtRegionP(pw.p) +
+          ', rank-biserial r = ' + fmt(pw.r, 2) + '</li>').join('') + '</ul>';
+      }
+      h += '<p class="chart-note">Dots are individual tumour cells; violin = kernel density estimate, box = median with quartiles and 1.5×IQR whiskers. Tests: two-sided Mann–Whitney U (normal approximation with tie correction) per pair and Kruskal–Wallis across regions when more than two regions are compared.</p>';
+      statsEl.innerHTML = h;
+    }
   }
   function concScopeValue() {
     const s = $('#concScope');
@@ -3845,6 +4391,7 @@ async function renderRun(app, slug) {
       });
       drawWellCircle2D(ctx, X(0), Y(0), Math.abs(X(Rwell) - X(0)), Math.abs(Y(0) - Y(Rwell)), { fill: false, stroke: true });
     }
+    drawRegionOverlays(ctx, W, H);
     ctx.fillStyle = '#334155'; ctx.textAlign = 'left'; ctx.font = '12px sans-serif';
     ctx.fillText('t = ' + fmt(steps[currentK]) + ' h · ' + cells.length + ' cells' +
       (threeD ? ' · 3D az ' + Math.round(playerRot.az) + '° el ' + Math.round(playerRot.el) + '°' : ''),
@@ -4193,7 +4740,137 @@ async function renderRun(app, slug) {
     updatePlayerFieldLegend();
     if (currentFrame) drawSnapshot(currentFrame);
   });
-  attachDragRotate($('#snapCanvas'), playerRot, () => playerIs3D, () => { if (currentFrame) drawSnapshot(currentFrame); });
+  /* region selection + comparison wiring */
+  (function wireRegionTools() {
+    const measureSel = $('#regionMeasure');
+    if (measureSel) {
+      let mh = '<option value="__generation">Generation</option>';
+      fields.forEach(f => { mh += '<option value="' + esc(f) + '">' + esc(f) + '</option>'; });
+      measureSel.innerHTML = mh;
+      measureSel.value = fields.length ? fields[0] : '__generation';
+      measureSel.addEventListener('change', renderRegionComparison);
+    }
+    const plotTypeSel = $('#regionPlotType');
+    if (plotTypeSel) plotTypeSel.addEventListener('change', renderRegionComparison);
+    const drawBtn = $('#regionDrawBtn');
+    if (drawBtn) drawBtn.addEventListener('click', () => {
+      regionMode = !regionMode;
+      if (regionMode) stopPlay();
+      updateRegionModeUI();
+    });
+    const clearBtn = $('#regionClearBtn');
+    if (clearBtn) clearBtn.addEventListener('click', () => {
+      regions = []; regionDrag = null;
+      renderRegionComparison();
+      if (currentFrame) drawSnapshot(currentFrame);
+    });
+    const regionCanvasEl = $('#snapCanvas');
+    function regionCanvasPoint(e) {
+      const r = regionCanvasEl.getBoundingClientRect();
+      const sx = regionCanvasEl.width / (r.width || 1), sy = regionCanvasEl.height / (r.height || 1);
+      return [(e.clientX - r.left) * sx, (e.clientY - r.top) * sy];
+    }
+    if (regionCanvasEl) {
+      regionCanvasEl.addEventListener('pointerdown', e => {
+        if (!regionMode) return;
+        const pt = regionCanvasPoint(e);
+        regionDrag = { x0: pt[0], y0: pt[1], x1: pt[0], y1: pt[1] };
+        try { regionCanvasEl.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+        e.preventDefault();
+      });
+      regionCanvasEl.addEventListener('pointermove', e => {
+        if (!regionDrag) return;
+        const pt = regionCanvasPoint(e);
+        regionDrag.x1 = pt[0]; regionDrag.y1 = pt[1];
+        if (currentFrame) drawSnapshot(currentFrame);
+      });
+      const finishRegionDrag = () => {
+        if (!regionDrag) return;
+        const d = regionDrag; regionDrag = null;
+        const W = regionCanvasEl.width, H = regionCanvasEl.height;
+        const x0 = clamp(Math.min(d.x0, d.x1), 0, W), x1 = clamp(Math.max(d.x0, d.x1), 0, W);
+        const y0 = clamp(Math.min(d.y0, d.y1), 0, H), y1 = clamp(Math.max(d.y0, d.y1), 0, H);
+        if (currentFrame && (x1 - x0) >= 5 && (y1 - y0) >= 5) {
+          const cells = Array.isArray(currentFrame.cells) ? currentFrame.cells : [];
+          const pos = snapshotScreenPositions(cells);
+          const inside = [];
+          for (let i = 0; i < cells.length; i++) {
+            const p = pos[i];
+            if (p && p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1) inside.push(cells[i]);
+          }
+          regionSeq += 1;
+          regions.push({ id: regionSeq, label: 'R' + regionSeq, color: REGION_COLORS[(regionSeq - 1) % REGION_COLORS.length],
+                         frameK: currentK, rect: [x0 / W, y0 / H, x1 / W, y1 / H], cells: inside });
+          renderRegionComparison();
+        }
+        if (currentFrame) drawSnapshot(currentFrame);
+      };
+      regionCanvasEl.addEventListener('pointerup', finishRegionDrag);
+      regionCanvasEl.addEventListener('pointercancel', () => { regionDrag = null; if (currentFrame) drawSnapshot(currentFrame); });
+    }
+    /* region comparison exports */
+    const regionStatusEl = $('#regionStatus');
+    function regionExportSpec() {
+      if (!regions.length) { setStatus(regionStatusEl, 'Define one or more regions first.', 'error'); return null; }
+      const ctx = currentRegionGroups();
+      const plotType = ($('#regionPlotType') || {}).value === 'box' ? 'box' : 'violin';
+      const { lines } = regionStatsLines(ctx.groups);
+      const groups = ctx.groups.map(g => ({ label: g.label, color: g.color, values: g.values }));
+      if (!groups.some(g => g.values.length)) { setStatus(regionStatusEl, 'No tumour-cell values to export for this measurement.', 'error'); return null; }
+      const title = (meta.title || slug) + ' — ' + ctx.measureLabel + ' by region';
+      return { ctx: ctx, groups: groups, lines: lines, plotType: plotType, title: title,
+               opts: { plotType: plotType, title: title, statsLines: lines },
+               filenameBase: sanitizeExportBase(slug) + '-regions-' + sanitizeExportBase(ctx.measureLabel) };
+    }
+    const csvBtn = $('#regionExportCsv');
+    if (csvBtn) csvBtn.addEventListener('click', () => {
+      if (!regions.length) { setStatus(regionStatusEl, 'Define one or more regions first.', 'error'); return; }
+      const ctx = currentRegionGroups();
+      const rows = [];
+      regions.forEach(r => {
+        r.cells.forEach(c => {
+          const v = regionTumourValue(c, ctx.measure);
+          if (!Number.isFinite(v)) return;
+          const cid = cellIdOf(c);
+          const gen = num(c[3]);
+          rows.push([r.label, r.frameK, fmt(steps[r.frameK], 3), cid === null ? '' : cid, Number.isFinite(gen) ? gen : '', ctx.measureLabel, v]);
+        });
+      });
+      if (!rows.length) { setStatus(regionStatusEl, 'No tumour-cell values to export for this measurement.', 'error'); return; }
+      const lines = ['region,frame_index,time_h,cell_id,generation,measurement,value'].concat(rows.map(r => r.map(csvEscape).join(',')));
+      const filename = sanitizeExportBase(slug) + '-regions-' + sanitizeExportBase(ctx.measureLabel) + '.csv';
+      downloadBlob(new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' }), filename);
+      setStatus(regionStatusEl, 'Exported CSV: ' + filename, 'success');
+    });
+    const pngBtn = $('#regionExportPng');
+    if (pngBtn) pngBtn.addEventListener('click', async () => {
+      const spec = regionExportSpec(); if (!spec) return;
+      try {
+        await exportRegionPlotPNG(spec.groups, spec.opts, spec.filenameBase);
+        setStatus(regionStatusEl, 'Exported PNG: ' + spec.filenameBase + '.png', 'success');
+      } catch (err) { setStatus(regionStatusEl, 'PNG export failed: ' + err.message, 'error'); }
+    });
+    const tiffBtn = $('#regionExportTiff');
+    if (tiffBtn) tiffBtn.addEventListener('click', async () => {
+      const spec = regionExportSpec(); if (!spec) return;
+      try {
+        await exportRegionPlotTIFF(spec.groups, spec.opts, spec.filenameBase);
+        setStatus(regionStatusEl, 'Exported TIFF: ' + spec.filenameBase + '.tiff', 'success');
+      } catch (err) { setStatus(regionStatusEl, 'TIFF export failed: ' + err.message, 'error'); }
+    });
+    const svgBtn = $('#regionExportSvg');
+    if (svgBtn) svgBtn.addEventListener('click', () => {
+      const spec = regionExportSpec(); if (!spec) return;
+      try {
+        const geom = regionExportGeometry(spec.groups, spec.opts);
+        downloadBlob(regionGeometryToSVG(geom), spec.filenameBase + '.svg');
+        setStatus(regionStatusEl, 'Exported SVG: ' + spec.filenameBase + '.svg', 'success');
+      } catch (err) { setStatus(regionStatusEl, 'SVG export failed: ' + err.message, 'error'); }
+    });
+    updateRegionModeUI();
+    renderRegionComparison();
+  })();
+  attachDragRotate($('#snapCanvas'), playerRot, () => playerIs3D && !regionMode, () => { if (currentFrame) drawSnapshot(currentFrame); });
   loadFrame(0).then(ok => {
     if (ok && playerGenToken === playerRenderGeneration) prefetchRange(1, Math.min(14, steps.length - 1));
   });

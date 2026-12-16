@@ -714,6 +714,19 @@ canvas.main-chart.lineage-chart { height: 460px; }
 .export-estimate { font-size: 12.5px; color: #334155; font-weight: 600; flex: 0 0 190px; width: 190px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .export-estimate:empty { display: none; }
 .player-result-row { display: flex; align-items: center; gap: 12px; height: 24px; line-height: 24px; margin: -2px 0 6px; white-space: nowrap; overflow: hidden; }
+.player-region-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 36px; margin: 0 0 8px; }
+.player-region-row #regionDrawBtn.active { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
+.player-region-row #regionDrawHint { font-size: 12.5px; }
+canvas.snap-canvas.region-select { cursor: crosshair; }
+.region-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 10px; font-size: 13px; }
+.region-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1.5px solid #94a3b8; border-radius: 999px; background: #fff; font-weight: 550; }
+.region-swatch { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 4px; vertical-align: middle; border: 1px solid rgba(0,0,0,0.2); }
+.region-del { padding: 0 6px; min-width: 0; line-height: 1.3; }
+canvas.main-chart.region-chart { height: 460px; }
+@media (max-width: 720px) { canvas.main-chart.region-chart { height: 340px; } }
+.region-stats { margin-top: 10px; }
+.region-stats .region-tests { margin: 8px 0 4px; padding-left: 20px; font-size: 13px; color: #334155; }
+.region-stats .region-tests li { margin: 3px 0; }
 .player-result-row .export-status, .player-result-row .export-link-wrap { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .player-controls .export-speed-field, .player-controls .export-format-field { min-width: 118px; }
 .export-status { font-size: 12.5px; color: var(--text-muted); }
