@@ -740,6 +740,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"variable": var, "series": series_out, "errors": errors})
             if path == "/api/signals":
                 return self._json(DEFAULT_SIGNALS)
+            m = re.match(r"^/api/runs/([^/]+)/lineage$", path)
+            if m:
+                slug = m.group(1)
+                if not slug_ok(slug) or not os.path.isdir(os.path.join(RESULTS_DIR, slug)):
+                    return self._err(404, "unknown run")
+                out = build_lineage(slug)
+                if not out:
+                    return self._err(404, "no lineage data for this run (no events or snapshots recorded)")
+                return self._json(out)
             m = re.match(r"^/api/runs/([^/]+)/field$", path)
             if m:
                 slug = m.group(1)
@@ -1095,6 +1104,221 @@ def model_species():
                 if names:
                     return names
     return ["cMyc", "Bcl2c", "BclxL", "Mcl1", "RelAnp50n", "cRelnp50n", "RelBnp52n", "CPARP", "cCytoC"]
+
+
+# ---------------------------------------------------------------- lineage trees
+_lineage_cache = {}
+
+
+def _read_lineage_csv(path):
+    nodes = []
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        for r in csv.DictReader(f):
+            try:
+                nodes.append([int(float(r["id"])), int(float(r["parent"] or 0)),
+                              int(float(r["founder"] or 0)), int(float(r["gen"] or 1)),
+                              float(r["t_birth_h"]), float(r["t_end_h"]), int(float(r["fate"] or 0))])
+            except (TypeError, ValueError, KeyError):
+                continue
+    return nodes
+
+
+def _build_lineage_from_events_snapshots(rdir, meta):
+    evp = os.path.join(rdir, "events.csv")
+    snp = os.path.join(rdir, "snapshots.csv")
+    ev = {}
+    has_events = os.path.isfile(evp)
+    if has_events:
+        with open(evp, newline="", encoding="utf-8-sig") as f:
+            for row in csv.DictReader(f):
+                try:
+                    cid = int(float(row.get("id")))
+                except (TypeError, ValueError):
+                    continue
+                e = ev.setdefault(cid, {})
+                try:
+                    e["parent"] = int(float(row.get("parent") or 0))
+                except (TypeError, ValueError):
+                    pass
+                try:
+                    e["gen"] = int(float(row.get("gen") or 1))
+                except (TypeError, ValueError):
+                    pass
+                try:
+                    e["founder"] = int(float(row.get("founder") or 0))
+                except (TypeError, ValueError):
+                    pass
+                try:
+                    th = float(row.get("time_h"))
+                except (TypeError, ValueError):
+                    continue
+                et = str(row.get("event") or "").strip().lower()
+                if et == "division":
+                    e["div"] = th
+                elif et in ("death", "treatment"):
+                    e["death"] = min(e.get("death", 1e18), th)
+    snap = {}
+    has_snapshots = os.path.isfile(snp)
+    if has_snapshots:
+        with open(snp, newline="", encoding="utf-8-sig") as f:
+            r = csv.reader(f)
+            header = next(r, [])
+            hdr = {name.strip().lstrip("\ufeff"): i for i, name in enumerate(header)}
+            i_t = hdr.get("time_h", 1); i_id = hdr.get("id", 2); i_type = hdr.get("type", 3)
+            i_f = hdr.get("founder", 4); i_g = hdr.get("gen", 5); i_p = hdr.get("parent", 6)
+            need = max(i_t, i_id, i_type, i_f, i_g, i_p)
+            for row in r:
+                if len(row) <= need:
+                    continue
+                typ = row[i_type].lower()
+                if "tumour" not in typ and "tumor" not in typ:
+                    continue
+                try:
+                    cid = int(float(row[i_id])); th = float(row[i_t])
+                except (TypeError, ValueError):
+                    continue
+                d = snap.get(cid)
+                if d is None:
+                    try:
+                        parent = int(float(row[i_p] or 0))
+                    except (TypeError, ValueError):
+                        parent = 0
+                    try:
+                        gen = int(float(row[i_g] or 1))
+                    except (TypeError, ValueError):
+                        gen = 1
+                    try:
+                        founder = int(float(row[i_f] or 0))
+                    except (TypeError, ValueError):
+                        founder = 0
+                    snap[cid] = {"first": th, "last": th, "parent": parent, "gen": gen, "founder": founder}
+                else:
+                    if th < d["first"]:
+                        d["first"] = th
+                    if th > d["last"]:
+                        d["last"] = th
+    if not has_events and not has_snapshots:
+        return None
+    try:
+        duration = float(meta.get("duration_h"))
+    except (TypeError, ValueError):
+        duration = 0.0
+    if not duration or duration <= 0:
+        sm = os.path.join(rdir, "summary.csv")
+        if os.path.isfile(sm):
+            try:
+                with open(sm, newline="") as f:
+                    for row in csv.DictReader(f):
+                        try:
+                            duration = max(duration, float(row["time_h"]))
+                        except (KeyError, TypeError, ValueError):
+                            pass
+            except OSError:
+                pass
+    if duration <= 0:
+        for d in snap.values():
+            duration = max(duration, d["last"])
+        for e in ev.values():
+            for k in ("div", "death"):
+                if k in e:
+                    duration = max(duration, e[k])
+    nodes = []
+    for cid in set(ev.keys()) | set(snap.keys()):
+        e = ev.get(cid, {})
+        s = snap.get(cid)
+        gen = e.get("gen") if "gen" in e else (s["gen"] if s else 1)
+        founder = e.get("founder") if "founder" in e else (s["founder"] if s else 0)
+        parent = e.get("parent") if "parent" in e else (s["parent"] if s else 0)
+        if gen <= 1 or parent == cid:
+            parent = 0
+        div_t = e.get("div")
+        death_t = e.get("death")
+        if div_t is not None:
+            fate = 1; t_end = div_t
+        elif death_t is not None:
+            fate = 2; t_end = death_t
+        else:
+            fate = 0; t_end = duration if duration > 0 else (s["last"] if s else 0.0)
+        if parent <= 0 or gen <= 1:
+            t_birth = 0.0
+        else:
+            pe = ev.get(parent)
+            if pe is not None and "div" in pe:
+                t_birth = pe["div"]
+            elif s is not None:
+                t_birth = s["first"]
+            else:
+                t_birth = 0.0
+        if t_end < t_birth and fate != 0:
+            t_end = t_birth
+        nodes.append([cid, parent, founder, gen, round(float(t_birth), 5), round(float(t_end), 5), fate])
+    nodes.sort(key=lambda n: (n[2], n[4], n[0]))
+    src = []
+    if has_events:
+        src.append("events")
+    if has_snapshots:
+        src.append("snapshots")
+    return {"duration_h": duration, "nodes": nodes, "source": "+".join(src),
+            "has_snapshots": bool(has_snapshots)}
+
+
+def build_lineage(slug):
+    if slug in _lineage_cache:
+        return _lineage_cache[slug]
+    rdir = os.path.join(RESULTS_DIR, slug)
+    meta = {}
+    mp = os.path.join(rdir, "metadata.json")
+    if os.path.isfile(mp):
+        try:
+            meta = json.load(open(mp))
+        except Exception:
+            meta = {}
+    lin_csv = os.path.join(rdir, "lineage.csv")
+    cache_json = os.path.join(rdir, "lineage.json")
+    if os.path.isfile(lin_csv):
+        nodes = _read_lineage_csv(lin_csv)
+        duration = 0.0
+        try:
+            duration = float(meta.get("duration_h") or 0.0)
+        except (TypeError, ValueError):
+            duration = 0.0
+        if not duration and nodes:
+            duration = max(n[5] for n in nodes)
+        out = {"duration_h": duration, "nodes": nodes, "source": "cell_events", "has_snapshots": False}
+    elif os.path.isfile(cache_json):
+        try:
+            out = json.load(open(cache_json))
+        except Exception:
+            out = None
+        if not out:
+            out = _build_lineage_from_events_snapshots(rdir, meta)
+    else:
+        out = _build_lineage_from_events_snapshots(rdir, meta)
+        if out and out.get("has_snapshots"):
+            try:
+                with open(cache_json, "w") as f:
+                    json.dump(out, f)
+            except OSError:
+                pass
+    if not out:
+        return None
+    nodes = out.get("nodes", [])
+    gens = [n[3] for n in nodes]
+    founders = sorted(set(n[2] for n in nodes))
+    out = {
+        "slug": slug,
+        "duration_h": out.get("duration_h", 0.0),
+        "source": out.get("source", ""),
+        "has_snapshots": out.get("has_snapshots", False),
+        "has_lineage": bool(nodes),
+        "n_nodes": len(nodes),
+        "n_founders": len(founders),
+        "max_gen": max(gens) if gens else 0,
+        "min_gen": min(gens) if gens else 0,
+        "nodes": nodes,
+    }
+    _lineage_cache[slug] = out
+    return out
 
 
 DEFAULT_SIGNALS = [

@@ -42,6 +42,51 @@ def _series_vars(series_path):
         return next(r, [])
 
 
+def write_lineage_from_cell_events(src, dst):
+    """Normalise a packaged/sheet cell_events.csv into lineage.csv
+    (id,parent,founder,gen,t_birth_h,t_end_h,fate | 0 alive, 1 division, 2 death)."""
+    if not os.path.isfile(src):
+        return False
+    rows = []
+    with open(src, newline="", encoding="utf-8-sig") as f:
+        for r in csv.DictReader(f):
+            try:
+                cid = int(float(r.get("ID")))
+            except (TypeError, ValueError):
+                continue
+            try:
+                gen = int(float(r.get("generation") or 1))
+            except (TypeError, ValueError):
+                gen = 1
+            try:
+                parent = int(float(r.get("motherID") or 0))
+            except (TypeError, ValueError):
+                parent = 0
+            if gen <= 1:
+                parent = 0
+            try:
+                founder = int(float(r.get("founderID") or 0))
+            except (TypeError, ValueError):
+                founder = 0
+            fate_raw = str(r.get("fate", "0")).strip()
+            fate = 2 if fate_raw == "2" else (1 if fate_raw == "1" else 0)
+            try:
+                tb = float(r.get("tBirth") or 0.0) / 60.0
+            except (TypeError, ValueError):
+                tb = 0.0
+            try:
+                te = float(r.get("tEnd") or r.get("tDeath") or 0.0) / 60.0
+            except (TypeError, ValueError):
+                te = 0.0
+            rows.append((cid, parent, founder, gen, round(tb, 5), round(te, 5), fate))
+    rows.sort()
+    with open(dst, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["id", "parent", "founder", "gen", "t_birth_h", "t_end_h", "fate"])
+        w.writerows(rows)
+    return True
+
+
 def import_bulk_condition(run_dir, cond, label, divcv, screened):
     """One sheet condition subdir -> one registry entry."""
     src_counts = os.path.join(run_dir, "SSDoutputs", cond, "accurateCellCounts.csv")
@@ -62,6 +107,8 @@ def import_bulk_condition(run_dir, cond, label, divcv, screened):
         w = csv.writer(f)
         w.writerow(["time_h", "n_tumour"])
         w.writerows(rows)
+    write_lineage_from_cell_events(os.path.join(run_dir, "SSDoutputs", cond, "cell_events.csv"),
+                                   os.path.join(d, "lineage.csv"))
     m = re.search(r"(\d+)_cells", os.path.basename(run_dir.rstrip("/")))
     meta = {
         "title": f"{cond} — bulk ({label}, divCV={divcv}{', screened' if screened else ''})",

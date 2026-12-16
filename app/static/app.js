@@ -725,6 +725,337 @@ async function exportChartTIFF(seriesArr, opts, filenameBase) {
   return blob;
 }
 
+/* ---------- lineage trees (coloured by generation) ---------- */
+const lineageCache = new Map();
+function fetchLineage(slug) {
+  if (!slug) return Promise.reject(new Error('no run'));
+  if (!lineageCache.has(slug)) {
+    lineageCache.set(slug, fetchJSON('/api/runs/' + enc(slug) + '/lineage').catch(err => {
+      lineageCache.delete(slug);
+      throw err;
+    }));
+  }
+  return lineageCache.get(slug);
+}
+function lineageGenColor(gen, gmin, gmax) {
+  const t = gmax === gmin ? 0.5 : clamp((Number(gen) - gmin) / (gmax - gmin), 0, 1);
+  return generationColor(t);
+}
+function buildLineageLayout(data, founderFilter) {
+  const raw = (data && Array.isArray(data.nodes)) ? data.nodes : [];
+  const want = (founderFilter === null || founderFilter === undefined || founderFilter === 'all' || founderFilter === '') ? null : Number(founderFilter);
+  const sel = want === null || !Number.isFinite(want) ? raw : raw.filter(n => Number(n[2]) === want);
+  const byId = new Map();
+  sel.forEach(n => {
+    const id = Number(n[0]);
+    byId.set(id, { id: id, parent: Number(n[1] || 0), founder: Number(n[2] || 0), gen: Number(n[3] || 1),
+                   tb: Number(n[4] || 0), te: Number(n[5] || 0), fate: Number(n[6] || 0), children: [], y: 0 });
+  });
+  const roots = [];
+  byId.forEach(n => {
+    if (n.parent && n.parent !== n.id && byId.has(n.parent)) byId.get(n.parent).children.push(n);
+    else roots.push(n);
+  });
+  const order = n => { n.children.sort((a, b) => (a.tb - b.tb) || (a.id - b.id)); n.children.forEach(order); };
+  roots.sort((a, b) => (a.tb - b.tb) || (a.id - b.id));
+  roots.forEach(order);
+  let leafCount = 0;
+  const dfs = n => {
+    if (!n.children.length) { n.y = leafCount++; return; }
+    n.children.forEach(dfs);
+    n.y = (n.children[0].y + n.children[n.children.length - 1].y) / 2;
+  };
+  roots.forEach(dfs);
+  let gmin = Infinity, gmax = -Infinity, tmax = Number((data && data.duration_h) || 0);
+  raw.forEach(n => {
+    const g = Number(n[3]);
+    if (Number.isFinite(g)) { gmin = Math.min(gmin, g); gmax = Math.max(gmax, g); }
+    const te = Number(n[5]);
+    if (Number.isFinite(te)) tmax = Math.max(tmax, te);
+  });
+  if (!Number.isFinite(gmin)) { gmin = 0; gmax = 0; }
+  if (!(tmax > 0)) tmax = 1;
+  const all = [];
+  sel.forEach(n => { const o = byId.get(Number(n[0])); if (o) all.push(o); });
+  const founders = new Set();
+  raw.forEach(n => founders.add(Number(n[2])));
+  return { all: all, roots: roots, leaves: leafCount, gmin: gmin, gmax: gmax, tmax: tmax,
+           nNodes: all.length, nFounders: founders.size, founder: want };
+}
+function drawLineageCore(ctx, W, H, layout, opts) {
+  opts = opts || {};
+  const title = opts.title ? String(opts.title) : '';
+  const showLegend = opts.legend === true;
+  const padL = 56, padB = 38, padT = title ? 48 : 16;
+  const padR = showLegend ? 170 : 18;
+  const plotW = Math.max(10, W - padL - padR), plotH = Math.max(10, H - padT - padB);
+  ctx.fillStyle = opts.background || '#ffffff';
+  ctx.fillRect(0, 0, W, H);
+  if (title) {
+    ctx.fillStyle = '#17202a'; ctx.font = '600 19px sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText(title, 16, 30);
+  }
+  const tmax = layout.tmax || 1;
+  const X = t => padL + clamp(t / tmax, 0, 1) * plotW;
+  const L = Math.max(1, layout.leaves);
+  const Y = y => padT + ((y + 0.5) / L) * plotH;
+  ctx.font = '12px sans-serif';
+  niceTicks(0, tmax, 6).forEach(tk => {
+    const x = X(tk);
+    ctx.strokeStyle = '#eef1f5'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + plotH); ctx.stroke();
+    ctx.fillStyle = '#5d6b7a'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.fillText(fmtTick(tk), x, padT + plotH + 6);
+  });
+  ctx.strokeStyle = '#8a99aa'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, padT + plotH); ctx.lineTo(padL + plotW, padT + plotH); ctx.stroke();
+  ctx.fillStyle = '#334155'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+  ctx.fillText('time (h)', padL + plotW / 2, H - 4);
+  const lw = layout.leaves > 1500 ? 0.55 : (layout.leaves > 500 ? 0.8 : 1.1);
+  const col = g => lineageGenColor(g, layout.gmin, layout.gmax);
+  ctx.lineCap = 'butt';
+  layout.all.forEach(n => {
+    ctx.strokeStyle = col(n.gen); ctx.lineWidth = lw;
+    const x0 = X(n.tb), x1 = Math.max(X(n.te), x0 + 0.6);
+    ctx.beginPath(); ctx.moveTo(x0, Y(n.y)); ctx.lineTo(x1, Y(n.y)); ctx.stroke();
+  });
+  layout.all.forEach(n => {
+    if (!n.children.length) return;
+    const x = X(n.te);
+    ctx.strokeStyle = col(n.gen); ctx.lineWidth = lw;
+    n.children.forEach(c => { ctx.beginPath(); ctx.moveTo(x, Y(n.y)); ctx.lineTo(x, Y(c.y)); ctx.stroke(); });
+  });
+  if (showLegend) {
+    const gx = padL + plotW + 30;
+    const barW = 26, barTop = padT + 24, barH = Math.max(40, Math.min(plotH - 34, 320));
+    const grad = ctx.createLinearGradient(0, barTop, 0, barTop + barH);
+    for (let i = 0; i <= 24; i++) grad.addColorStop(i / 24, generationColor(1 - i / 24));
+    ctx.fillStyle = '#334155'; ctx.font = '600 13px sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText('generation', gx - 4, barTop - 12);
+    ctx.fillStyle = grad; ctx.fillRect(gx, barTop, barW, barH);
+    ctx.strokeStyle = '#9aa5b1'; ctx.lineWidth = 1; ctx.strokeRect(gx, barTop, barW, barH);
+    ctx.fillStyle = '#5d6b7a'; ctx.font = '12px sans-serif';
+    ctx.fillText(String(Math.round(layout.gmax)), gx + barW + 8, barTop + 10);
+    ctx.fillText(String(Math.round(layout.gmin)), gx + barW + 8, barTop + barH + 4);
+  }
+}
+function lineageToSVG(layout, opts) {
+  opts = opts || {};
+  const W = Math.round(opts.width || 1100), H = Math.round(opts.height || 460);
+  const title = opts.title ? String(opts.title) : '';
+  const padL = 56, padB = 38, padT = title ? 48 : 16, padR = 170;
+  const plotW = Math.max(10, W - padL - padR), plotH = Math.max(10, H - padT - padB);
+  const tmax = layout.tmax || 1;
+  const X = t => padL + clamp(t / tmax, 0, 1) * plotW;
+  const L = Math.max(1, layout.leaves);
+  const Y = y => padT + ((y + 0.5) / L) * plotH;
+  const fc = v => (Math.round(v * 100) / 100).toString();
+  const parts = ['<?xml version="1.0" encoding="UTF-8"?>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" font-family="sans-serif">',
+    '<rect width="100%" height="100%" fill="#ffffff"/>'];
+  if (title) parts.push('<text x="16" y="30" font-size="19" font-weight="600" fill="#17202a">' + xmlEscape(title) + '</text>');
+  niceTicks(0, tmax, 6).forEach(tk => {
+    const x = X(tk);
+    parts.push('<line x1="' + fc(x) + '" y1="' + fc(padT) + '" x2="' + fc(x) + '" y2="' + fc(padT + plotH) + '" stroke="#eef1f5" stroke-width="1"/>');
+    parts.push('<text x="' + fc(x) + '" y="' + fc(padT + plotH + 18) + '" font-size="12" fill="#5d6b7a" text-anchor="middle">' + xmlEscape(fmtTick(tk)) + '</text>');
+  });
+  parts.push('<path d="M ' + fc(padL) + ' ' + fc(padT) + ' L ' + fc(padL) + ' ' + fc(padT + plotH) + ' L ' + fc(padL + plotW) + ' ' + fc(padT + plotH) + '" fill="none" stroke="#8a99aa" stroke-width="1"/>');
+  parts.push('<text x="' + fc(padL + plotW / 2) + '" y="' + (H - 4) + '" font-size="13" fill="#334155" text-anchor="middle">time (h)</text>');
+  const lw = layout.leaves > 1500 ? 0.55 : (layout.leaves > 500 ? 0.8 : 1.1);
+  const col = g => lineageGenColor(g, layout.gmin, layout.gmax);
+  layout.all.forEach(n => {
+    const x0 = X(n.tb), x1 = Math.max(X(n.te), x0 + 0.6), y = Y(n.y);
+    parts.push('<line x1="' + fc(x0) + '" y1="' + fc(y) + '" x2="' + fc(x1) + '" y2="' + fc(y) + '" stroke="' + col(n.gen) + '" stroke-width="' + lw + '"/>');
+  });
+  layout.all.forEach(n => {
+    if (!n.children.length) return;
+    const x = X(n.te), y = Y(n.y);
+    n.children.forEach(c => parts.push('<line x1="' + fc(x) + '" y1="' + fc(y) + '" x2="' + fc(x) + '" y2="' + fc(Y(c.y)) + '" stroke="' + col(n.gen) + '" stroke-width="' + lw + '"/>'));
+  });
+  const gx = padL + plotW + 30, barW = 26, barTop = padT + 24, barH = Math.max(40, Math.min(plotH - 34, 320));
+  parts.push('<defs><linearGradient id="genGrad" x1="0" y1="0" x2="0" y2="1">');
+  for (let i = 0; i <= 24; i++) parts.push('<stop offset="' + (i / 24 * 100).toFixed(1) + '%" stop-color="' + generationColor(1 - i / 24) + '"/>');
+  parts.push('</linearGradient></defs>');
+  parts.push('<text x="' + fc(gx - 4) + '" y="' + fc(barTop - 12) + '" font-size="13" font-weight="600" fill="#334155">generation</text>');
+  parts.push('<rect x="' + fc(gx) + '" y="' + fc(barTop) + '" width="' + barW + '" height="' + fc(barH) + '" rx="4" fill="url(#genGrad)" stroke="#9aa5b1" stroke-width="1"/>');
+  parts.push('<text x="' + fc(gx + barW + 8) + '" y="' + fc(barTop + 10) + '" font-size="12" fill="#5d6b7a">' + Math.round(layout.gmax) + '</text>');
+  parts.push('<text x="' + fc(gx + barW + 8) + '" y="' + fc(barTop + barH + 4) + '" font-size="12" fill="#5d6b7a">' + Math.round(layout.gmin) + '</text>');
+  parts.push('</svg>');
+  return new Blob([parts.join('\n')], { type: 'image/svg+xml' });
+}
+function composeLineageCanvas(layout, opts) {
+  opts = opts || {};
+  const lw = 1100, lh = 460, scale = 2;
+  const temp = document.createElement('canvas');
+  temp.width = lw * scale; temp.height = lh * scale;
+  const ctx = temp.getContext('2d');
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  drawLineageCore(ctx, lw, lh, layout, { title: opts.title || '', legend: true, background: '#ffffff' });
+  return temp;
+}
+async function exportLineagePNG(layout, opts, filenameBase) {
+  const canvas = composeLineageCanvas(layout, opts);
+  const blob = await canvasToBlobPromise(canvas, 'image/png');
+  downloadBlob(blob, sanitizeExportBase(filenameBase) + '.png');
+  return blob;
+}
+async function exportLineageTIFF(layout, opts, filenameBase) {
+  const canvas = composeLineageCanvas(layout, opts);
+  const pngBlob = await canvasToBlobPromise(canvas, 'image/png');
+  const dataUrl = await blobToDataURL(pngBlob);
+  const res = await fetch('/api/export/tiff', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ png: dataUrl })
+  });
+  if (!res.ok) {
+    let txt = '';
+    try { txt = await res.text(); } catch (e) { /* ignore */ }
+    let serverMsg = txt;
+    try { const parsed = JSON.parse(txt); if (parsed && parsed.error) serverMsg = String(parsed.error); } catch (e) { /* not JSON */ }
+    throw new Error('TIFF export failed (HTTP ' + res.status + ')' + (serverMsg ? ': ' + serverMsg : ''));
+  }
+  const blob = await res.blob();
+  downloadBlob(blob, sanitizeExportBase(filenameBase) + '.tiff');
+  return blob;
+}
+function lineageCSV(layout) {
+  const lines = ['id,parent,founder_id,generation,t_birth_h,t_end_h,fate'];
+  const fateName = ['alive', 'division', 'death'];
+  layout.all.slice().sort((a, b) => (a.founder - b.founder) || (a.tb - b.tb) || (a.id - b.id)).forEach(n => {
+    lines.push([n.id, n.parent, n.founder, n.gen,
+                String(Math.round(n.tb * 1e5) / 1e5), String(Math.round(n.te * 1e5) / 1e5),
+                fateName[n.fate] || 'alive'].join(','));
+  });
+  return lines.join('\n') + '\n';
+}
+/* Draw a lineage tree on a page canvas (CSS-sized, DPR-aware like drawChart). */
+function drawLineageOnPage(canvas, layout) {
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = Math.round(canvas.clientWidth || canvas.width || 1100);
+  const cssH = Math.round(canvas.clientHeight || canvas.height || 460);
+  if (canvas.width !== cssW * dpr) canvas.width = cssW * dpr;
+  if (canvas.height !== cssH * dpr) canvas.height = cssH * dpr;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+  drawLineageCore(ctx, cssW, cssH, layout, { title: '', legend: false, background: '#ffffff' });
+}
+/* Populate a founder selector from lineage data. */
+function lineageFounderOptionsHTML(data) {
+  const counts = new Map();
+  (data.nodes || []).forEach(n => { const f = Number(n[2]); counts.set(f, (counts.get(f) || 0) + 1); });
+  const ids = Array.from(counts.keys()).sort((a, b) => a - b);
+  return '<option value="all">All founders (' + ids.length + ' lineages)</option>' +
+    ids.map(f => '<option value="' + f + '">Founder ' + f + ' (' + counts.get(f) + ' cells)</option>').join('');
+}
+/* Wire a lineage tree card. cfg: {canvasSel, founderSel, infoSel, legendSel, statusEl, prefix/slug getter, founderMin/Max els}. */
+function wireLineageUI(cfg) {
+  let data = null, layout = null, slug = '';
+  const statusEl = $(cfg.statusSel);
+  function infoText() {
+    if (!data || !layout) return '';
+    const note = data.has_snapshots || data.source === 'cell_events'
+      ? '' : ' — alive cells not included (events only)';
+    return layout.nNodes + ' cells · ' + layout.leaves + ' leaves · generations ' + Math.round(layout.gmin) + '–' + Math.round(layout.gmax) +
+      ' · ' + ((layout.founder === null) ? (layout.nFounders + ' founder lineages') : ('founder ' + layout.founder)) + note;
+  }
+  function redraw() {
+    const canvas = $(cfg.canvasSel);
+    if (!canvas || !layout) return;
+    drawLineageOnPage(canvas, layout);
+    const legend = $(cfg.legendSel);
+    if (legend) legend.classList.toggle('hidden-section', !layout.nNodes);
+    const mn = $(cfg.minSel), mx = $(cfg.maxSel);
+    if (mn) mn.textContent = 'generation ' + Math.round(layout.gmin || 0);
+    if (mx) mx.textContent = 'generation ' + Math.round(layout.gmax || 0);
+    const info = $(cfg.infoSel);
+    if (info) info.textContent = infoText();
+  }
+  function rebuild() {
+    if (!data) return;
+    const fsel = $(cfg.founderSel);
+    layout = buildLineageLayout(data, fsel ? fsel.value : 'all');
+    redraw();
+  }
+  async function load(newSlug) {
+    slug = newSlug || '';
+    data = null; layout = null;
+    const info = $(cfg.infoSel);
+    const legend = $(cfg.legendSel);
+    if (info) info.textContent = slug ? 'Loading lineage data…' : '';
+    if (legend) legend.classList.add('hidden-section');
+    if (!slug) return;
+    try {
+      data = await fetchLineage(slug);
+    } catch (err) {
+      data = null;
+      setStatus(statusEl, 'No lineage data for this run (' + (err && err.message ? err.message : 'unavailable') + ')', 'info');
+      if (info) info.textContent = '';
+      const canvas = $(cfg.canvasSel);
+      if (canvas) { const c2 = canvas.getContext('2d'); if (c2) { c2.setTransform(1,0,0,1,0,0); c2.clearRect(0,0,canvas.width,canvas.height); } }
+      return;
+    }
+    setStatus(statusEl, '', '');
+    const fsel = $(cfg.founderSel);
+    if (fsel) fsel.innerHTML = lineageFounderOptionsHTML(data);
+    rebuild();
+  }
+  const fsel = $(cfg.founderSel);
+  if (fsel) fsel.addEventListener('change', () => { if (optsHasLayout()) rebuild(); });
+  function optsHasLayout() { return !!data; }
+  function exportName(ext) {
+    return sanitizeExportBase(slug) + '-lineage' + (layout && layout.founder !== null ? '-founder' + layout.founder : '') + '.' + ext;
+  }
+  function titleText() {
+    const metaTitle = (cfg.getTitle ? cfg.getTitle() : '') || slug;
+    const scope = (layout && layout.founder !== null) ? (' — founder ' + layout.founder) : ' — all founders';
+    return metaTitle + scope + ' — lineage tree by generation';
+  }
+  function needLayout() {
+    if (!layout || !layout.nNodes) { setStatus(statusEl, 'No lineage data to export for this run.', 'error'); return false; }
+    return true;
+  }
+  const csvBtn = $(cfg.csvSel);
+  if (csvBtn) csvBtn.addEventListener('click', () => {
+    if (!needLayout()) return;
+    const name = exportName('csv');
+    downloadBlob(new Blob([lineageCSV(layout)], { type: 'text/csv;charset=utf-8' }), name);
+    setStatus(statusEl, 'Exported CSV: ' + name, 'success');
+  });
+  const pngBtn = $(cfg.pngSel);
+  if (pngBtn) pngBtn.addEventListener('click', async () => {
+    if (!needLayout()) return;
+    try {
+      const name = exportName('png');
+      await exportLineagePNG(layout, { title: titleText() }, name.replace(/\.png$/, ''));
+      setStatus(statusEl, 'Exported PNG: ' + name, 'success');
+    } catch (err) { setStatus(statusEl, 'PNG export failed: ' + err.message, 'error'); }
+  });
+  const tiffBtn = $(cfg.tiffSel);
+  if (tiffBtn) tiffBtn.addEventListener('click', async () => {
+    if (!needLayout()) return;
+    try {
+      const name = exportName('tiff');
+      await exportLineageTIFF(layout, { title: titleText() }, name.replace(/\.tiff$/, ''));
+      setStatus(statusEl, 'Exported TIFF: ' + name, 'success');
+    } catch (err) { setStatus(statusEl, 'TIFF export failed: ' + err.message, 'error'); }
+  });
+  const svgBtn = $(cfg.svgSel);
+  if (svgBtn) svgBtn.addEventListener('click', () => {
+    if (!needLayout()) return;
+    try {
+      const name = exportName('svg');
+      downloadBlob(lineageToSVG(layout, { width: 1100, height: 460, title: titleText() }), name);
+      setStatus(statusEl, 'Exported SVG: ' + name, 'success');
+    } catch (err) { setStatus(statusEl, 'SVG export failed: ' + err.message, 'error'); }
+  });
+  return { load: load, redraw: redraw };
+}
+
 /* ---------- progress helpers (jobs) ---------- */
 function stageLabel(stage) {
   if (!stage) return '—';
@@ -2320,6 +2651,16 @@ async function renderRun(app, slug) {
       '<div id="runExportStatus" class="status-box" style="display:none"></div>' +
       '<canvas id="seriesChart" class="main-chart" width="980" height="360"></canvas>' +
       '<div id="seriesNote" class="chart-note"></div></section>' +
+    '<section class="card" id="lineageCard"><h2>Lineage tree</h2>' +
+      '<div class="toolbar"><label class="field"><span class="lbl">Founder lineage</span><select id="lineageFounder"><option value="all">All founders</option></select></label>' +
+      '<button type="button" id="lineageExportCsv">Export data (CSV)</button>' +
+      '<span class="export-label">Export plot:</span>' +
+      '<button type="button" id="lineageExportPng">PNG</button><button type="button" id="lineageExportTiff">TIFF</button><button type="button" id="lineageExportSvg">SVG</button></div>' +
+      '<div id="lineageStatus" class="status-box" style="display:none"></div>' +
+      '<div id="lineageInfo" class="chart-note"></div>' +
+      '<canvas id="lineageChart" class="main-chart lineage-chart" width="1100" height="460"></canvas>' +
+      '<div id="lineageLegend" class="gradient-legend"><div class="gradient-bar"></div><div class="gradient-labels"><span id="lineageGenMin">generation min</span><span id="lineageGenMax">generation max</span></div></div>' +
+    '</section>' +
     '<section class="card" id="snapCard"><h2>Snapshots</h2><div id="snapStatus" class="status-box" style="display:none"></div>' +
       '<div id="snapBody" class="hidden-section">' +
         '<div class="player-controls">' +
@@ -2496,6 +2837,20 @@ async function renderRun(app, slug) {
       } catch (err) { runExportFail('SVG export failed: ' + err.message); }
     });
   })();
+
+  /* lineage tree */
+  try {
+    const lineageUI = wireLineageUI({
+      canvasSel: '#lineageChart', founderSel: '#lineageFounder', infoSel: '#lineageInfo',
+      legendSel: '#lineageLegend', minSel: '#lineageGenMin', maxSel: '#lineageGenMax',
+      statusSel: '#lineageStatus', csvSel: '#lineageExportCsv', pngSel: '#lineageExportPng',
+      tiffSel: '#lineageExportTiff', svgSel: '#lineageExportSvg',
+      getTitle: () => meta.title || slug
+    });
+    await lineageUI.load(slug);
+  } catch (err) {
+    setStatus($('#lineageStatus'), 'Lineage tree unavailable: ' + (err && err.message ? err.message : err), 'info');
+  }
 
   /* snapshots player */
   if (meta.has_snapshots === false) { $('#snapNone').classList.remove('hidden-section'); return; }
@@ -3372,6 +3727,17 @@ async function renderCompare(app, query) {
       '</div>' +
       '<div class="chart-note">Move the mouse over the chart to read values at the nearest time. Click a legend entry to show or hide a curve.</div>' +
       '<div id="cmpReadout" class="readout-box cmp-readout">Hover over the chart to see values.</div>' +
+    '</section>' +
+    '<section class="card" id="cmpLineageCard"><h2>Lineage tree</h2>' +
+      '<div class="toolbar"><label class="field"><span class="lbl">Run</span><select id="cmpLineageRun"><option value="">No runs plotted</option></select></label>' +
+      '<label class="field"><span class="lbl">Founder lineage</span><select id="cmpLineageFounder"><option value="all">All founders</option></select></label>' +
+      '<button type="button" id="cmpLineageExportCsv">Export data (CSV)</button>' +
+      '<span class="export-label">Export plot:</span>' +
+      '<button type="button" id="cmpLineageExportPng">PNG</button><button type="button" id="cmpLineageExportTiff">TIFF</button><button type="button" id="cmpLineageExportSvg">SVG</button></div>' +
+      '<div id="cmpLineageStatus" class="status-box" style="display:none"></div>' +
+      '<div id="cmpLineageInfo" class="chart-note"></div>' +
+      '<canvas id="cmpLineageChart" class="main-chart lineage-chart" width="1100" height="460"></canvas>' +
+      '<div id="cmpLineageLegend" class="gradient-legend"><div class="gradient-bar"></div><div class="gradient-labels"><span id="cmpLineageGenMin">generation min</span><span id="cmpLineageGenMax">generation max</span></div></div>' +
     '</section>';
 
   const statusEl = $('#cmpStatus');
@@ -3402,6 +3768,40 @@ async function renderCompare(app, query) {
   const titleEl = $('#cmpTitle');
   const emptyEl = $('#cmpEmpty');
   const legendEntriesEl = $('#cmpLegendEntries');
+  /* lineage tree card: pick one of the plotted runs */
+  const cmpLineageRunSel = $('#cmpLineageRun');
+  const cmpLineageUI = wireLineageUI({
+    canvasSel: '#cmpLineageChart', founderSel: '#cmpLineageFounder', infoSel: '#cmpLineageInfo',
+    legendSel: '#cmpLineageLegend', minSel: '#cmpLineageGenMin', maxSel: '#cmpLineageGenMax',
+    statusSel: '#cmpLineageStatus', csvSel: '#cmpLineageExportCsv', pngSel: '#cmpLineageExportPng',
+    tiffSel: '#cmpLineageExportTiff', svgSel: '#cmpLineageExportSvg',
+    getTitle: () => {
+      const s = seriesRaw.find(x => x.slug === (cmpLineageRunSel ? cmpLineageRunSel.value : ''));
+      return s ? (s.title || s.label || s.slug) : (cmpLineageRunSel ? cmpLineageRunSel.value : '');
+    }
+  });
+  let cmpLineageLoadedSlug = null;
+  function syncCompareLineage() {
+    if (!cmpLineageRunSel) return;
+    const prev = cmpLineageRunSel.value;
+    if (!seriesRaw.length) {
+      cmpLineageRunSel.innerHTML = '<option value="">No runs plotted</option>';
+      cmpLineageRunSel.value = '';
+      if (cmpLineageLoadedSlug !== '') { cmpLineageLoadedSlug = ''; cmpLineageUI.load(''); }
+      return;
+    }
+    cmpLineageRunSel.innerHTML = seriesRaw.map(s =>
+      '<option value="' + esc(s.slug) + '">' + esc((s.label || s.condition || s.title || s.slug) + ' — ' + s.slug) + '</option>').join('');
+    if (seriesRaw.some(s => s.slug === prev)) cmpLineageRunSel.value = prev;
+    if (cmpLineageRunSel.value !== cmpLineageLoadedSlug) {
+      cmpLineageLoadedSlug = cmpLineageRunSel.value;
+      cmpLineageUI.load(cmpLineageLoadedSlug);
+    }
+  }
+  if (cmpLineageRunSel) cmpLineageRunSel.addEventListener('change', () => {
+    cmpLineageLoadedSlug = cmpLineageRunSel.value;
+    cmpLineageUI.load(cmpLineageLoadedSlug);
+  });
   logEl.checked = wantLog;
   normEl.checked = wantNorm;
 
@@ -3703,6 +4103,7 @@ async function renderCompare(app, query) {
     drawCompare(null);
     if (!seriesRaw.length) readoutEl.textContent = 'No series data returned for ' + v + '.';
     else readoutEl.textContent = 'Hover over the chart to see values.';
+    syncCompareLineage();
   }
   function nearestValue(points, x) {
     let best = null, bestD = Infinity;
@@ -3778,6 +4179,7 @@ async function renderCompare(app, query) {
     updateHash();
     drawCompare(null);
     readoutEl.textContent = EMPTY_PROMPT;
+    syncCompareLineage();
   });
   varSel.addEventListener('change', () => {
     updateTitle();
