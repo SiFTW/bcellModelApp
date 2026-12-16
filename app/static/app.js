@@ -13,6 +13,7 @@ const TYPE_COLORS = {
 const DEFAULT_STROMAL_TYPES = ['Tfh', 'FDC', 'Macrophage', 'Fibroblast', 'Endothelial'];
 
 let timers = [];
+let playerRenderGeneration = 0;
 function trackTimer(id) { timers.push(id); return id; }
 function clearTimers() { timers.forEach(id => { clearInterval(id); clearTimeout(id); }); timers = []; }
 
@@ -2051,6 +2052,8 @@ async function renderResults(app) {
 
 /* ---------- 3. Run detail ---------- */
 async function renderRun(app, slug) {
+  /* Invalidate any previous snapshot-player prefetch/stats chains on route change. */
+  playerRenderGeneration++;
   app.innerHTML =
     '<p><a href="#/results">&larr; All results</a></p>' +
     '<div class="page-head"><h1 id="runTitle">Run</h1><p class="subtitle" id="runSlug"></p></div>' +
@@ -2065,16 +2068,23 @@ async function renderRun(app, slug) {
       '<div id="snapBody" class="hidden-section">' +
         '<div class="player-controls">' +
           '<button type="button" id="playBtn" class="primary">Play</button>' +
+          '<span id="bufferStatus" class="buffer-status" aria-live="polite"></span>' +
           '<button type="button" id="prevBtn">Previous</button><button type="button" id="nextBtn">Next</button>' +
           '<span class="scrub"><input type="range" id="scrub" min="0" max="0" value="0" aria-label="Frame scrubber"></span>' +
           '<span class="frame-display" id="frameDisplay">—</span>' +
           '<label class="field" style="min-width:130px"><span class="lbl">Speed</span><select id="speedSel">' +
             '<option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select></label>' +
+          '<label class="field export-fps-field"><span class="lbl">Export FPS</span><select id="exportFps">' +
+            '<option value="10">10 fps</option><option value="15" selected>15 fps</option><option value="30">30 fps</option></select></label>' +
+          '<button type="button" id="exportMovieBtn">Export movie</button>' +
+          '<span id="exportStatus" class="export-status" aria-live="polite"></span>' +
+          '<span id="exportLinkWrap" class="export-link-wrap"></span>' +
         '</div>' +
+        '<div class="export-note">Exports at the current canvas size with current colouring/focal-plane/overlay settings.</div>' +
         '<div class="toolbar">' +
           '<label class="field"><span class="lbl">Colouring</span><select id="colourMode">' +
             '<option value="type">Cell type</option><option value="generation">Generation</option><option value="concentration">Concentration Z-score</option></select></label>' +
-          '<label class="field hidden-section" id="concWrap"><span class="lbl">Concentration</span><select id="concSelect"></select></label>' +
+          '<label class="field hidden-section" id="concWrap"><span class="lbl">Concentration</span><select id="concSelect"></select><span class="lbl" style="margin-top:8px">Z-score scope</span><select id="concScope"><option value="frame" selected>Per frame (this FoV)</option><option value="cell">Per cell over time</option><option value="global">All cells &amp; frames</option></select></label>' +
           '<div id="cytokineControls" class="field-controls" style="margin-bottom:0">' +
             '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cytokineOverlayToggle" checked> Cytokine overlay</label>' +
             '<label class="field" style="min-width:180px"><span class="lbl">Cytokine field</span><select id="playerFieldSignal"><option value="__dose">Combined NIK dose</option></select></label>' +
@@ -2175,6 +2185,8 @@ async function renderRun(app, slug) {
   $('#snapNone').classList.add('hidden-section');
   $('#snapBody').classList.remove('hidden-section');
 
+  /* Snapshot player section start: capture the generation token for prefetch/stats chains. */
+  const playerGenToken = ++playerRenderGeneration;
   const runIs3D = framesMeta.dim3 === true || Number(framesMeta.dim) === 3 ||
     Number(meta.dim) === 3 || Number(meta.dimension) === 3;
   const playerRot = { az: -35, el: 25 };
@@ -2201,7 +2213,209 @@ async function renderRun(app, slug) {
   $('#concSelect').innerHTML = fields.map(f => '<option value="' + esc(f) + '">' + esc(f) + '</option>').join('');
 
   let currentK = 0, currentFrame = null, playing = false, playTimer = null;
+  let playStartToken = 0;
+  let prefetchRunning = false, prefetchPromise = null, prefetchTargetK = -1, prefetchCursorK = -1;
+  let awaitingInitialBuffer = false;
+  let exportingMovie = false;
   const frameCache = new Map();
+  const concStatsCache = new Map();
+  let concStatsGen = 0, concStatsInFlightKey = null, concStatsPromise = null, concStatsProgress = '';
+
+  function sleepMs(ms) { return new Promise(resolve => { trackTimer(setTimeout(resolve, ms)); }); }
+  function cellIdOf(c) {
+    if (!Array.isArray(c) || !(c.length > 5 + fields.length)) return null;
+    const last = c[c.length - 1];
+    return Number.isFinite(last) ? last : null;
+  }
+  function isTumourCell(c) {
+    const tn = String(types[num(c[4], -1)] || '');
+    return /tumour|tumor/i.test(tn);
+  }
+  function concScopeValue() {
+    const s = $('#concScope');
+    return s ? s.value : 'frame';
+  }
+  function concLegendBaseText() {
+    const scope = concScopeValue();
+    if (scope === 'cell') return 'Z-score of each cell relative to its own mean over all frames';
+    if (scope === 'global') return 'Z-score over all tumour cells in all frames';
+    return 'Diverging blue–white–red by z-score within this frame (−2…+2). Stromal (non-tumour / null) cells are grey.';
+  }
+  function updateConcLegendNote() {
+    const el = $('#concLegendNote');
+    if (!el) return;
+    const species = ($('#concSelect') || {}).value || '';
+    const key = species + '|' + concScopeValue();
+    const computing = !!(concStatsInFlightKey && concStatsInFlightKey === key);
+    if (computing && concStatsProgress) el.textContent = concStatsProgress;
+    else if (computing) el.textContent = concLegendBaseText() + ' (computing…)';
+    else el.textContent = concLegendBaseText();
+  }
+  function updateBufferStatus() {
+    const el = $('#bufferStatus');
+    if (!el) return;
+    const total = steps.length;
+    if (total <= 1) { el.textContent = ''; return; }
+    const needWanted = Math.min(10, Math.max(1, Math.ceil(total * 0.5)));
+    const need = Math.min(needWanted, total - 1 - currentK);
+    if (need <= 0) { el.textContent = ''; return; }
+    let ahead = 0;
+    for (let i = 1; i <= need; i++) if (frameCache.has(currentK + i)) ahead++;
+    if (ahead >= need) { el.textContent = ''; return; }
+    if (!playing && !awaitingInitialBuffer && !prefetchRunning) { el.textContent = ''; return; }
+    el.textContent = 'Buffering… ' + Math.round((ahead / need) * 100) + '%';
+  }
+  function prefetchRange(fromK, toK) {
+    const total = steps.length;
+    if (!total) return Promise.resolve();
+    const rawFrom = Math.round(num(fromK, 0));
+    const rawTo = Math.round(num(toK, rawFrom));
+    if (rawTo < rawFrom) return Promise.resolve();
+    const from = clamp(rawFrom, 0, total - 1);
+    const to = clamp(rawTo, 0, total - 1);
+    if (prefetchRunning) {
+      prefetchTargetK = Math.max(prefetchTargetK, to);
+      prefetchCursorK = from;
+      updateBufferStatus();
+      return prefetchPromise || Promise.resolve();
+    }
+    prefetchRunning = true;
+    prefetchTargetK = to;
+    prefetchCursorK = from;
+    const prefetchChainGen = playerGenToken;
+    const run = (async () => {
+      try {
+        while (prefetchChainGen === playerRenderGeneration) {
+          const target = clamp(Math.max(to, prefetchTargetK), 0, total - 1);
+          const rawK = Math.round(num(prefetchCursorK, from));
+          if (rawK > target) break;
+          const k = clamp(rawK, 0, total - 1);
+          prefetchCursorK = k + 1;
+          if (frameCache.has(k)) { updateBufferStatus(); continue; }
+          let frame;
+          try {
+            frame = await fetchJSON('/api/runs/' + enc(slug) + '/frame/' + k);
+          } catch (err) {
+            break;
+          }
+          if (prefetchChainGen !== playerRenderGeneration) break;
+          frameCache.set(k, frame);
+          updateBufferStatus();
+        }
+      } finally {
+        prefetchRunning = false;
+        prefetchPromise = null;
+        prefetchTargetK = -1;
+        prefetchCursorK = -1;
+        updateBufferStatus();
+      }
+    })();
+    prefetchPromise = run;
+    return run;
+  }
+  async function fetchFrameIntoCache(k) {
+    if (frameCache.has(k)) return frameCache.get(k);
+    const frame = await fetchJSON('/api/runs/' + enc(slug) + '/frame/' + k);
+    frameCache.set(k, frame);
+    updateBufferStatus();
+    return frame;
+  }
+  async function ensureConcStats() {
+    const speciesEl = $('#concSelect');
+    const species = speciesEl ? speciesEl.value : '';
+    const scope = concScopeValue();
+    if (scope === 'frame' || !species || fields.indexOf(species) === -1) {
+      concStatsGen++;
+      concStatsInFlightKey = null;
+      concStatsPromise = null;
+      concStatsProgress = '';
+      updateConcLegendNote();
+      return;
+    }
+    const key = species + '|' + scope;
+    if (concStatsCache.has(key)) {
+      if (concStatsInFlightKey && concStatsInFlightKey !== key) {
+        concStatsGen++;
+        concStatsInFlightKey = null;
+        concStatsPromise = null;
+        concStatsProgress = '';
+      }
+      updateConcLegendNote();
+      return;
+    }
+    if (concStatsInFlightKey === key && concStatsPromise) {
+      updateConcLegendNote();
+      return concStatsPromise;
+    }
+    const myGen = ++concStatsGen;
+    const myPlayerGen = playerGenToken;
+    const concIdx = fields.indexOf(species);
+    concStatsInFlightKey = key;
+    concStatsProgress = scope === 'global' ? ('Computing all-frames stats… frame 0/' + steps.length) : '';
+    updateConcLegendNote();
+    const promise = (async () => {
+      try {
+        let sum = 0, sumsq = 0, count = 0;
+        const byId = scope === 'cell' ? new Map() : null;
+        for (let k = 0; k < steps.length; k++) {
+          if (myGen !== concStatsGen || myPlayerGen !== playerRenderGeneration) return;
+          /* The stats sweep itself fills frameCache sequentially (same fetches as prefetch), doubling as prefetch. */
+          const frame = await fetchFrameIntoCache(k);
+          if (myGen !== concStatsGen || myPlayerGen !== playerRenderGeneration) return;
+          const cells = (frame && Array.isArray(frame.cells)) ? frame.cells : [];
+          cells.forEach(c => {
+            if (!isTumourCell(c)) return;
+            const v = c[5 + concIdx];
+            if (v === null || v === undefined || !Number.isFinite(Number(v))) return;
+            const val = Number(v);
+            if (scope === 'cell') {
+              const id = cellIdOf(c);
+              if (id === null || id === undefined) return;
+              let entry = byId.get(id);
+              if (!entry) { entry = { sum: 0, sumsq: 0, count: 0 }; byId.set(id, entry); }
+              entry.sum += val;
+              entry.sumsq += val * val;
+              entry.count++;
+            } else {
+              sum += val;
+              sumsq += val * val;
+              count++;
+            }
+          });
+          concStatsProgress = scope === 'global'
+            ? ('Computing all-frames stats… frame ' + (k + 1) + '/' + steps.length)
+            : (concLegendBaseText() + ' (computing…) frame ' + (k + 1) + '/' + steps.length);
+          updateConcLegendNote();
+        }
+        if (myGen !== concStatsGen || myPlayerGen !== playerRenderGeneration) return;
+        if (scope === 'cell') {
+          concStatsCache.set(key, byId);
+        } else {
+          const mean = count ? sum / count : 0;
+          const variance = count ? Math.max(0, sumsq / count - mean * mean) : 0;
+          concStatsCache.set(key, { mean: mean, std: Math.sqrt(variance) });
+        }
+        concStatsProgress = '';
+        if (myGen === concStatsGen) { concStatsInFlightKey = null; concStatsPromise = null; }
+        updateConcLegendNote();
+        if (currentFrame) drawSnapshot(currentFrame);
+      } catch (err) {
+        if (myGen === concStatsGen) {
+          concStatsProgress = '';
+          concStatsInFlightKey = null;
+          concStatsPromise = null;
+          updateConcLegendNote();
+        }
+      } finally {
+        if (myGen === concStatsGen) {
+          concStatsInFlightKey = null;
+          concStatsPromise = null;
+        }
+      }
+    })();
+    concStatsPromise = promise;
+    return promise;
+  }
 
   /* --- cytokine field overlay (player) --- */
   let playerFieldData = null, playerFieldKey = null, playerFieldDesiredKey = null, playerFieldTimer = null, playerFieldError = '';
@@ -2315,17 +2529,33 @@ async function renderRun(app, slug) {
     $('#genMax').textContent = 'generation ' + fmt(gMax);
 
     const concIdx = fields.indexOf($('#concSelect').value);
+    const concSpecies = $('#concSelect').value;
+    const concScope = mode === 'concentration' ? concScopeValue() : 'frame';
     let cMean = 0, cStd = 1;
+    let cellStats = null;
     if (mode === 'concentration' && concIdx !== -1) {
-      const vals = [];
-      cells.forEach(c => {
-        const tn = String(types[num(c[4], -1)] || '');
-        const v = c[5 + concIdx];
-        if (v !== null && v !== undefined && Number.isFinite(Number(v)) && /tumour|tumor/i.test(tn)) vals.push(Number(v));
-      });
-      if (vals.length) {
-        cMean = vals.reduce((a, b) => a + b, 0) / vals.length;
-        cStd = Math.sqrt(vals.reduce((a, b) => a + (b - cMean) * (b - cMean), 0) / vals.length) || 1;
+      let useFrameStats = concScope === 'frame';
+      if (concScope === 'global') {
+        const g = concStatsCache.get(concSpecies + '|global');
+        if (g && Number.isFinite(Number(g.mean)) && Number.isFinite(Number(g.std))) {
+          cMean = Number(g.mean);
+          cStd = Number(g.std) || 1;
+        } else useFrameStats = true;
+      } else if (concScope === 'cell') {
+        const m = concStatsCache.get(concSpecies + '|cell');
+        if (m instanceof Map) cellStats = m;
+      }
+      if (useFrameStats) {
+        const vals = [];
+        cells.forEach(c => {
+          const tn = String(types[num(c[4], -1)] || '');
+          const v = c[5 + concIdx];
+          if (v !== null && v !== undefined && Number.isFinite(Number(v)) && /tumour|tumor/i.test(tn)) vals.push(Number(v));
+        });
+        if (vals.length) {
+          cMean = vals.reduce((a, b) => a + b, 0) / vals.length;
+          cStd = Math.sqrt(vals.reduce((a, b) => a + (b - cMean) * (b - cMean), 0) / vals.length) || 1;
+        }
       }
     }
     function cellStyle(c) {
@@ -2338,6 +2568,19 @@ async function renderRun(app, slug) {
       } else if (mode === 'concentration') {
         const v = concIdx === -1 ? null : c[5 + concIdx];
         if (!tumour || v === null || v === undefined || !Number.isFinite(Number(v))) fill = '#9aa5b1';
+        else if (concScope === 'cell') {
+          const id = cellIdOf(c);
+          const st = (cellStats && id !== null && id !== undefined) ? cellStats.get(id) : null;
+          if (!st) fill = divergingColor(0);
+          else {
+            if (!Number.isFinite(st.mean) || !Number.isFinite(st.std)) {
+              const cnt = st.count || 0;
+              st.mean = cnt ? st.sum / cnt : 0;
+              st.std = cnt ? Math.sqrt(Math.max(0, st.sumsq / cnt - st.mean * st.mean)) : 0;
+            }
+            fill = st.std ? divergingColor((Number(v) - st.mean) / st.std) : divergingColor(0);
+          }
+        }
         else fill = divergingColor((Number(v) - cMean) / cStd);
       } else {
         fill = typeColorMap[typeName] || colorForType(typeName, typeIdx);
@@ -2412,30 +2655,137 @@ async function renderRun(app, slug) {
     $('#scrub').value = k;
     $('#frameDisplay').textContent = 'Frame ' + (k + 1) + ' / ' + steps.length + ' · step ' + k + ' · t = ' + fmt(steps[k]) + ' h';
     requestPlayerField();
-    if (frameCache.has(k)) { currentFrame = frameCache.get(k); drawSnapshot(currentFrame); return; }
+    updateBufferStatus();
+    if (frameCache.has(k)) { currentFrame = frameCache.get(k); drawSnapshot(currentFrame); updateBufferStatus(); return true; }
     try {
       const frame = await fetchJSON('/api/runs/' + enc(slug) + '/frame/' + k);
       frameCache.set(k, frame);
       if (currentK === k) { currentFrame = frame; drawSnapshot(frame); }
+      updateBufferStatus();
+      return true;
     } catch (err) {
       setStatus($('#snapStatus'), 'Could not load frame ' + k + ': ' + err.message, 'error');
+      updateBufferStatus();
+      return false;
     }
   }
+  function kickLookaheadPrefetch() {
+    if (steps.length <= 1) return Promise.resolve();
+    const from = Math.min(steps.length - 1, currentK + 1);
+    const to = Math.min(steps.length - 1, currentK + 12);
+    return prefetchRange(from, to);
+  }
   function stopPlay() {
+    playStartToken++;
+    awaitingInitialBuffer = false;
     playing = false;
     if (playTimer !== null) { clearInterval(playTimer); playTimer = null; }
-    $('#playBtn').textContent = 'Play';
+    const b = $('#playBtn');
+    if (b) b.textContent = 'Play';
+    updateBufferStatus();
   }
-  function startPlay() {
+  async function startPlay() {
     stopPlay();
+    const myStartToken = ++playStartToken;
+    const myGen = playerGenToken;
     playing = true;
-    $('#playBtn').textContent = 'Pause';
+    const b = $('#playBtn');
+    if (b) b.textContent = 'Pause';
+    awaitingInitialBuffer = true;
+    const chain = kickLookaheadPrefetch();
+    updateBufferStatus();
+    try { await chain; } catch (err) { /* prefetch already swallows fetch errors; interval still starts */ }
+    if (myStartToken !== playStartToken || myGen !== playerRenderGeneration) return;
+    awaitingInitialBuffer = false;
+    if (!playing) return;
+    if (playTimer !== null) { clearInterval(playTimer); playTimer = null; }
     const speed = num($('#speedSel').value, 1) || 1;
     const interval = Math.max(30, Math.round(140 / speed));
     playTimer = trackTimer(setInterval(() => {
       const next = currentK >= steps.length - 1 ? 0 : currentK + 1;
       loadFrame(next);
+      kickLookaheadPrefetch();
     }, interval));
+    updateBufferStatus();
+  }
+  async function exportMovie() {
+    const canvas = $('#snapCanvas');
+    const statusEl = $('#exportStatus');
+    const playBtn = $('#playBtn');
+    const exportBtn = $('#exportMovieBtn');
+    if (typeof MediaRecorder === 'undefined' || !canvas || typeof canvas.captureStream !== 'function') {
+      if (statusEl) statusEl.textContent = 'Movie export not supported in this browser (needs MediaRecorder/canvas captureStream — try Chrome desktop).';
+      return;
+    }
+    if (exportingMovie) return;
+    exportingMovie = true;
+    const savedK = currentK;
+    const savedFrame = currentFrame;
+    const savedColourMode = ($('#colourMode') || {}).value || 'type';
+    const myGen = playerGenToken;
+    stopPlay();
+    if (playBtn) playBtn.disabled = true;
+    if (exportBtn) exportBtn.disabled = true;
+    let rec = null;
+    let resolveStopped = null;
+    let stoppedPromise = null;
+    try {
+      const fps = clamp(Math.round(num(($('#exportFps') || {}).value, 15)) || 15, 1, 60);
+      if (statusEl) statusEl.textContent = 'Exporting frame 1/' + steps.length + '…';
+      const mimeCandidates = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+      const mimeType = mimeCandidates.find(m => { try { return MediaRecorder.isTypeSupported(m); } catch (e) { return false; } }) || '';
+      const stream = canvas.captureStream(fps);
+      const recOptions = mimeType ? { mimeType: mimeType, videoBitsPerSecond: 8000000 } : { videoBitsPerSecond: 8000000 };
+      const chunks = [];
+      rec = new MediaRecorder(stream, recOptions);
+      rec.ondataavailable = e => { if (e && e.data && e.data.size) chunks.push(e.data); };
+      stoppedPromise = new Promise(resolve => { resolveStopped = resolve; });
+      rec.onstop = () => { if (resolveStopped) resolveStopped(); };
+      rec.start();
+      for (let k = 0; k < steps.length; k++) {
+        if (myGen !== playerRenderGeneration) break;
+        await loadFrame(k);
+        if (cytokineOverlayEnabled()) {
+          requestPlayerField();
+          const deadline = Date.now() + 2500;
+          while (Date.now() < deadline) {
+            const fk = playerFieldKey ? parseInt(String(playerFieldKey).split('|')[0], 10) : NaN;
+            if (fk === k) break;
+            await sleepMs(50);
+          }
+        }
+        if (currentFrame) drawSnapshot(currentFrame);
+        else if (savedFrame && k === savedK) drawSnapshot(savedFrame);
+        if (statusEl) statusEl.textContent = 'Exporting frame ' + (k + 1) + '/' + steps.length + '…';
+        await sleepMs(1000 / fps);
+      }
+      if (rec && rec.state !== 'inactive') rec.stop();
+      if (stoppedPromise) await stoppedPromise;
+      if (myGen !== playerRenderGeneration) return;
+      const effectiveMime = mimeType || (rec && rec.mimeType) || 'video/webm';
+      const blob = new Blob(chunks, { type: effectiveMime });
+      const url = URL.createObjectURL(blob);
+      const ext = /mp4/i.test(effectiveMime) ? 'mp4' : 'webm';
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = slug + '-' + savedColourMode + '.' + ext;
+      a.textContent = 'Download movie (' + (blob.size / 1048576).toFixed(1) + ' MB)';
+      const wrapEl = $('#exportLinkWrap');
+      if (wrapEl) { wrapEl.innerHTML = ''; wrapEl.appendChild(a); }
+      if (statusEl) statusEl.textContent = 'Export complete';
+    } catch (err) {
+      if (statusEl) statusEl.textContent = 'Movie export failed: ' + (err && err.message ? err.message : err);
+      try { if (rec && rec.state !== 'inactive') rec.stop(); } catch (e) { /* ignore */ }
+    } finally {
+      exportingMovie = false;
+      if (playBtn) playBtn.disabled = false;
+      if (exportBtn) exportBtn.disabled = false;
+      if (myGen === playerRenderGeneration) {
+        await loadFrame(savedK);
+        if (currentFrame) drawSnapshot(currentFrame);
+        else if (savedFrame) drawSnapshot(savedFrame);
+      }
+    }
   }
   $('#playBtn').addEventListener('click', () => { if (playing) stopPlay(); else startPlay(); });
   $('#speedSel').addEventListener('change', () => { if (playing) startPlay(); });
@@ -2449,9 +2799,20 @@ async function renderRun(app, slug) {
     $('#genLegend').classList.toggle('hidden-section', mode !== 'generation');
     $('#concWrap').classList.toggle('hidden-section', mode !== 'concentration');
     $('#concLegendNote').classList.toggle('hidden-section', mode !== 'concentration');
+    updateConcLegendNote();
     if (currentFrame) drawSnapshot(currentFrame);
+    if (mode === 'concentration') ensureConcStats();
   });
-  $('#concSelect').addEventListener('change', () => { if (currentFrame) drawSnapshot(currentFrame); });
+  function onConcControlChange() {
+    updateConcLegendNote();
+    if (currentFrame) drawSnapshot(currentFrame);
+    ensureConcStats();
+  }
+  $('#concSelect').addEventListener('change', onConcControlChange);
+  const concScopeEl = $('#concScope');
+  if (concScopeEl) concScopeEl.addEventListener('change', onConcControlChange);
+  const exportMovieBtnEl = $('#exportMovieBtn');
+  if (exportMovieBtnEl) exportMovieBtnEl.addEventListener('click', exportMovie);
   $('#focalSlider').addEventListener('input', e => {
     $('#focalVal').textContent = e.target.value + ' µm';
     requestPlayerField();
@@ -2470,7 +2831,9 @@ async function renderRun(app, slug) {
     if (currentFrame) drawSnapshot(currentFrame);
   });
   attachDragRotate($('#snapCanvas'), playerRot, () => playerIs3D, () => { if (currentFrame) drawSnapshot(currentFrame); });
-  loadFrame(0);
+  loadFrame(0).then(ok => {
+    if (ok && playerGenToken === playerRenderGeneration) prefetchRange(1, Math.min(14, steps.length - 1));
+  });
 }
 
 /* ---------- 4. Compare ---------- */
