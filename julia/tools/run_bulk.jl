@@ -245,6 +245,12 @@ if CBK_CUSTOM
     println("custom callbacks loaded: ", get(ENV, "BCELL_CALLBACKS_FILE", ""))
     flush(stdout)
 end
+# APP-COPY PATCH: extra cell-death callbacks (e.g. pMLKL) imported from notebook sheets.
+if !isdefined(@__MODULE__, :CBK_EXTRA_DEATHS)
+    global CBK_EXTRA_DEATHS = Tuple{Function,Function}[]
+end
+const CBK_EXTRA_DEATH_CBS = Tuple(ContinuousCallback(c, a, nothing, save_positions = (false, false)) for (c, a) in CBK_EXTRA_DEATHS)
+_cbset(parts...) = CallbackSet(parts..., CBK_EXTRA_DEATH_CBS...)
 prepareForSim(SimName, ["bulk"], [["k1_MYD88SELFACTIVATION-TLR"]], [[0.0]])
 const TC_ALG = make_strategyA_solver(tcSolverAlg; autodiff = useAutodiff)
 
@@ -288,7 +294,7 @@ inputFuncDict["NIK"] = SS_NIK
 # therefore replicates core affectCdh! verbatim except the guard uses the
 # cell's birth time (closure), constructed once per cell at birth and reused
 # for that cell's hourly steps. Rb/CPARP callbacks are the core functions.
-const CB_NODIV_BULK = CallbackSet(
+const CB_NODIV_BULK = _cbset(
     ContinuousCallback(condition, affect!, affectNeg!, save_positions = (false, false)),
     ContinuousCallback(conditionCPARP, affectCPARP!, nothing, save_positions = (false, false)))
 function bulk_callbacks(tbirth::Float64, allow_division::Bool)
@@ -317,7 +323,7 @@ function bulk_callbacks(tbirth::Float64, allow_division::Bool)
     end : affectCdh_bulk
     cbCdh = ContinuousCallback(conditionCdh, affectCdh_use, nothing, save_positions = (false, false))
     cbCPARP = ContinuousCallback(conditionCPARP, affectCPARP!, nothing, save_positions = (false, false))
-    return CallbackSet(cbRb, cbCdh, cbCPARP)
+    return _cbset(cbRb, cbCdh, cbCPARP)
 end
 
 # ---------------- founder parameter draws ----------------

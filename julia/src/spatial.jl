@@ -122,6 +122,12 @@ if CBK_CUSTOM
     include(ENV["BCELL_CALLBACKS_FILE"])
     println("custom callbacks loaded: ", get(ENV, "BCELL_CALLBACKS_FILE", ""))
 end
+# APP-COPY PATCH: extra cell-death callbacks (e.g. pMLKL) imported from notebook sheets.
+if !isdefined(@__MODULE__, :CBK_EXTRA_DEATHS)
+    global CBK_EXTRA_DEATHS = Tuple{Function,Function}[]
+end
+const CBK_EXTRA_DEATH_CBS = Tuple(ContinuousCallback(c, a, nothing, save_positions = (false, false)) for (c, a) in CBK_EXTRA_DEATHS)
+_cbset(parts...) = CallbackSet(parts..., CBK_EXTRA_DEATH_CBS...)
 prepareForSim(SimName, ["spatial"], [["k1_MYD88SELFACTIVATION-TLR"]], [[0.0]])
 const TC_ALG = make_strategyA_solver(tcSolverAlg; autodiff = useAutodiff)
 const SS_ALG = make_strategyA_solver(ssSolverAlg; autodiff = useAutodiff)
@@ -418,7 +424,7 @@ function spatial_callbacks(tbirth::Float64, allow_division::Bool)
             terminate!(integrator)
         end
         cb2d = DiscreteCallback((u, t, integ) -> u[indexOfCdh1] < 0.2, affectCdh_sp); cb3d = DiscreteCallback((u, t, integ) -> u[indexOfCPARP] >= 2500, affectCPARP_sp)
-        return allow_division ? CallbackSet(cbR, cbR2, cb2d, cb3d) : CallbackSet(cbR, cbR2, cb3d)
+        return allow_division ? _cbset(cbR, cbR2, cb2d, cb3d) : _cbset(cbR, cbR2, cb3d)
     end
     cb = ContinuousCallback(condition, affect!, affectNeg!, save_positions = (false, false))  # NEW: positions not needed (sol.u[end] only); (true,true) retained ~138KB/solve -> OOM
     affectCdh_sp = function (integrator)
@@ -453,16 +459,16 @@ function spatial_callbacks(tbirth::Float64, allow_division::Bool)
         cbR2 = DiscreteCallback((u, t, integ) -> _rb(u) < 0.8, function (integrator)
             integrator.u[indexOfSwitch] = 1
         end)
-        return allow_division ? CallbackSet(cbR, cbR2, cb2, cb3) : CallbackSet(cbR, cbR2, cb3)
+        return allow_division ? _cbset(cbR, cbR2, cb2, cb3) : _cbset(cbR, cbR2, cb3)
     end
     if RB_SINGLE_MODE  # one-sided Rb callback (upcrossing only); downcrossing applied at macro-step boundary in step loop
         cb1 = ContinuousCallback(condition, affect!, nothing, save_positions = (false, false))
-        return allow_division ? CallbackSet(cb1, cb2, cb3) : CallbackSet(cb1, cb3)
+        return allow_division ? _cbset(cb1, cb2, cb3) : _cbset(cb1, cb3)
     end
     if get(ENV, "SPATIAL_NO_RB_CB", "0") == "1"  # diagnostic: drop Rb-switch callback (fires constantly; leak suspect)
-        return allow_division ? CallbackSet(cb2, cb3) : CallbackSet(cb3)
+        return allow_division ? _cbset(cb2, cb3) : _cbset(cb3)
     end
-    return allow_division ? CallbackSet(cb, cb2, cb3) : CallbackSet(cb, cb3)
+    return allow_division ? _cbset(cb, cb2, cb3) : _cbset(cb, cb3)
 end
 
 # ---------------- setup founders ----------------

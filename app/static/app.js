@@ -92,7 +92,17 @@ function modelInfoText(model) {
   if (!model) return '';
   const mods = modelModuleNames(model);
   const linking = modelLinkingName(model);
-  return 'Modules: ' + (mods.length ? mods.join(', ') : '—') + ' · Linking: ' + (linking || '—');
+  let txt = 'Modules: ' + (mods.length ? mods.join(', ') : '—') + ' · Linking: ' + (linking || '—');
+  const cbs = model.callbacks;
+  if (cbs && typeof cbs === 'object') {
+    const roles = [];
+    if (cbs.switch) roles.push('Rb switch');
+    if (cbs.division) roles.push('division');
+    if (cbs.death) roles.push('death');
+    (Array.isArray(cbs.extra_deaths) ? cbs.extra_deaths : []).forEach(d => roles.push('death ' + (d && d.name ? d.name : '')));
+    if (roles.length) txt += ' · Callbacks: ' + roles.join(', ');
+  }
+  return txt;
 }
 function callbackRoleList(callbacks) {
   if (!callbacks) return [];
@@ -2817,7 +2827,14 @@ async function renderHome(app) {
       '<p style="font-size:13px;margin:4px 0"><strong>Modules (' + esc(a.n_modules || (a.modules || []).length) + '):</strong> ' + esc((a.modules || []).join(', ') || '—') + '</p>' +
       '<p style="font-size:13px;margin:4px 0"><strong>Linking module:</strong> ' + esc(a.linking || 'linking2023') + '</p>' +
       '<p style="font-size:13px;margin:4px 0"><strong>Parameters:</strong> ' + (bits.length ? bits.join(' · ') : '—') + '</p>' +
-      '<p style="font-size:13px;margin:4px 0"><strong>Input signals:</strong> ' + esc(importSignalSummary(a.signals)) + '</p>' +
+      '<p style="font-size:13px;margin:4px 0"><strong>Input signals:</strong> ' + esc(importSignalSummary(a.signals)) + '</p>';
+    const cbs = a.callbacks || {};
+    const cbBits = [];
+    if (cbs.switch) cbBits.push('Rb / ribosome switch (condition, affect!, affectNeg!)');
+    if (cbs.division) cbBits.push('Cell division (conditionCdh → affectCdh!' + (cbs.division.affect_no_new_cells ? ' + steady-state affectCdhNoNewCells!' : '') + ')');
+    if (cbs.death) cbBits.push('Cell death (conditionCPARP → affectCPARP!)');
+    (cbs.extra_deaths || []).forEach(d => cbBits.push('Additional cell death ' + d.name + ' (condition' + d.name + ' → affect' + d.name + '!)'));
+    html += '<p style="font-size:13px;margin:4px 0"><strong>Callbacks:</strong> ' + (cbBits.length ? esc(cbBits.join('; ')) + ' — imported and linked to cell division / cell death' : 'none detected') + '</p>' +
       '<p style="font-size:13px;margin:4px 0"><strong>Conditions:</strong> ' + (conds.length ? conds.length + ' active condition' + (conds.length === 1 ? '' : 's') + ' detected' : 'none active') + '</p>';
     if (conds.length) {
       html += '<label class="field" style="max-width:560px;margin-top:8px"><span class="lbl">Condition to load into the run builder</span><select id="importConditionSelect">' +

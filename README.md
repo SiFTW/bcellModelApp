@@ -14,10 +14,15 @@ can be compared/overlaid, downloaded, and shared by link
 
 The New run panel can **import a notebook sheet** (`.ipynb`): the server
 detects the module list, linking module, simulation parameters, SS/TC input
-signals (evaluated curves), conditions and mutations; the UI then prompts for
+signals (evaluated curves), conditions, mutations and active callbacks
+(Rb/ribosome switch, cell division `conditionCdh`/`affectCdh!` + steady-state
+`affectCdhNoNewCells!`, cell death `conditionCPARP`/`affectCPARP!`, and
+additional death callbacks such as pMLKL); the UI then prompts for
 the detected n×3 module definition files plus the linking module's three
 files, reuses an identical existing model automatically, or asks for a name
-and saves the uploaded model under `data/models/<id>/`. Imported parameters,
+and saves the uploaded model under `data/models/<id>/` (including its
+callbacks, which are linked into the bulk and spatial engines for division
+and death). Imported parameters,
 input curves, the selected condition and its mutations are loaded into the
 run builder. Every result also has a **downloadable reproduction package**
 (`/api/results/<slug>/repro.zip` / Repro `.zip` link on Results and run

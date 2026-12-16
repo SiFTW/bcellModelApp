@@ -830,7 +830,8 @@ class Handler(BaseHTTPRequestHandler):
                 res = resolve_imported_model(
                     body.get("modules") or [], body.get("linking") or {},
                     name=body.get("name"), notebook_content=body.get("notebook_content"),
-                    analysis=body.get("analysis"), notebook_name=str(body.get("notebook_name", "")))
+                    analysis=body.get("analysis"), notebook_name=str(body.get("notebook_name", "")),
+                    callbacks=body.get("callbacks"))
                 if "error" in res:
                     return self._err(400, res["error"])
                 return self._json({**res, "ok": True})
@@ -1099,6 +1100,17 @@ def validate_callbacks(cb):
         return None, None
     if not isinstance(cb, dict):
         return None, "callbacks must be an object"
+
+    def _check_code(v, label):
+        if not isinstance(v, str) or not v.strip():
+            return None, f"{label} is required and must be non-empty Julia code"
+        if len(v) > 8000:
+            return None, f"{label} is too long (max 8000 chars)"
+        low = v.lower()
+        if any(b in low for b in _CALLBACK_BANNED):
+            return None, f"{label} contains a disallowed construct"
+        return v, None
+
     out = {}
     for role, (fields, _fns) in CALLBACK_ROLES.items():
         if role not in cb or cb.get(role) is None:
@@ -1108,20 +1120,47 @@ def validate_callbacks(cb):
             return None, f"callbacks.{role} must be an object"
         clean = {}
         for fld in fields:
-            v = spec.get(fld)
-            if not isinstance(v, str) or not v.strip():
-                return None, f"callbacks.{role}.{fld} is required and must be non-empty Julia code"
-            if len(v) > 8000:
-                return None, f"callbacks.{role}.{fld} is too long (max 8000 chars)"
-            low = v.lower()
-            if any(b in low for b in _CALLBACK_BANNED):
-                return None, f"callbacks.{role}.{fld} contains a disallowed construct"
+            v, err = _check_code(spec.get(fld), f"callbacks.{role}.{fld}")
+            if err:
+                return None, err
             clean[fld] = v
+        # optional fields (division steady-state affect)
+        if role == "division" and spec.get("affect_no_new_cells"):
+            v, err = _check_code(spec.get("affect_no_new_cells"), "callbacks.division.affect_no_new_cells")
+            if err:
+                return None, err
+            clean["affect_no_new_cells"] = v
         out[role] = clean
+    if cb.get("extra_deaths") is not None:
+        ed = cb.get("extra_deaths")
+        if not isinstance(ed, list):
+            return None, "callbacks.extra_deaths must be a list"
+        if len(ed) > 10:
+            return None, "callbacks.extra_deaths supports at most 10 callbacks"
+        cleaner = []
+        seen = set()
+        for i, d in enumerate(ed):
+            if not isinstance(d, dict):
+                return None, f"callbacks.extra_deaths[{i}] must be an object"
+            nm = str(d.get("name", "") or "").strip()
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", nm or ""):
+                return None, f"callbacks.extra_deaths[{i}].name must be a valid Julia identifier"
+            if nm in seen:
+                return None, f"callbacks.extra_deaths: duplicate name {nm!r}"
+            seen.add(nm)
+            cnd, err = _check_code(d.get("condition"), f"callbacks.extra_deaths[{i}].condition")
+            if err:
+                return None, err
+            aff, err = _check_code(d.get("affect"), f"callbacks.extra_deaths[{i}].affect")
+            if err:
+                return None, err
+            cleaner.append({"name": nm, "condition": cnd, "affect": aff})
+        if cleaner:
+            out["extra_deaths"] = cleaner
     return out, None
 
 
-def make_callbacks_file(callbacks, path):
+def callbacks_file_text(callbacks):
     lines = ["# Generated from custom model definition (web app). Roles present override core defaults.",
              "# Condition scope: u (state vector), t, integrator. Affect scope: integrator (use integrator.u / integrator.uprev).",
              "# Species index globals from the core model are available (indexOfRb, indexOfCdh1, indexOfCPARP, indexOfMass, ...).",
@@ -1136,12 +1175,27 @@ def make_callbacks_file(callbacks, path):
         lines += ["", "global CBK_HAS_DIVISION = true",
                   "function conditionCdh(u, t, integrator)", s["condition"], "end",
                   "function affectCdh!(integrator)", s["affect"], "end"]
+        if s.get("affect_no_new_cells"):
+            lines += ["function affectCdhNoNewCells!(integrator)", s["affect_no_new_cells"], "end"]
     if "death" in callbacks:
         s = callbacks["death"]
         lines += ["", "function conditionCPARP(u, t, integrator)", s["condition"], "end",
                   "function affectCPARP!(integrator)", s["affect"], "end"]
+    extra = callbacks.get("extra_deaths") or []
+    for d in extra:
+        nm = d["name"]
+        lines += ["", f"function condition{nm}(u, t, integrator)", d["condition"], "end",
+                  f"function affect{nm}!(integrator)", d["affect"], "end"]
+    lines += ["", "global CBK_EXTRA_DEATHS = Tuple{Function,Function}[]"]
+    for d in extra:
+        nm = d["name"]
+        lines += [f"push!(CBK_EXTRA_DEATHS, (condition{nm}, affect{nm}!))"]
+    return "\n".join(lines) + "\n"
+
+
+def make_callbacks_file(callbacks, path):
     with open(path, "w") as f:
-        f.write("\n".join(lines) + "\n")
+        f.write(callbacks_file_text(callbacks))
     return path
 
 
@@ -1504,6 +1558,35 @@ def _generate_bulk_sheet_notebook(slug, meta, spec, manifest):
                               "global distributeDict[thisParams[j,1]] = (String(thisParams[j,1]) in _MUTATED_PARAMS) ? 0 : thisParams[j,3]")
                 c["source"] = s.splitlines(keepends=True)
                 break
+    # import custom callbacks (switch/division/death/extra deaths) into the sheet
+    if manifest and manifest.get("callbacks") and isinstance(manifest.get("callbacks"), dict):
+        cb_cell_idx = None
+        for i, c in enumerate(cells):
+            if c.get("cell_type") == "code":
+                s_i = "".join(c.get("source", []))
+                if "function getCallbackSets" in s_i or ("function conditionCdh" in s_i and "function affectCdh!" in s_i):
+                    cb_cell_idx = i
+                    break
+        if cb_cell_idx is not None:
+            cb_text = callbacks_file_text(manifest["callbacks"])
+            cb_text += """
+# Rebuild callback sets using the imported callbacks and any extra death callbacks.
+function getCallbackSets()
+    _extra = [ContinuousCallback(c, a, nothing, save_positions=(true,true)) for (c, a) in CBK_EXTRA_DEATHS]
+    cb = ContinuousCallback(condition, affect!, affectNeg!, save_positions=(true,true))
+    cb2 = ContinuousCallback(conditionCdh, affectCdh!, nothing, save_positions=(true,true))
+    cb3 = ContinuousCallback(conditionCPARP, affectCPARP!, nothing, save_positions=(true,true))
+    cb4 = ContinuousCallback(conditionCdh, affectCdhNoNewCells!, nothing, save_positions=(true,true))
+    cbs = CallbackSet(cb, cb2, cb3, _extra...)
+    cbNoDivision = CallbackSet(cb, cb3, _extra...)
+    cbSteadyState = CallbackSet(cb, cb4)
+    println("All callbacks defined")
+    return cbs, cbNoDivision, cbSteadyState
+end
+"""
+            new_cell = {"cell_type": "code", "execution_count": None, "metadata": {},
+                        "outputs": [], "source": cb_text.splitlines(keepends=True)}
+            cells.insert(cb_cell_idx + 1, new_cell)
     # clear outputs
     for c in cells:
         if c.get("cell_type") == "code":
@@ -2443,6 +2526,289 @@ end
 
 
 
+_CB_BLOCK_OPEN = re.compile(r"(?<![A-Za-z0-9_])(function|if|for|while|try|begin|let|quote|macro|struct|do)(?![A-Za-z0-9_])")
+_CB_BLOCK_END = re.compile(r"(?<![A-Za-z0-9_])end(?![A-Za-z0-9_])")
+
+
+def _julia_mask_strings(src):
+    """Replace chars inside string/char literals with spaces, preserving newlines."""
+    out = []
+    lines = src.split("\n")
+    in_triple = False
+    in_double = False
+    for line in lines:
+        res = []
+        i = 0
+        n = len(line)
+        while i < n:
+            if in_triple:
+                if line.startswith('"""', i):
+                    res.append("   "); i += 3; in_triple = False
+                else:
+                    res.append(" "); i += 1
+                continue
+            if in_double:
+                ch = line[i]
+                if ch == "\\" and i + 1 < n:
+                    res.append("  "); i += 2; continue
+                res.append(" ")
+                if ch == '"':
+                    in_double = False
+                i += 1; continue
+            if line.startswith('"""', i):
+                res.append("   "); i += 3; in_triple = True; continue
+            ch = line[i]
+            if ch == '"':
+                res.append(" "); i += 1; in_double = True; continue
+            if ch == "'" and i + 2 < n and line[i + 2] == "'":
+                res.append("   "); i += 3; continue
+            res.append(ch); i += 1
+        out.append("".join(res))
+    return "\n".join(out)
+
+
+def _julia_function_blocks(clean_code):
+    """Extract Julia `function name(args) ... end` definitions from comment-stripped code.
+    Each function block is scanned independently (robust to unrelated top-level blocks).
+    Returns {name: {'args': raw_arg_string, 'body': body_without_signature_and_closing_end}}."""
+    import re as _re
+    lines = clean_code.split("\n")
+    masked = _julia_mask_strings(clean_code).split("\n")
+    funcs = {}
+    for idx, raw_line in enumerate(lines):
+        mline = masked[idx] if idx < len(masked) else raw_line
+        m = _re.match(r"^\s*function\s+([A-Za-z_][A-Za-z0-9_]*!?)\s*\((.*)\)\s*$", mline)
+        if not m:
+            continue
+        name = m.group(1)
+        argstr = m.group(2)
+        opens = len(_CB_BLOCK_OPEN.findall(mline))
+        ends = len(_CB_BLOCK_END.findall(mline))
+        d = opens - ends
+        raw_m = _re.match(r"^\s*function\s+[A-Za-z_][A-Za-z0-9_]*!?\s*\((.*)\)(.*)$", raw_line)
+        if d <= 0:
+            rest = raw_m.group(2) if raw_m else ""
+            rest = _re.sub(r"\bend\s*$", "", rest).strip()
+            funcs[name] = {"args": argstr, "body": rest}
+            continue
+        depth = d
+        body_lines = []
+        j = idx + 1
+        while j < len(lines) and depth > 0:
+            mj = masked[j] if j < len(masked) else lines[j]
+            opens = len(_CB_BLOCK_OPEN.findall(mj))
+            ends = len(_CB_BLOCK_END.findall(mj))
+            nd = depth + opens - ends
+            if nd <= 0:
+                raw_body = _re.sub(r"\bend\b\s*$", "", lines[j])
+                if raw_body.strip():
+                    body_lines.append(raw_body)
+                depth = 0
+                break
+            body_lines.append(lines[j])
+            depth = nd
+            j += 1
+        funcs[name] = {"args": argstr, "body": "\n".join(body_lines).strip()}
+    return funcs
+
+
+def _cb_first_arg(argstr):
+    a = (argstr or "").split(",")[0].strip()
+    a = a.split("::")[0].strip()
+    a = a.split("=")[0].strip()
+    return a
+
+
+def _cb_rename_ident(body, old, new):
+    if not old or old == new:
+        return body
+    return re.sub(r"(?<![A-Za-z0-9_!])" + re.escape(old) + r"(?![A-Za-z0-9_!])", new, body)
+
+
+_CORE_CALLBACK_INDEX_NAMES = {
+    "Rb", "E2FRb", "pE2FRb", "HypoPRb", "Switch", "Cdh1", "FateSwitch", "CPARP",
+    "Mass", "GM", "IRF4", "AID", "DISC", "Blimp1", "Pax5", "Bcl6", "Bcl2t",
+    "BclxLt", "Mcl1t", "Ligand", "NIK", "NewSwitch",
+}
+
+
+def _cb_body(funcs, name, new_arg, index_map=None):
+    f = funcs.get(name)
+    if not f:
+        return None
+    body = f["body"].strip()
+    first = _cb_first_arg(f["args"])
+    if first:
+        body = _cb_rename_ident(body, first, new_arg)
+    if index_map is not None:
+        def _repl(m):
+            nm = m.group(1)
+            if nm in _CORE_CALLBACK_INDEX_NAMES:
+                return m.group(0)
+            species = index_map.get(nm, nm)
+            return "cbk_idx(" + json.dumps(species) + ")"
+        body = re.sub(r"indexOf([A-Za-z0-9_]+)", _repl, body)
+    return body
+
+
+def _extract_callbacks_from_code(raw_code):
+    """Extract active callback function bodies from notebook code (commented-out alternatives ignored).
+    Returns dict in the custom-model manifest callback schema:
+      switch{condition,affect_up,affect_down}, division{condition,affect[,affect_no_new_cells]},
+      death{condition,affect}, extra_deaths[{name,condition,affect}]."""
+    import re as _re
+    clean = _julia_strip_comments(raw_code)
+    funcs = _julia_function_blocks(clean)
+    # indexOf<Name> definitions active in the notebook (e.g. indexOfpMLKL in the GR sheet)
+    index_map = {}
+    for m in _re.finditer(r"indexOf([A-Za-z0-9_]+)\s*=\s*findfirst\(\s*x\s*->\s*\"([^\"]+)\"\s*==\s*x\s*,\s*syms\s*\)", clean):
+        index_map[m.group(1)] = m.group(2)
+    cb = {}
+    # Rb / ribosome switch: condition + up/down affects
+    if all(k in funcs for k in ("condition", "affect!", "affectNeg!")):
+        cb["switch"] = {
+            "condition": _cb_body(funcs, "condition", "u", index_map) or "",
+            "affect_up": _cb_body(funcs, "affect!", "integrator", index_map) or "",
+            "affect_down": _cb_body(funcs, "affectNeg!", "integrator", index_map) or "",
+        }
+    # Cell division: conditionCdh + affectCdh!
+    if "conditionCdh" in funcs and "affectCdh!" in funcs:
+        div = {
+            "condition": _cb_body(funcs, "conditionCdh", "u", index_map) or "",
+            "affect": _cb_body(funcs, "affectCdh!", "integrator", index_map) or "",
+        }
+        if "affectCdhNoNewCells!" in funcs:
+            div["affect_no_new_cells"] = _cb_body(funcs, "affectCdhNoNewCells!", "integrator", index_map) or ""
+        cb["division"] = div
+    # Cell death (canonical CPARP)
+    if "conditionCPARP" in funcs and "affectCPARP!" in funcs:
+        cb["death"] = {
+            "condition": _cb_body(funcs, "conditionCPARP", "u", index_map) or "",
+            "affect": _cb_body(funcs, "affectCPARP!", "integrator", index_map) or "",
+        }
+    # Additional cell-death callbacks (e.g. pMLKL in the GR model)
+    pairs = []
+    for m in _re.finditer(r"ContinuousCallback\s*\(\s*([A-Za-z_][A-Za-z0-9_!]*)\s*,\s*([A-Za-z_][A-Za-z0-9_!]*)", clean):
+        pairs.append((m.group(1), m.group(2)))
+    for cname in funcs.keys():
+        if cname.startswith("condition") and cname not in ("condition", "conditionCdh", "conditionCPARP"):
+            suffix = cname[len("condition"):]
+            aname = "affect" + suffix + "!"
+            if aname in funcs:
+                pairs.append((cname, aname))
+    known_conds = {"condition", "conditionCdh", "conditionCPARP"}
+    extra = []
+    seen_suffix = set()
+    for cname, aname in pairs:
+        if cname in known_conds or cname not in funcs or aname not in funcs:
+            continue
+        abody = _cb_body(funcs, aname, "integrator", index_map) or ""
+        is_death = bool(_re.search(r"indexOfFateSwitch\]\s*=\s*2(?![0-9.])", abody) or
+                        (_re.search(r"FateSwitch", abody) and _re.search(r"=\s*2(?![0-9.])", abody)))
+        if not is_death:
+            continue
+        suffix = cname[len("condition"):] if cname.startswith("condition") and len(cname) > len("condition") else cname
+        suffix = _re.sub(r"[^A-Za-z0-9_]", "", suffix).strip("_") or "extra"
+        if not _re.match(r"^[A-Za-z_]", suffix):
+            suffix = "X" + suffix
+        if suffix in seen_suffix:
+            continue
+        seen_suffix.add(suffix)
+        extra.append({
+            "name": suffix,
+            "condition": _cb_body(funcs, cname, "u", index_map) or "",
+            "affect": abody,
+        })
+    if extra:
+        cb["extra_deaths"] = extra
+    return cb
+
+
+def _cb_body_norm(body):
+    """Canonicalize callback body for equivalence checks (strip whitespace/comments/known birth guard/auto_dt_reset)."""
+    b = str(body or "")
+    b = _julia_strip_comments(b)
+    b = re.sub(r"(?<![A-Za-z0-9_])return(?![A-Za-z0-9_])", "", b)
+    b = re.sub(r"\s+", "", b)
+    b = b.replace("auto_dt_reset!(integrator);", "").replace("auto_dt_reset!(integrator)", "")
+    b = re.sub(r"if\(integrator\.t-integrator\.sol\.prob\.tspan\[1\]\)<60(?:\.0)?(?:return)?(?:0(?:\.0)?)?end", "", b)
+    b = b.strip(";")
+    return b
+
+
+_template_callbacks_cache = {"loaded": False, "callbacks": {}}
+
+
+def _template_sheet_callbacks():
+    if _template_callbacks_cache["loaded"]:
+        return _template_callbacks_cache["callbacks"]
+    cb = {}
+    try:
+        tp = os.path.join(APP_ROOT, "templates", "sheet_template.ipynb")
+        nb = json.load(open(tp))
+        raw = "\n".join("".join(c.get("source", [])) for c in nb.get("cells", []) if c.get("cell_type") == "code")
+        cb = _extract_callbacks_from_code(raw)
+    except Exception:
+        cb = {}
+    _template_callbacks_cache["loaded"] = True
+    _template_callbacks_cache["callbacks"] = cb
+    return cb
+
+
+def _callbacks_standard_identity(cb):
+    """Return True when callbacks match the standard sheet/core callbacks for switch/division/death."""
+    if not cb:
+        return True
+    std = _template_sheet_callbacks()
+    if not std:
+        return False
+    if cb.get("extra_deaths"):
+        return False
+    for role in ("switch", "division", "death"):
+        ur = cb.get(role)
+        if not ur:
+            continue
+        sr = std.get(role) or {}
+        for k, v in ur.items():
+            if k not in sr:
+                return False
+            if _cb_body_norm(v) != _cb_body_norm(sr.get(k)):
+                return False
+    return True
+
+
+def _callbacks_identity(cb):
+    """Identity for model matching: None means default engine callbacks."""
+    if not cb:
+        return None
+    if _callbacks_standard_identity(cb):
+        return None
+    def _norm_obj(obj):
+        if isinstance(obj, dict):
+            return {k: _norm_obj(v) for k, v in sorted(obj.items())}
+        if isinstance(obj, list):
+            return [_norm_obj(x) for x in obj]
+        if isinstance(obj, str):
+            return _cb_body_norm(obj)
+        return obj
+    # normalize keys and body text; face names remain in structured fields
+    return json.dumps(_norm_obj(cb), sort_keys=True, separators=(",", ":"))
+
+
+def _callback_summary(cb):
+    out = []
+    if cb.get("switch"):
+        out.append("Rb / ribosome switch (condition, affect!, affectNeg!)")
+    if cb.get("division"):
+        extra = ", affectCdhNoNewCells!" if cb["division"].get("affect_no_new_cells") else ""
+        out.append("Cell division (conditionCdh -> affectCdh!" + extra + ")")
+    if cb.get("death"):
+        out.append("Cell death (conditionCPARP -> affectCPARP!)")
+    for d in cb.get("extra_deaths") or []:
+        out.append("Additional cell death (condition%s -> affect%s!)" % (d.get("name", ""), d.get("name", "")))
+    return out
+
+
 def analyze_sheet(notebook_content, filename=""):
     try:
         nb = json.loads(notebook_content)
@@ -2573,6 +2939,8 @@ def analyze_sheet(notebook_content, filename=""):
                     csig.setdefault(kind, {})[phase] = {"function": fn, "points": curves.get(fn)}
         conditions.append({"name": cname, "mutations": muts, "signals": csig})
 
+    callbacks = _extract_callbacks_from_code(raw_code)
+
     # sheet_parameters convenience
     def _minutes_to_h(v):
         try:
@@ -2599,6 +2967,9 @@ def analyze_sheet(notebook_content, filename=""):
         "conditions": conditions,
         "curve_error": curve_err,
         "has_notebook_conditions": len(conditions) > 0,
+        "callbacks": callbacks,
+        "callback_summary": _callback_summary(callbacks),
+        "has_callbacks": bool(callbacks),
     }
 
 
@@ -2641,9 +3012,16 @@ def _all_models():
     return out
 
 
-def resolve_imported_model(modules_payload, linking_payload, name=None, notebook_content=None, analysis=None, notebook_name=""):
+def resolve_imported_model(modules_payload, linking_payload, name=None, notebook_content=None, analysis=None, notebook_name="", callbacks=None):
     """Modules payload: [{name, reactions, rate_laws, parameters}], linking: {name, reactions, rate_laws, parameters}.
     Returns {'matched': manifest} | {'needs_name': True} | {'created': manifest} | {'error': msg}."""
+    raw_cb = callbacks
+    if raw_cb is None and isinstance(analysis, dict):
+        raw_cb = analysis.get("callbacks")
+    cbks, cbk_err = validate_callbacks(raw_cb)
+    if cbk_err:
+        return {"error": "callbacks: " + cbk_err}
+    req_cb_identity = _callbacks_identity(cbks)
     mods = []
     seen = set()
     for mod in modules_payload or []:
@@ -2670,6 +3048,10 @@ def resolve_imported_model(modules_payload, linking_payload, name=None, notebook
                 "linking": {"name": link_name, "files": {k: _norm_model_text(link[k]) for k in ("reactions", "rate_laws", "parameters")}},
                 "modules_order": [m["name"] for m in mods]}
     for cand in _all_models():
+        # Model identity includes callbacks: predefined TF7 default has default engine callbacks
+        cand_identity = None if cand.get("predefined") else _callbacks_identity(cand.get("callbacks") or {})
+        if cand_identity != req_cb_identity:
+            continue
         try:
             cmap = _model_file_map_from_manifest({**cand, "predefined": bool(cand.get("predefined"))})
         except Exception:
@@ -2687,7 +3069,8 @@ def resolve_imported_model(modules_payload, linking_payload, name=None, notebook
             if cmap["modules"].get(mn) != uploaded["modules"].get(mn):
                 ok = False; break
         if ok:
-            return {"matched": {k: cand.get(k) for k in ("id", "name", "modules", "linking", "predefined")}, "matched_id": cand.get("id")}
+            matched = {k: cand.get(k) for k in ("id", "name", "modules", "linking", "predefined", "callbacks")}
+            return {"matched": matched, "matched_id": cand.get("id")}
     if not name or not str(name).strip():
         return {"needs_name": True}
     name = str(name).strip()
@@ -2706,11 +3089,14 @@ def resolve_imported_model(modules_payload, linking_payload, name=None, notebook
     _write(link_name, link)
     manifest = {"id": mid, "name": name, "predefined": False, "modules": [m["name"] for m in mods],
                 "linking": link_name, "created": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    if cbks:
+        manifest["callbacks"] = cbks
     if analysis:
         summary = {
             "parameters": analysis.get("parameters"),
             "signals": {k: {ph: v.get("function") for ph, v in (d or {}).items()} for k, d in (analysis.get("signals") or {}).items()},
             "conditions": analysis.get("conditions"),
+            "callbacks": _callback_summary(cbks or {}),
         }
         manifest["sheet_import"] = summary
     if notebook_content:
