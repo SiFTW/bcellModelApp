@@ -524,6 +524,14 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/" or path == "/index.html":
                 p = os.path.join(STATIC_DIR, "index.html")
                 return self._send(200, open(p, "rb").read(), "text/html")
+            # Assets are linked relative to "/" (index.html sits at the root),
+            # so serve them at the root as well as under /static/.
+            _asset = path.lstrip("/")
+            if _asset and "/" not in _asset:
+                _p = os.path.join(STATIC_DIR, _asset)
+                if os.path.isfile(_p):
+                    _ct = "text/css" if _asset.endswith(".css") else "application/javascript" if _asset.endswith(".js") else "text/html"
+                    return self._send(200, open(_p, "rb").read(), _ct)
             if path.startswith("/static/"):
                 rel = os.path.basename(urllib.parse.unquote(path[len("/static/"):]))
                 p = os.path.join(STATIC_DIR, rel)
