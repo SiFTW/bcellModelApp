@@ -34,7 +34,17 @@ reactions.csv, rateLaws.csv, parameters.csv). In combined mode the server
 reverses the sheet's `combineModels` step using the parameter-name module
 suffixes (e.g. `-TLR`, `-GR`, `-NFkB-new`; linking uses `-linking`) and
 rebuilds the `moduleName/reactions.csv`, `moduleName/rateLaws.csv` and
-`moduleName/parameters.csv` folder structure for the import interface. Every result also has a **downloadable reproduction package**
+`moduleName/parameters.csv` folder structure for the import interface. Every result also has a **Start new simulation** / **Recreate** action
+(run detail and Results table) that opens the New run builder populated with
+the model, mode, parameters, seed, species storage, input curves (including
+imported extra signals), mutations, treatment and spatial arrangement used
+for that result, so submitting unchanged recreates the same run while still
+allowing edits to curves/mutations before running. For app-submitted jobs the
+stored job spec is used (`/api/results/<slug>/recreate`); historical imported
+results are reconstructed from metadata/config with a note that curves/seed
+may be approximate.
+
+Every result also has a **downloadable reproduction package**
 (`/api/results/<slug>/repro.zip` / Repro `.zip` link on Results and run
 detail): a self-contained JupyterHub bundle containing a Julia notebook in
 the sheet format (parameters, `conditions`, `paramsToChange`,

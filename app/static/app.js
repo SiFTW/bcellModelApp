@@ -1870,15 +1870,17 @@ function parseRoute() {
 function setActiveNav(key) {
   $$('.main-nav a').forEach(a => a.classList.toggle('active', a.getAttribute('data-nav') === key));
 }
+let routerToken = 0;
 async function router() {
   clearTimers();
+  const token = ++routerToken;
   const app = $('#app');
   if (!app) return;
   const route = parseRoute();
   const parts = route.parts;
   app.innerHTML = '<div class="loading-card">Loading…</div>';
   try {
-    if (parts.length === 0 || (parts.length === 1 && parts[0] === 'home')) { setActiveNav('home'); await renderHome(app); }
+    if (parts.length === 0 || (parts.length === 1 && parts[0] === 'home')) { setActiveNav('home'); await renderHome(app, route.query); }
     else if (parts[0] === 'results') { setActiveNav('results'); await renderResults(app); }
     else if (parts[0] === 'run' && parts[1]) { setActiveNav('results'); await renderRun(app, parts[1]); }
     else if (parts[0] === 'compare') { setActiveNav('compare'); await renderCompare(app, route.query); }
@@ -1886,8 +1888,9 @@ async function router() {
     else if (parts[0] === 'jobs' && parts[1]) { setActiveNav('jobs'); await renderJob(app, parts[1]); }
     else if (parts[0] === 'job' && parts[1]) { setActiveNav('jobs'); await renderJob(app, parts[1]); }
     else if (parts[0] === 'jobs') { setActiveNav('jobs'); await renderJobs(app); }
-    else { setActiveNav('home'); await renderHome(app); }
+    else { setActiveNav('home'); await renderHome(app, route.query); }
   } catch (err) {
+    if (token !== routerToken) return;
     app.innerHTML = '<div class="card"><h1>Something went wrong</h1><div class="status-box error">' + esc(err && err.message ? err.message : err) + '</div><p><a href="#/">&larr; Back to run builder</a></p></div>';
   }
   if (app.focus) { try { app.focus(); } catch (e) { /* ignore */ } }
@@ -1933,7 +1936,7 @@ function deriveStromalTypes(arrangements) {
   return found.length ? found : DEFAULT_STROMAL_TYPES.slice();
 }
 
-async function renderHome(app) {
+async function renderHome(app, query) {
   cacheCurves = JSON.parse(JSON.stringify(FALLBACK_CURVES));
   const customPoints = [];
   const editors = {};
@@ -1965,6 +1968,7 @@ async function renderHome(app) {
 
   app.innerHTML =
     '<div class="page-head"><h1>New run</h1><p class="subtitle">Configure a bulk or spatial multiscale simulation — choose a model, signalling curves, treatment, and submit.</p></div>' +
+    '<div id="recreateNotice" class="status-box" style="display:none"></div>' +
     '<form id="builderForm" novalidate>' +
 
     '<section class="card" id="modelCard"><h2>Model</h2>' +
@@ -3773,6 +3777,131 @@ async function renderHome(app) {
     }
   });
 
+  async function applyRecreateConfig(cfg) {
+    const notice = $('#recreateNotice');
+    try {
+      const warnings = Array.isArray(cfg.warnings) ? cfg.warnings.slice() : [];
+      let modelId = String(cfg.model_id || 'tf7-combined');
+      if (!findModelById(cacheModelsData, modelId)) {
+        warnings.push('Model "' + modelId + '" was not found; using the TF7 combined model instead.');
+        modelId = 'tf7-combined';
+      }
+      const modelSel = $('#modelSelect');
+      if (modelSel) { modelSel.value = modelId; updateModelInfo(); }
+      await loadParamContextForModel(modelId, cacheParams || []);
+      refreshParamAutocompleteContexts();
+      const mode = cfg.mode === 'spatial' ? 'spatial' : 'bulk';
+      const modeRadio = $('input[name="mode"][value="' + mode + '"]');
+      if (modeRadio) { modeRadio.checked = true; modeRadio.dispatchEvent(new Event('change')); }
+      $('#jobName').value = cfg.job_name || '';
+      $('#nFounders').value = Number.isFinite(Number(cfg.n_founders)) ? Number(cfg.n_founders) : 100;
+      $('#durationH').value = Number.isFinite(Number(cfg.duration_h)) ? Number(cfg.duration_h) : 72;
+      $('#seed').value = Number.isFinite(Number(cfg.seed)) ? Number(cfg.seed) : 1;
+      if (cfg.cores !== undefined && cfg.cores !== null && Number.isFinite(Number(cfg.cores))) {
+        $('#cores').value = clamp(Math.round(Number(cfg.cores)), 1, 16);
+      }
+      const dv = Number(cfg.divCV);
+      const dvSel = $('#divCVSel');
+      const dvMatch = Number.isFinite(dv) ? Array.from(dvSel.options).find(o => o.value !== 'custom' && Math.abs(Number(o.value) - dv) < 1e-12) : null;
+      if (dvMatch) dvSel.value = dvMatch.value;
+      else if (Number.isFinite(dv)) { dvSel.value = 'custom'; $('#divCVCustom').value = dv; }
+      else dvSel.value = '0';
+      $('#divCVCustWrap').classList.toggle('hidden-section', dvSel.value !== 'custom');
+      // species storage
+      if (cfg.store_all_species) {
+        const allCb = $('#storeAllSpecies');
+        if (allCb) allCb.checked = true;
+      } else {
+        const allCb = $('#storeAllSpecies');
+        if (allCb) allCb.checked = false;
+        const keep = Array.isArray(cfg.store_species) ? cfg.store_species : [];
+        if (keep.length) {
+          selectedSpecies.clear();
+          keep.forEach(sp => selectedSpecies.add(String(sp)));
+        }
+      }
+      syncStoreAllToggle();
+      renderSpeciesList();
+      // input curves (including extra imported signals)
+      const curves = cfg.curves && typeof cfg.curves === 'object' ? cfg.curves : {};
+      const curveKeys = Object.keys(curves);
+      ['TLR', 'BCR', 'NIK'].forEach(k => { if (curveKeys.indexOf(k) === -1) curveKeys.push(k); });
+      resetExtraBuilderCurves(new Set(curveKeys));
+      curveKeys.forEach(k => addBuilderCurve(k));
+      curveKeys.forEach(k => {
+        const phases = curves[k] || {};
+        ['SS', 'TC'].forEach(ph => {
+          const entry = phases[ph];
+          if (Array.isArray(entry) && entry.length) setImportedEditorPoints(editors[k + ':' + ph], entry);
+        });
+      });
+      // mutations
+      const mutHost = $('#mutationRows');
+      if (mutHost) {
+        mutHost.innerHTML = '';
+        const muts = Array.isArray(cfg.mutations) ? cfg.mutations : [];
+        let added = 0;
+        muts.forEach(m => {
+          if (!Array.isArray(m) || !m[0]) return;
+          addMutationRow(String(m[0]), num(m[1], 1)); added++;
+        });
+        if (!added) addMutationRow('', 1);
+      }
+      // treatment
+      const trt = cfg.treatment && typeof cfg.treatment === 'object' ? cfg.treatment : {};
+      const tName = trt.name === undefined || trt.name === null ? '' : String(trt.name);
+      $('#treatName').value = tName;
+      $('#treatStart').value = Number.isFinite(Number(trt.start_h)) ? Number(trt.start_h) : 0;
+      const trtPresetSel = $('#treatmentPreset');
+      if (trtPresetSel) {
+        const opt = Array.from(trtPresetSel.options).find(o => o.value && o.value.toLowerCase() === tName.toLowerCase());
+        trtPresetSel.value = opt ? opt.value : '';
+      }
+      const trtHost = $('#treatmentTargets');
+      if (trtHost) {
+        trtHost.innerHTML = '';
+        const targets = Array.isArray(trt.targets) ? trt.targets : [];
+        targets.forEach(t => { if (Array.isArray(t) && t[0]) addTreatmentRow(String(t[0]), num(t[1], 1)); });
+        if (!$$('.target-row', trtHost).length) addTreatmentRow('', 1);
+      }
+      // spatial arrangement
+      if (mode === 'spatial') {
+        const arr = cfg.arrangement && typeof cfg.arrangement === 'object' ? cfg.arrangement : { kind: 'preset', preset: '' };
+        if (arr.kind === 'custom') {
+          const kindRadio = $('input[name="arrKind"][value="custom"]');
+          if (kindRadio) { kindRadio.checked = true; kindRadio.dispatchEvent(new Event('change')); }
+          const dim = Number(arr.dim) === 3 ? 3 : 2;
+          const dimRadio = $('input[name="arrDim"][value="' + dim + '"]');
+          if (dimRadio) { dimRadio.checked = true; dimRadio.dispatchEvent(new Event('change')); }
+          customPoints.length = 0;
+          (Array.isArray(arr.points) ? arr.points : []).forEach(p => {
+            if (!Array.isArray(p) || p.length < 3) return;
+            customPoints.push([num(p[0], 0), num(p[1], 0), num(p[2], 0), p.length > 3 && p[3] ? String(p[3]) : 'Tfh']);
+          });
+          renderPointsList();
+        } else {
+          const kindRadio = $('input[name="arrKind"][value="preset"]');
+          if (kindRadio) { kindRadio.checked = true; kindRadio.dispatchEvent(new Event('change')); }
+          const presetSel = $('#arrPreset');
+          const wanted = arr.preset ? String(arr.preset) : '';
+          if (wanted && Array.from(presetSel.options).some(o => o.value === wanted)) {
+            presetSel.value = wanted;
+            presetSel.dispatchEvent(new Event('change'));
+          } else if (wanted) {
+            warnings.push('Arrangement preset "' + wanted + '" is not available; kept the current preset.');
+          }
+        }
+      }
+      drawSpatial();
+      scheduleBuilderFieldFetch();
+      let txt = 'Loaded all settings from result "' + (cfg.title || cfg.slug) + '". Press “Submit run” to recreate the identical simulation, or adjust input curves, mutations or other options first.';
+      if (warnings.length) txt += ' Notes: ' + warnings.join(' ');
+      if (notice) setStatus(notice, txt, warnings.length ? 'info' : 'success');
+    } catch (err) {
+      if (notice) setStatus(notice, 'Could not populate builder from result: ' + (err && err.message ? err.message : err), 'error');
+    }
+  }
+
   /* --- load presets / params / treatments / arrangements --- */
   const results = await Promise.allSettled([
     fetchJSON('/api/model/parameters'),
@@ -3831,6 +3960,16 @@ async function renderHome(app) {
   Object.keys(editors).forEach(k => drawPreview(editors[k]));
   drawSpatial();
   if (errors.length) setStatus(statusEl, 'Some preset data could not be loaded (defaults are in use):\n' + errors.join('\n'), 'error');
+  const recreateSlug = query && typeof query.get === 'function' ? query.get('recreate') : '';
+  if (recreateSlug) {
+    try {
+      const cfg = await fetchJSON('/api/results/' + enc(recreateSlug) + '/recreate');
+      await applyRecreateConfig(cfg);
+    } catch (err) {
+      const notice = $('#recreateNotice');
+      if (notice) setStatus(notice, 'Could not load run settings for ' + recreateSlug + ': ' + (err && err.message ? err.message : err), 'error');
+    }
+  }
 }
 
 /* ---------- 2. Previous results ---------- */
@@ -3895,7 +4034,7 @@ async function renderResults(app) {
     displayedSlugs = filtered.map(r => String(r.slug || '')).filter(Boolean);
     const wrap = $('#resTableWrap');
     if (!filtered.length) { wrap.innerHTML = '<p class="muted">No results match the current filters.</p>'; return; }
-    wrap.innerHTML = '<table class="data"><thead><tr><th>Compare</th><th>Run</th><th>Kind</th><th>Condition</th><th>Treatment</th><th class="num">Founders</th><th class="num">divCV</th><th class="num">Duration (h)</th><th>Snapshots</th><th>Repro</th></tr></thead><tbody>' +
+    wrap.innerHTML = '<table class="data"><thead><tr><th>Compare</th><th>Run</th><th>Kind</th><th>Condition</th><th>Treatment</th><th class="num">Founders</th><th class="num">divCV</th><th class="num">Duration (h)</th><th>Snapshots</th><th>Repro</th><th>New run</th></tr></thead><tbody>' +
       filtered.map(r => {
         const slug = String(r.slug || '');
         return '<tr><td><input type="checkbox" class="cmp-check" data-slug="' + esc(slug) + '"' + (compareSet.has(slug) ? ' checked' : '') + ' aria-label="Select ' + esc(slug) + ' for compare"></td>' +
@@ -3904,7 +4043,8 @@ async function renderResults(app) {
           '<td>' + esc(r.condition || '—') + '</td><td>' + esc(r.treatment || '—') + '</td>' +
           '<td class="num">' + esc(fmt(r.n_founders)) + '</td><td class="num">' + esc(fmt(r.divCV)) + '</td><td class="num">' + esc(fmt(r.duration_h)) + '</td>' +
           '<td>' + (r.has_snapshots ? 'yes' : 'no') + '</td>' +
-          '<td>' + (slug ? '<a href="/api/results/' + enc(slug) + '/repro.zip" download="reproduce_' + esc(slug) + '.zip" title="Download self-contained JupyterHub reproduction package (.zip)">Repro .zip</a>' : '—') + '</td></tr>';
+          '<td>' + (slug ? '<a href="/api/results/' + enc(slug) + '/repro.zip" download="reproduce_' + esc(slug) + '.zip" title="Download self-contained JupyterHub reproduction package (.zip)">Repro .zip</a>' : '—') + '</td>' +
+          '<td>' + (slug ? '<a href="#/?recreate=' + enc(slug) + '" title="Start a new simulation populated from this result">Recreate</a>' : '—') + '</td></tr>';
       }).join('') + '</tbody></table>';
     $$('.cmp-check', wrap).forEach(cb => cb.addEventListener('change', () => {
       const slug = cb.getAttribute('data-slug');
@@ -3933,7 +4073,8 @@ async function renderRun(app, slug) {
   playerRenderGeneration++;
   app.innerHTML =
     '<p><a href="#/results">&larr; All results</a></p>' +
-    '<div class="page-head"><h1 id="runTitle">Run</h1><p class="subtitle" id="runSlug"></p></div>' +
+    '<div class="page-head"><h1 id="runTitle">Run</h1><p class="subtitle" id="runSlug"></p>' +
+      '<div class="btn-row" style="margin-top:8px"><a class="btn primary" id="recreateRunBtn" href="#/?recreate=' + enc(slug) + '">Start new simulation based on these results</a></div></div>' +
     '<div id="runStatus" class="status-box" style="display:none"></div>' +
     '<section class="card"><h2>Metadata</h2><div id="metaTable"><p class="muted">Loading metadata…</p></div></section>' +
     '<section class="card"><h2>Time series</h2>' +

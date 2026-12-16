@@ -624,6 +624,13 @@ class Handler(BaseHTTPRequestHandler):
                 if os.path.isfile(idx):
                     return self._send(200, open(idx, "rb").read())
                 return self._json([])
+            m = re.match(r"^/api/results/([^/]+)/recreate$", path)
+            if m:
+                slug = urllib.parse.unquote(m.group(1))
+                payload, err = recreate_payload(slug)
+                if err or payload is None:
+                    return self._err(404, err or "unknown run")
+                return self._json(payload)
             m = re.match(r"^/api/results/([^/]+)$", path)
             if m:
                 slug = m.group(1)
@@ -1803,6 +1810,213 @@ def _load_job_spec(slug):
         if st:
             return st.get("spec"), m.group(1)
     return None, None
+
+
+def _cfg_number_dict_value(text, key):
+    """Extract a flat numeric Dict("name" => value, ...) assigned to key in a Julia config literal."""
+    m = re.search(r'"' + re.escape(key) + r'"\s*=>\s*Dict\{[^}]*\}\((.*?)\)', text, re.S)
+    if not m:
+        return {}
+    out = {}
+    for pm in re.finditer(r'"([^"]+)"\s*=>\s*([-+0-9.eE]+)', m.group(1)):
+        try:
+            out[pm.group(1)] = float(pm.group(2))
+        except ValueError:
+            pass
+    return out
+
+
+def _recreate_from_condition(cond):
+    cm = _bulk_sheet_curves_mutations_from_condition(cond)
+    return {
+        "TLR": {"SS": cm["tlr_ss"], "TC": cm["tlr_tc"]},
+        "BCR": {"SS": cm["bcr_ss"], "TC": cm["bcr_tc"]},
+        "NIK": {"SS": cm["nik_ss"], "TC": cm["nik_tc"]},
+    }, cm["mutations"]
+
+
+def recreate_payload(slug):
+    """Return full New-run builder payload used to recreate the result with this slug."""
+    rdir = os.path.join(RESULTS_DIR, slug)
+    mp = os.path.join(rdir, "metadata.json")
+    if not (slug_ok(slug) and os.path.isfile(mp)):
+        return None, "unknown run"
+    meta = json.load(open(mp))
+    spec, jid = _load_job_spec(slug)
+    warnings = []
+    zero = [[0.0, 0.0], [100000.0, 0.0]]
+    nikbase = [[0.0, 0.75], [100000.0, 0.75]]
+    if spec and isinstance(spec, dict):
+        mode = str(spec.get("mode", "bulk"))
+        if mode == "bulkGuided":
+            mode = "bulk"
+        model_id = str(spec.get("model_id") or "tf7-combined")
+        if model_id != "tf7-combined":
+            m = get_model(model_id)
+            if not m:
+                warnings.append("The original custom model %r is no longer available; selected the default TF7 combined model instead." % model_id)
+                model_id = "tf7-combined"
+        def _norm_curve_pts(raw, dflt):
+            try:
+                return _norm_pts(raw, dflt)
+            except Exception:
+                return _norm_pts(None, dflt)
+        curves = {}
+        raw_curves = spec.get("curves") or {}
+        if isinstance(raw_curves, dict):
+            for sig, phases in raw_curves.items():
+                if not isinstance(phases, dict):
+                    continue
+                dflt = nikbase if str(sig).upper() == "NIK" else zero
+                curves[str(sig)] = {
+                    "SS": _norm_curve_pts(phases.get("SS"), dflt),
+                    "TC": _norm_curve_pts(phases.get("TC"), dflt),
+                }
+        for sig, dflt in (("TLR", zero), ("BCR", zero), ("NIK", nikbase)):
+            if sig not in curves:
+                curves[sig] = {"SS": _norm_pts(None, dflt), "TC": _norm_pts(None, dflt)}
+        muts = []
+        for m in spec.get("mutations") or []:
+            try:
+                muts.append([str(m[0]), float(m[1])])
+            except (TypeError, IndexError, ValueError):
+                pass
+        trt = spec.get("treatment") or {}
+        targets = []
+        for tg in trt.get("targets") or []:
+            try:
+                targets.append([str(tg[0]), float(tg[1])])
+            except (TypeError, IndexError, ValueError):
+                pass
+        treatment = {
+            "name": str(trt.get("name", "") or ""),
+            "start_h": float(trt.get("start_h", 0) or 0),
+            "targets": targets,
+        }
+        arrangement = spec.get("arrangement") or {"kind": "preset", "preset": ""}
+        if mode == "spatial" and isinstance(arrangement, dict) and arrangement.get("kind") == "custom":
+            pts = []
+            dim = int(arrangement.get("dim", 2) or 2)
+            for p in arrangement.get("points") or []:
+                if isinstance(p, list) and len(p) >= 3:
+                    try:
+                        pts.append([float(p[0]), float(p[1]), float(p[2]), str(p[3] if len(p) > 3 else "Tfh")])
+                    except (TypeError, ValueError):
+                        pass
+            arrangement = {"kind": "custom", "dim": dim, "points": pts}
+        payload = {
+            "ok": True, "slug": slug, "title": meta.get("title") or slug,
+            "job_name": str(spec.get("name") or meta.get("title") or slug),
+            "model_id": model_id, "mode": mode,
+            "n_founders": int(spec.get("n_founders", meta.get("n_founders") or 100) or 100),
+            "divCV": float(spec.get("divCV", meta.get("divCV") if meta.get("divCV") is not None else 0.072) or 0.0),
+            "duration_h": float(spec.get("duration_h", meta.get("duration_h") or 144.0) or 144.0),
+            "seed": int(spec.get("seed", 1) or 0),
+            "cores": int(spec.get("cores", 8) or 8),
+            "curves": curves, "mutations": muts, "treatment": treatment,
+            "arrangement": arrangement,
+            "store_all_species": bool(spec.get("store_all_species", False)),
+            "store_species": list(spec.get("store_species") or []),
+            "exact": True, "source_job": jid, "warnings": warnings,
+        }
+        return payload, None
+
+    # ---- fallback for pre-existing imported results without a stored job spec ----
+    warnings.append("The original job submission was not stored for this result; settings were reconstructed from the result metadata/config (curves and seed may be approximate).")
+    kind = str(meta.get("kind", "bulk")).lower()
+    mode = "spatial" if kind == "spatial" else "bulk"
+    model_id = str(meta.get("model_id") or "tf7-combined")
+    if model_id != "tf7-combined" and not get_model(model_id):
+        model_id = "tf7-combined"
+    payload = {
+        "ok": True, "slug": slug, "title": meta.get("title") or slug,
+        "job_name": str(meta.get("title") or meta.get("condition") or slug),
+        "model_id": model_id, "mode": mode,
+        "n_founders": int(meta.get("n_founders") or 100),
+        "divCV": float(meta.get("divCV")) if str(meta.get("divCV", "")).strip() not in ("", "None", "null", "nan") else (0.072 if mode == "spatial" else 0),
+        "duration_h": float(meta.get("duration_h") or 144.0),
+        "seed": int(meta.get("seed", 1) if meta.get("seed") is not None else (123 if mode == "spatial" else 1)),
+        "cores": 8,
+        "curves": {}, "mutations": [], "treatment": {},
+        "arrangement": {"kind": "preset", "preset": ""},
+        "store_all_species": bool(meta.get("store_all_species", False)),
+        "store_species": list(meta.get("store_species") or []),
+        "exact": False, "source_job": None, "warnings": warnings,
+    }
+    if mode == "spatial":
+        cfg_text = ""
+        for cand in (os.path.join(rdir, "config.txt"), os.path.join(meta.get("source") or "", "config.txt")):
+            if os.path.isfile(cand):
+                cfg_text = open(cand, errors="replace").read().strip()
+                break
+        if cfg_text:
+            cpg = [[0.0, 1.0], [4320.0, 1.0], [4380.0, 0.0], [100000.0, 0.0]]
+            bcrp = [[0.0, 0.103], [4320.0, 0.103], [4380.0, 0.0], [100000.0, 0.0]]
+            tlr_name = str(_cfg_regex_value(cfg_text, "tlr_curve") or "none")
+            bcr_name = str(_cfg_regex_value(cfg_text, "bcr_curve") or "none")
+            payload["curves"] = {
+                "TLR": {"SS": _cfg_points_from_text(cfg_text, "tlr_ss_points", zero),
+                        "TC": _cfg_points_from_text(cfg_text, "tlr_tc_points", cpg if tlr_name.lower() == "cpg" else zero)},
+                "BCR": {"SS": _cfg_points_from_text(cfg_text, "bcr_ss_points", zero),
+                        "TC": _cfg_points_from_text(cfg_text, "bcr_tc_points", bcrp if bcr_name.lower() == "bcr" else zero)},
+                "NIK": {"SS": _cfg_points_from_text(cfg_text, "nik_ss_points", nikbase),
+                        "TC": _cfg_points_from_text(cfg_text, "nik_tc_points", nikbase)},
+            }
+            payload["n_founders"] = int(_cfg_regex_value(cfg_text, "n_tumour") or payload["n_founders"])
+            payload["divCV"] = float(_cfg_regex_value(cfg_text, "divCV") if _cfg_regex_value(cfg_text, "divCV") is not None else payload["divCV"])
+            payload["duration_h"] = float(_cfg_regex_value(cfg_text, "duration_h") or payload["duration_h"])
+            payload["seed"] = int(_cfg_regex_value(cfg_text, "seed") or payload["seed"])
+            trt_name = str(_cfg_regex_value(cfg_text, "treatment") or str(meta.get("treatment") or "none"))
+            trt_start = _cfg_regex_value(cfg_text, "treatment_start_h")
+            if trt_start is None:
+                trt_start = meta.get("treatment_start_h") or 0.0
+            if trt_name == "none":
+                trt_name = ""
+            payload["treatment"] = {"name": trt_name, "start_h": float(trt_start or 0.0), "targets": []}
+            pm = _cfg_number_dict_value(cfg_text, "param_mods")
+            payload["mutations"] = [[str(k), float(v)] for k, v in pm.items()]
+            # arrangement preset/custom from template_csv
+            tcfg = _cfg_regex_value(cfg_text, "template_csv")
+            if tcfg and os.path.isfile(str(tcfg)):
+                base = os.path.basename(str(tcfg))
+                preset = base[:-4] if base.lower().endswith(".csv") else base
+                if os.path.isfile(os.path.join(JULIA_DIR, "templates", base)):
+                    payload["arrangement"] = {"kind": "preset", "preset": preset}
+                else:
+                    points = []
+                    try:
+                        with open(str(tcfg), newline="") as f:
+                            rd = csv.reader(f)
+                            hdr = next(rd, None)
+                            for row in rd:
+                                if not row or len(row) < 3:
+                                    continue
+                                try:
+                                    if len(row) >= 4 and ("z" in str(hdr).lower()):
+                                        points.append([float(row[0]), float(row[1]), float(row[2]), str(row[3])])
+                                    else:
+                                        points.append([float(row[0]), float(row[1]), 0.0, str(row[2])])
+                                except (TypeError, ValueError):
+                                    pass
+                    except Exception:
+                        points = []
+                    dim_cfg = int(_cfg_regex_value(cfg_text, "dim") or 2)
+                    if points:
+                        payload["arrangement"] = {"kind": "custom", "dim": dim_cfg, "points": points}
+                    else:
+                        payload["arrangement"] = {"kind": "preset", "preset": "follicle_slice2d"}
+            else:
+                payload["arrangement"] = {"kind": "preset", "preset": "follicle_slice2d"}
+    else:
+        curves_fb, muts_fb = _recreate_from_condition(meta.get("condition"))
+        payload["curves"] = curves_fb
+        payload["mutations"] = muts_fb
+        trt_name = str(meta.get("treatment") or "")
+        if trt_name == "none":
+            trt_name = ""
+        payload["treatment"] = {"name": trt_name, "start_h": float(meta.get("treatment_start_h") or 0.0), "targets": []}
+        payload["arrangement"] = {"kind": "preset", "preset": ""}
+    return payload, None
 
 
 def _cfg_regex_value(text, key):
