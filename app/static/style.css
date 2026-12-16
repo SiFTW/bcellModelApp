@@ -349,6 +349,62 @@ canvas.curve-preview {
 }
 .target-row select { min-height: 34px; }
 
+/* Model selector, custom model & mutations */
+.model-selector-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: end;
+  margin-bottom: 8px;
+}
+.model-selector-row .field { flex: 1 1 320px; max-width: 560px; }
+.define-model-toggle { flex: 0 0 auto; margin-bottom: 1px; }
+.model-info { font-size: 13px; margin: 2px 0 0; }
+.custom-model-panel {
+  margin-top: 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+.custom-model-panel input[type="file"],
+.custom-module-card input[type="file"],
+.linking-module-card input[type="file"] { width: 100%; }
+.linking-module-card, .custom-module-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  padding: 12px 14px;
+  margin: 12px 0;
+}
+.linking-module-card > h3, .custom-module-card > h3 { margin-top: 0; }
+.custom-model-error {
+  color: var(--danger);
+  margin-top: 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.custom-model-error:empty { display: none; }
+.success-text { color: var(--success); font-weight: 600; }
+.custom-model-success { margin-top: 8px; }
+.mutation-row {
+  display: grid;
+  grid-template-columns: 1fr 130px auto;
+  gap: 9px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.mutation-row select { min-height: 34px; }
+.custom-models-list { margin: 0; padding: 0; }
+.model-entry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid #edf0f3;
+}
+.model-entry .custom-model-name, .model-entry .model-name { font-weight: 650; }
+.custom-model-delete { margin-left: auto; }
+
 /* Species storage */
 .species-actions { margin-top: 10px; margin-bottom: 0; }
 .species-checklist {
@@ -593,6 +649,11 @@ pre.log-view { max-height: 460px; }
   table.meta th { width: 130px; }
   .header-inner { padding: 0 12px; }
   .target-row { grid-template-columns: 1fr 100px auto; }
+  .mutation-row { grid-template-columns: 1fr 100px auto; }
+  .model-selector-row { flex-direction: column; align-items: stretch; }
+  .model-selector-row .field { flex-basis: auto; max-width: none; width: 100%; }
+  .define-model-toggle { align-self: flex-start; }
+  .custom-model-delete { margin-left: 0; }
   .spatial-canvas-row { flex-direction: column; }
   .spatial-canvas-pane { flex-basis: auto; width: 100%; max-width: 100%; }
   .species-checklist { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }

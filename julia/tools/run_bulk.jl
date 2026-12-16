@@ -206,6 +206,18 @@ if TREAT_RAW isa AbstractDict
     end
 end
 
+# Mutations: parameter multipliers applied from founder creation (after screening).
+const CFG_MUTATIONS = Tuple{String,Float64}[]
+for tg in cfgget("mutations", Any[])
+    if tg isa AbstractVector && length(tg) >= 2
+        push!(CFG_MUTATIONS, (String(string(tg[1])), _bcfg_f(tg[2], 1.0)))
+    end
+end
+# Custom model staging (env read by core_setup at include/prepare time).
+const CFG_MODEL_MODULES_DIR = cfgget("model_modules_dir", nothing)
+const CFG_MODEL_MODULES = cfgget("model_modules", nothing)
+const CFG_MODEL_LINKING = cfgget("model_linking", nothing)
+
 # Copy of input config to outdir/config.json (guard identical path).
 _dst_cfg = joinpath(OUTDIR, "config.json")
 abspath(_dst_cfg) != CONFIG_IN && cp(CONFIG_IN, _dst_cfg; force = true)
@@ -216,6 +228,9 @@ println("bulk run: name=$CFG_NAME n_founders=$CFG_NFOUNDERS duration_h=$(CFG_DUR
 flush(stdout)
 
 # ---------------- core setup (confined to OUTDIR) ----------------
+CFG_MODEL_MODULES_DIR !== nothing && (ENV["BCELL_MODEL_MODULES_DIR"] = String(CFG_MODEL_MODULES_DIR))
+CFG_MODEL_MODULES !== nothing && (ENV["BCELL_MODEL_MODULES"] = join([String(s) for s in CFG_MODEL_MODULES], ","))
+CFG_MODEL_LINKING !== nothing && (ENV["BCELL_MODEL_LINKING"] = String(CFG_MODEL_LINKING))
 ENV["SPATIAL_OUTDIR"] = OUTDIR
 cd(OUTDIR)
 include(joinpath(@__DIR__, "..", "core_setup.jl"))
@@ -319,6 +334,21 @@ const TREAT_IDX = begin
     end
     v
 end
+const MUT_IDX = begin
+    v = Tuple{Int,Float64}[]
+    for (pname, mult) in CFG_MUTATIONS
+        j = findfirst(==(pname), parameterNameList)
+        if j === nothing
+            println("WARNING: mutation parameter not found: $pname (skipped)")
+        elseif !(paramVals[j] isa Real)
+            println("WARNING: mutation parameter is not numeric: $pname (skipped)")
+        else
+            push!(v, (j, mult))
+        end
+    end
+    v
+end
+isempty(CFG_MUTATIONS) || println("MUTATIONS APPLIED: ", join(["$p x$m" for (p, m) in CFG_MUTATIONS], ", "))
 
 function bulk_founder_base_params(i::Int, attempt::Int)
     pv = deepcopy(paramVals)
@@ -427,6 +457,9 @@ Threads.@threads for i in 1:CFG_NFOUNDERS
         pv_base = bulk_founder_base_params(i, 1)
     end
     pv = deepcopy(pv_base)
+    for (j, mult) in MUT_IDX
+        pv[j] = pv[j] * mult
+    end
     treated = false
     if CFG_TREAT_START_MIN == 0.0  # treatment from founder creation (incl. SS)
         bulk_apply_treatment!(pv); treated = true

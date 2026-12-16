@@ -288,8 +288,9 @@ function combineModels()
     ### Create a combined model from the modules ###
     ################################################
     #first lets tell Julia where the files are
-    modulesToInclude=["TLR","BCR","NFkB-new","cellCycle","apoptosis-new","differentiation"]
-    linkingModuleName="linking2023"
+    # APP-COPY PATCH: module list / linking module overridable via env (custom models), defaults = TF7 combined.
+    modulesToInclude=isempty(get(ENV, "BCELL_MODEL_MODULES", "")) ? ["TLR","BCR","NFkB-new","cellCycle","apoptosis-new","differentiation"] : split(get(ENV, "BCELL_MODEL_MODULES", ""), ",")
+    linkingModuleName=get(ENV, "BCELL_MODEL_LINKING", "linking2023")
     combinedModelLocation=FileName*"/combinedModelDefinitionFiles/"
     mkpath(combinedModelLocation)
 
@@ -1018,9 +1019,10 @@ const PARAM_OVERRIDES = Dict(
                               "k1_Bcl6Deg" => 0.0166667, "k2_kx1_AID" => 0.00625, "k1_AIDDeg" => 0.0016667))
 # Copy the module definitions into this run's folder and edit the parameter values there
 _dstmod = joinpath(FileName, "moduleDefinitionFilesRun")
-cp(joinpath(@__DIR__, "multiscaleModel_TF7_fast", "moduleDefinitionFiles"), _dstmod; force = true)
+cp(get(ENV, "BCELL_MODEL_MODULES_DIR", joinpath(@__DIR__, "multiscaleModel_TF7_fast", "moduleDefinitionFiles")), _dstmod; force = true)
 for (mod, ov) in PARAM_OVERRIDES
     _pf = joinpath(_dstmod, mod, "parameters.csv")
+    isfile(_pf) || continue  # APP-COPY PATCH: custom models may not include every override module
     _df = CSV.read(_pf, DataFrame; stringtype = String, types = String)
     rename!(_df, [Symbol(strip(String(c))) for c in names(_df)])
     for i in 1:nrow(_df)

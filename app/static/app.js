@@ -58,6 +58,54 @@ async function fetchText(url) {
   }
   return res.text();
 }
+async function readFileText(file) {
+  if (!file) return '';
+  if (typeof file.text === 'function') return await file.text();
+  return new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result || '')); r.onerror = () => reject(r.error || new Error('Could not read file')); r.readAsText(file); });
+}
+let cacheModelsData = null;
+function normalizeModelsData(data) {
+  const predefined = data && Array.isArray(data.predefined) ? data.predefined : [];
+  let custom = [];
+  if (data && Array.isArray(data.custom)) custom = data.custom;
+  else if (data && Array.isArray(data.custom_models)) custom = data.custom_models;
+  else if (data && Array.isArray(data.models)) custom = data.models.filter(m => m && !m.predefined);
+  return { predefined: predefined.filter(Boolean), custom: custom.filter(Boolean) };
+}
+function modelModuleNames(model) {
+  if (!model || !Array.isArray(model.modules)) return [];
+  return model.modules.map(m => {
+    if (typeof m === 'string') return m;
+    if (m && typeof m === 'object') return m.name || m.id || '';
+    return m ? String(m) : '';
+  }).filter(Boolean);
+}
+function modelLinkingName(model) {
+  if (!model) return '';
+  const l = model.linking;
+  if (typeof l === 'string') return l;
+  if (l && typeof l === 'object') return l.name || l.id || '';
+  return model.linking_name || model.linkingName || '';
+}
+function modelInfoText(model) {
+  if (!model) return '';
+  const mods = modelModuleNames(model);
+  const linking = modelLinkingName(model);
+  return 'Modules: ' + (mods.length ? mods.join(', ') : '—') + ' · Linking: ' + (linking || '—');
+}
+function modelOptionId(model) {
+  if (!model) return '';
+  if (model.id !== undefined && model.id !== null && model.id !== '') return String(model.id);
+  return model.name ? String(model.name) : '';
+}
+function allModelsList(data) {
+  const d = data || cacheModelsData || { predefined: [], custom: [] };
+  return (d.predefined || []).concat(d.custom || []);
+}
+function findModelById(data, id) {
+  if (id === undefined || id === null || id === '') return null;
+  return allModelsList(data).find(m => modelOptionId(m) === String(id)) || null;
+}
 function setStatus(el, text, kind) {
   if (!el) return;
   el.className = 'status-box' + (kind ? ' ' + kind : '');
@@ -620,6 +668,33 @@ async function renderHome(app) {
     '<div class="page-head"><h1>New run</h1><p class="subtitle">Configure a bulk or spatial B-cell lymphoma simulation, choose signalling curves and treatment, then submit.</p></div>' +
     '<form id="builderForm" novalidate>' +
 
+    '<section class="card" id="modelCard"><h2>Model</h2>' +
+      '<div class="model-selector-row">' +
+        '<label class="field" for="modelSelect"><span class="lbl">Model</span><select id="modelSelect"><option value="tf7-combined" selected>TF7 combined model (default)</option></select></label>' +
+        '<button type="button" id="defineModelToggle" class="small define-model-toggle" aria-expanded="false" aria-controls="customModelPanel">Define custom model…</button>' +
+      '</div>' +
+      '<p id="modelInfo" class="muted model-info"></p>' +
+      '<div id="customModelSuccess" class="success-text custom-model-success" style="display:none"></div>' +
+      '<div id="customModelPanel" class="hidden-section custom-model-panel">' +
+        '<label class="field" style="max-width:520px"><span class="lbl">Model name</span><input type="text" id="customModelName"></label>' +
+        '<p class="muted custom-model-note" style="font-size:13px;margin-top:10px">Each module needs reactions, rate laws and parameters files. The linking module is required. Packaged parameter overrides (if module names match) are applied by the engine as with the default model.</p>' +
+        '<div class="linking-module-card">' +
+          '<h3>Linking module (required)</h3>' +
+          '<div class="grid-form">' +
+            '<label class="field"><span class="lbl">Linking module name</span><input type="text" id="customLinkName" value="linking2023"></label>' +
+          '</div>' +
+          '<div class="grid-form" style="margin-top:10px">' +
+            '<label class="field"><span class="lbl">Reactions</span><input type="file" id="linkReactions"></label>' +
+            '<label class="field"><span class="lbl">Rate laws</span><input type="file" id="linkRateLaws"></label>' +
+            '<label class="field"><span class="lbl">Parameters</span><input type="file" id="linkParameters"></label>' +
+          '</div></div>' +
+        '<h3>Modules</h3>' +
+        '<div id="customModulesList"></div>' +
+        '<div class="btn-row"><button type="button" id="addCustomModule">+ Add module</button></div>' +
+        '<div id="customModelError" class="error-text custom-model-error" role="alert"></div>' +
+        '<div class="btn-row"><button type="button" id="saveCustomModel" class="primary">Save model</button></div>' +
+      '</div></section>' +
+
     '<section class="card"><h2>Run parameters</h2><div class="grid-form">' +
       '<label class="field"><span class="lbl">Job name</span><input type="text" id="jobName" placeholder="Optional name for this run"></label>' +
       '<div class="field"><span class="lbl">Mode</span><div class="radio-group">' +
@@ -655,6 +730,11 @@ async function renderHome(app) {
       '<label class="field"><span class="lbl">Start (start_h, hours)</span><input type="number" id="treatStart" value="0" step="any"></label>' +
     '</div><h3>Targets</h3><div id="treatmentTargets"></div>' +
       '<div class="btn-row"><button type="button" id="addTargetBtn">+ Add target</button></div></section>' +
+
+    '<section class="card" id="mutationsCard"><h2>Mutations</h2>' +
+      '<p class="muted">Mutations multiply individual parameters from the start of the run (applied after founder screening, independent of treatment timing).</p>' +
+      '<div id="mutationRows"></div>' +
+      '<div class="btn-row"><button type="button" id="addMutation">+ Add mutation</button></div></section>' +
 
     '<section class="card hidden-section" id="spatialSection"><h2>Spatial arrangement</h2>' +
       '<div class="radio-group" style="margin-bottom:12px">' +
@@ -769,7 +849,7 @@ async function renderHome(app) {
   /* --- treatment targets --- */
   function paramOptionsHTML(selected) {
     let html = '<option value="">Select parameter…</option>';
-    const names = (cacheParams || []).map(p => p && p.name).filter(Boolean);
+    const names = (cacheParams || []).map(p => typeof p === 'string' ? p : (p && p.name ? p.name : (p && p.id ? String(p.id) : ''))).filter(Boolean);
     names.forEach(n => { html += '<option value="' + esc(n) + '"' + (n === selected ? ' selected' : '') + '>' + esc(n) + '</option>'; });
     if (selected && names.indexOf(selected) === -1) html += '<option value="' + esc(selected) + '" selected>' + esc(selected) + '</option>';
     return html;
@@ -803,6 +883,196 @@ async function renderHome(app) {
     if (targets.length) targets.forEach(t => addTreatmentRow(Array.isArray(t) ? t[0] : '', Array.isArray(t) ? t[1] : 1));
     else addTreatmentRow('', 1);
   });
+
+  /* --- model selector & custom model --- */
+  function updateModelInfo() {
+    const sel = $('#modelSelect');
+    const info = $('#modelInfo');
+    if (!sel || !info) return;
+    const model = findModelById(cacheModelsData, sel.value);
+    info.textContent = model ? modelInfoText(model) : '';
+  }
+  function rebuildModelOptions(preferredId) {
+    const sel = $('#modelSelect');
+    if (!sel) return;
+    const prev = preferredId ? String(preferredId) : sel.value;
+    let data = cacheModelsData;
+    if (!data || (!(data.predefined || []).length && !(data.custom || []).length)) {
+      data = { predefined: [{ id: 'tf7-combined', name: 'TF7 combined model (default)', predefined: true, modules: [], linking: 'linking2023' }], custom: [] };
+      cacheModelsData = data;
+    }
+    const models = allModelsList(data);
+    sel.innerHTML = models.map(m => '<option value="' + esc(modelOptionId(m)) + '">' + esc(m.name || modelOptionId(m)) + '</option>').join('');
+    if (prev && models.some(m => modelOptionId(m) === prev)) sel.value = prev;
+    else if (models.some(m => modelOptionId(m) === 'tf7-combined')) sel.value = 'tf7-combined';
+    else if (models.length) sel.value = modelOptionId(models[0]);
+    updateModelInfo();
+  }
+  async function refreshModelSelector(preferredId, preferredName, manifest) {
+    let fetched = cacheModelsData;
+    try {
+      const data = await fetchJSON('/api/models');
+      fetched = normalizeModelsData(data);
+      cacheModelsData = fetched;
+    } catch (e) { fetched = cacheModelsData; }
+    let wantId = preferredId ? String(preferredId) : '';
+    if (!wantId && manifest) wantId = manifest.id ? String(manifest.id) : (manifest.model_id ? String(manifest.model_id) : '');
+    if (!wantId && preferredName && fetched) {
+      const byName = allModelsList(fetched).find(m => m && m.name === preferredName);
+      if (byName) wantId = modelOptionId(byName);
+    }
+    if (wantId && fetched && !findModelById(fetched, wantId)) {
+      const synth = {
+        id: wantId,
+        name: (manifest && manifest.name) || preferredName || wantId,
+        modules: manifest ? modelModuleNames(manifest) : [],
+        linking: manifest ? modelLinkingName(manifest) : '',
+        created: (manifest && manifest.created) || ''
+      };
+      fetched.custom = (fetched.custom || []).concat([synth]);
+      cacheModelsData = fetched;
+    }
+    rebuildModelOptions(wantId || undefined);
+  }
+  const modelSelectEl = $('#modelSelect');
+  if (modelSelectEl) modelSelectEl.addEventListener('change', updateModelInfo);
+  rebuildModelOptions();
+  const defineToggle = $('#defineModelToggle');
+  const customPanel = $('#customModelPanel');
+  if (defineToggle && customPanel) {
+    defineToggle.addEventListener('click', () => {
+      const nowHidden = customPanel.classList.toggle('hidden-section');
+      defineToggle.setAttribute('aria-expanded', String(!nowHidden));
+    });
+  }
+  function addCustomModuleCard() {
+    const host = $('#customModulesList');
+    if (!host) return null;
+    const card = document.createElement('div');
+    card.className = 'custom-module-card';
+    card.innerHTML =
+      '<div class="grid-form">' +
+        '<label class="field"><span class="lbl">Module name</span><input type="text" class="custom-module-name"></label>' +
+      '</div>' +
+      '<div class="grid-form" style="margin-top:10px">' +
+        '<label class="field"><span class="lbl">Reactions</span><input type="file" class="custom-module-reactions"></label>' +
+        '<label class="field"><span class="lbl">Rate laws</span><input type="file" class="custom-module-rate-laws"></label>' +
+        '<label class="field"><span class="lbl">Parameters</span><input type="file" class="custom-module-parameters"></label>' +
+      '</div>' +
+      '<div class="btn-row"><button type="button" class="small danger-ghost custom-module-remove">Remove</button></div>';
+    $('.custom-module-remove', card).addEventListener('click', () => card.remove());
+    host.appendChild(card);
+    return card;
+  }
+  addCustomModuleCard();
+  const addCustomModuleBtn = $('#addCustomModule');
+  if (addCustomModuleBtn) addCustomModuleBtn.addEventListener('click', () => addCustomModuleCard());
+  function fileChosen(input) { return !!(input && input.files && input.files[0]); }
+  function customModelValidationError() {
+    const nameInput = $('#customModelName');
+    const modelName = nameInput ? String(nameInput.value || '').trim() : '';
+    if (!modelName) return 'Model name is required.';
+    const linkNameInput = $('#customLinkName');
+    const linkingName = linkNameInput ? String(linkNameInput.value || '').trim() : '';
+    if (!linkingName) return 'Linking module name is required.';
+    if (!fileChosen($('#linkReactions'))) return 'Linking module: please choose a Reactions file.';
+    if (!fileChosen($('#linkRateLaws'))) return 'Linking module: please choose a Rate laws file.';
+    if (!fileChosen($('#linkParameters'))) return 'Linking module: please choose a Parameters file.';
+    const host = $('#customModulesList');
+    const cards = host ? $$('.custom-module-card', host) : [];
+    if (!cards.length) return 'Add at least one module.';
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
+      const nameEl = $('.custom-module-name', card);
+      const mName = nameEl ? String(nameEl.value || '').trim() : '';
+      if (!mName) return 'Module ' + (i + 1) + ' name is required.';
+      if (!fileChosen($('.custom-module-reactions', card))) return 'Module ' + (i + 1) + ' (' + mName + '): please choose a Reactions file.';
+      if (!fileChosen($('.custom-module-rate-laws', card))) return 'Module ' + (i + 1) + ' (' + mName + '): please choose a Rate laws file.';
+      if (!fileChosen($('.custom-module-parameters', card))) return 'Module ' + (i + 1) + ' (' + mName + '): please choose a Parameters file.';
+    }
+    return '';
+  }
+  async function modulePayloadFromInputs(name, reactionsInput, rateLawsInput, parametersInput) {
+    return {
+      name,
+      reactions: await readFileText(reactionsInput.files[0]),
+      rate_laws: await readFileText(rateLawsInput.files[0]),
+      parameters: await readFileText(parametersInput.files[0])
+    };
+  }
+  const saveCustomModelBtn = $('#saveCustomModel');
+  if (saveCustomModelBtn) {
+    saveCustomModelBtn.addEventListener('click', async () => {
+      const errEl = $('#customModelError');
+      const successEl = $('#customModelSuccess');
+      const panel = $('#customModelPanel');
+      if (successEl) { successEl.textContent = ''; successEl.style.display = 'none'; }
+      if (errEl) errEl.textContent = '';
+      const validationError = customModelValidationError();
+      if (validationError) {
+        if (errEl) errEl.textContent = validationError;
+        return;
+      }
+      saveCustomModelBtn.disabled = true;
+      try {
+        const modelName = String($('#customModelName').value || '').trim();
+        const linkingName = String($('#customLinkName').value || '').trim();
+        const linking = await modulePayloadFromInputs(linkingName, $('#linkReactions'), $('#linkRateLaws'), $('#linkParameters'));
+        const host = $('#customModulesList');
+        const cards = host ? $$('.custom-module-card', host) : [];
+        const modules = [];
+        for (let i = 0; i < cards.length; i++) {
+          const card = cards[i];
+          modules.push(await modulePayloadFromInputs(
+            String($('.custom-module-name', card).value || '').trim(),
+            $('.custom-module-reactions', card),
+            $('.custom-module-rate-laws', card),
+            $('.custom-module-parameters', card)
+          ));
+        }
+        const payload = { name: modelName, modules, linking };
+        const res = await fetch('/api/models', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        let data = null;
+        try { data = await res.json(); } catch (e) { data = null; }
+        if (!res.ok) {
+          const msg = (data && data.error) ? String(data.error) : ('Could not save model (HTTP ' + res.status + ')');
+          if (errEl) errEl.textContent = msg;
+          return;
+        }
+        const newId = data && (data.id || data.model_id || data.modelId);
+        const savedName = (data && data.name) || modelName;
+        if (successEl) { successEl.textContent = 'Custom model "' + savedName + '" saved.'; successEl.style.display = ''; }
+        await refreshModelSelector(newId ? String(newId) : '', modelName, data || {});
+        if (panel) panel.classList.add('hidden-section');
+        const toggle = $('#defineModelToggle');
+        if (toggle) toggle.setAttribute('aria-expanded', 'false');
+        if (errEl) errEl.textContent = '';
+        if (successEl) { successEl.textContent = 'Custom model "' + savedName + '" saved.'; successEl.style.display = ''; }
+      } catch (err) {
+        if (errEl) errEl.textContent = err && err.message ? err.message : String(err);
+      } finally {
+        saveCustomModelBtn.disabled = false;
+      }
+    });
+  }
+
+  /* --- mutations --- */
+  function addMutationRow(param, mult) {
+    const host = $('#mutationRows');
+    if (!host) return;
+    const row = document.createElement('div');
+    row.className = 'mutation-row';
+    row.innerHTML = '<select class="mutation-param param-select" aria-label="Parameter">' + paramOptionsHTML(param || '') + '</select>' +
+      '<input type="number" step="any" class="mutation-mult param-mult" value="' + esc(mult === undefined ? 1 : mult) + '" aria-label="Multiplier">' +
+      '<button type="button" class="small danger-ghost mutation-remove">Remove</button>';
+    $('.mutation-remove', row).addEventListener('click', () => row.remove());
+    host.appendChild(row);
+  }
+  function populateMutationParamSelects() {
+    $$('.mutation-row .mutation-param').forEach(sel => { const cur = sel.value; sel.innerHTML = paramOptionsHTML(cur); sel.value = cur; });
+  }
+  const addMutationBtn = $('#addMutation');
+  if (addMutationBtn) addMutationBtn.addEventListener('click', () => addMutationRow('', 1));
 
   /* --- mode / divCV / spatial toggles --- */
   function currentMode() { const r = $('input[name="mode"]:checked'); return r ? r.value : 'bulk'; }
@@ -1126,6 +1396,15 @@ async function renderHome(app) {
         return p ? [p, num($('.param-mult', row).value, 1)] : null;
       }).filter(Boolean);
 
+      const mutations = $$('.mutation-row').map(row => {
+        const sel = $('.mutation-param', row) || $('select', row);
+        const p = sel ? sel.value : '';
+        const multEl = $('.mutation-mult', row) || $('input[type="number"]', row);
+        return p ? [p, num(multEl ? multEl.value : 1, 1)] : null;
+      }).filter(Boolean);
+      const modelSel = $('#modelSelect');
+      const modelId = modelSel && modelSel.value ? modelSel.value : 'tf7-combined';
+
       const mode = currentMode();
       let arrangement;
       if (mode === 'spatial') {
@@ -1136,6 +1415,8 @@ async function renderHome(app) {
 
       const payload = {
         name: $('#jobName').value.trim(),
+        model_id: modelId,
+        mutations,
         mode,
         n_founders: nFounders,
         divCV,
@@ -1166,10 +1447,11 @@ async function renderHome(app) {
     fetchJSON('/api/curves/presets'),
     fetchJSON('/api/treatments/presets'),
     fetchJSON('/api/arrangements'),
-    cacheSpeciesNames ? Promise.resolve(cacheSpeciesNames) : fetchJSON('/api/model/species')
+    cacheSpeciesNames ? Promise.resolve(cacheSpeciesNames) : fetchJSON('/api/model/species'),
+    fetchJSON('/api/models')
   ]);
   const errors = [];
-  if (results[0].status === 'fulfilled') { cacheParams = Array.isArray(results[0].value) ? results[0].value : []; populateTreatmentParamSelects(); }
+  if (results[0].status === 'fulfilled') { cacheParams = Array.isArray(results[0].value) ? results[0].value : []; populateTreatmentParamSelects(); populateMutationParamSelects(); }
   else { cacheParams = []; errors.push('parameters: ' + results[0].reason.message); }
   if (results[1].status === 'fulfilled') { cacheCurves = normalizeCurvePresets(results[1].value); populateCurvePresets(); }
   else errors.push('curve presets: ' + results[1].reason.message);
@@ -1195,6 +1477,12 @@ async function renderHome(app) {
     speciesLoaded = true;
     if (results[4].status !== 'fulfilled') errors.push('species: ' + results[4].reason.message);
     renderSpeciesList();
+  }
+  if (results[5] && results[5].status === 'fulfilled') {
+    cacheModelsData = normalizeModelsData(results[5].value);
+    rebuildModelOptions();
+  } else {
+    rebuildModelOptions();
   }
 
   Object.keys(editors).forEach(k => drawPreview(editors[k]));
@@ -1808,6 +2096,9 @@ async function renderModel(app) {
     '<section class="card"><h2>About the default model</h2>' +
       '<p>This application runs a modular B-cell lymphoma model. Signalling through TLR, BCR and NIK pathways is driven by user-specified time curves (SS/TC), founder cells divide with a configurable division coefficient of variation, optional treatments scale selected parameters from a chosen start time, and spatial runs place tumour founders and stromal cells (for example Tfh, FDC, macrophages, fibroblasts and endothelium) in a tissue domain.</p>' +
       '<p class="muted">Parameters and module files below are served by the simulation server — editing a module file affects subsequent runs. Use search to find a parameter by name.</p></section>' +
+    '<section class="card"><h2>Custom models</h2>' +
+      '<div id="customModelsStatus" class="status-box" style="display:none"></div>' +
+      '<div id="customModelsWrap" class="custom-models-wrap"><div id="customModelsList" class="custom-models-list"><p class="muted">Loading models…</p></div></div></section>' +
     '<section class="card"><h2>Parameters</h2>' +
       '<div class="toolbar"><label class="field grow"><span class="lbl">Search parameters</span><input type="search" id="paramSearch" placeholder="Filter by parameter name…"></label></div>' +
       '<div id="paramStatus" class="status-box" style="display:none"></div><div id="paramCount" class="chart-note"></div>' +
@@ -1857,7 +2148,84 @@ async function renderModel(app) {
     }
   });
 
-  const settled = await Promise.allSettled([fetchJSON('/api/model/parameters'), fetchJSON('/api/model/files')]);
+  const deletedModelIds = new Set();
+  function renderCustomModelsList(data) {
+    cacheModelsData = normalizeModelsData(data);
+    const host = $('#customModelsList');
+    if (!host) return;
+    const predefined = cacheModelsData.predefined || [];
+    const custom = (cacheModelsData.custom || []).filter(m => !deletedModelIds.has(modelOptionId(m)));
+    let html = '';
+    predefined.forEach(m => {
+      const name = m.name || modelOptionId(m);
+      const mods = modelModuleNames(m).join(', ');
+      const linking = modelLinkingName(m);
+      const tag = String(name).indexOf('(default)') === -1 ? ' <span class="badge default-tag">(default)</span>' : '';
+      html += '<div class="predefined-model-entry model-entry"><span class="model-name">' + esc(name) + '</span>' + tag +
+        (mods ? '<span class="muted"> Modules: ' + esc(mods) + '</span>' : '') +
+        (linking ? '<span class="muted"> · Linking: ' + esc(linking) + '</span>' : '') +
+        '</div>';
+    });
+    custom.forEach(m => {
+      const id = modelOptionId(m);
+      const name = m.name || id;
+      const mods = modelModuleNames(m).join(', ');
+      const linking = modelLinkingName(m);
+      const created = m.created || m.created_at || m.createdAt || '';
+      html += '<div class="custom-model-entry model-entry" data-model-id="' + esc(id) + '">' +
+        '<span class="custom-model-name">' + esc(name) + '</span>' +
+        '<span class="muted"> Modules: ' + esc(mods || '—') + '</span>' +
+        '<span class="muted"> · Linking: ' + esc(linking || '—') + '</span>' +
+        '<span class="muted"> · Created: ' + esc(created || '—') + '</span>' +
+        '<button type="button" class="small danger-ghost custom-model-delete" data-id="' + esc(id) + '">Delete</button></div>';
+    });
+    if (!custom.length) html += '<p class="muted custom-models-empty">No custom models yet.</p>';
+    host.innerHTML = html || '<p class="muted">No custom models yet.</p>';
+  }
+  async function loadCustomModels() {
+    const statusEl = $('#customModelsStatus');
+    try {
+      const data = await fetchJSON('/api/models');
+      renderCustomModelsList(data);
+      if (statusEl) setStatus(statusEl, '', '');
+      return data;
+    } catch (err) {
+      if (cacheModelsData && (cacheModelsData.predefined.length || cacheModelsData.custom.length)) renderCustomModelsList(cacheModelsData);
+      else {
+        const host = $('#customModelsList');
+        if (host) host.innerHTML = '<p class="muted">Could not load models.</p>';
+      }
+      if (statusEl) setStatus(statusEl, 'Could not load models: ' + (err && err.message ? err.message : err), 'error');
+      return null;
+    }
+  }
+  const customModelsWrap = $('#customModelsWrap');
+  if (customModelsWrap) {
+    customModelsWrap.addEventListener('click', async e => {
+      const btn = e.target && e.target.closest ? e.target.closest('.custom-model-delete') : null;
+      if (!btn) return;
+      const id = btn.getAttribute('data-id') || btn.getAttribute('data-model-id');
+      if (!id) return;
+      const statusEl = $('#customModelsStatus');
+      try {
+        const res = await fetch('/api/models/' + enc(id), { method: 'DELETE' });
+        let data = null;
+        try { data = await res.json(); } catch (err2) { data = null; }
+        if (!res.ok) {
+          const msg = (data && data.error) ? String(data.error) : ('Could not delete model (HTTP ' + res.status + ')');
+          if (statusEl) setStatus(statusEl, msg, 'error');
+          return;
+        }
+        deletedModelIds.add(String(id));
+        await loadCustomModels();
+        if (statusEl) setStatus(statusEl, 'Model deleted.', 'success');
+      } catch (err) {
+        if (statusEl) setStatus(statusEl, 'Could not delete model: ' + (err && err.message ? err.message : err), 'error');
+      }
+    });
+  }
+
+  const settled = await Promise.allSettled([fetchJSON('/api/model/parameters'), fetchJSON('/api/model/files'), fetchJSON('/api/models')]);
   if (settled[0].status === 'fulfilled') { allParams = Array.isArray(settled[0].value) ? settled[0].value : []; renderParams(); }
   else { setStatus($('#paramStatus'), 'Could not load parameters: ' + settled[0].reason.message, 'error'); $('#paramTableWrap').innerHTML = ''; }
   if (settled[1].status === 'fulfilled') {
@@ -1880,6 +2248,13 @@ async function renderModel(app) {
   } else {
     setStatus($('#filesStatus'), 'Could not load module files: ' + settled[1].reason.message, 'error');
     $('#modelFiles').innerHTML = '';
+  }
+  if (settled[2] && settled[2].status === 'fulfilled') {
+    renderCustomModelsList(settled[2].value);
+  } else if (settled[2]) {
+    setStatus($('#customModelsStatus'), 'Could not load models: ' + settled[2].reason.message, 'error');
+    const host = $('#customModelsList');
+    if (host) host.innerHTML = '<p class="muted">Could not load models.</p>';
   }
 }
 

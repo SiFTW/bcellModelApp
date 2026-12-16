@@ -11,3 +11,5 @@ julia/Downloads/
 julia/Overexpression_and_NIK*/
 julia/outputs/
 __pycache__/
+
+data/models/

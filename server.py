@@ -275,20 +275,25 @@ def build_spatial_config(spec, jobdir, job_id, outdir):
         if os.path.isfile(tfile):
             cfg["template_csv"] = tfile
         cfg["archetype"] = "dispersed"
-    # treatment
+    # treatment + mutations (mutations = param_mods from founder creation, excluded from screening)
     trt = spec.get("treatment", {})
     tname = trt.get("name", "none")
     targets = trt.get("targets", [])
+    muts = {str(p): float(m) for p, m in spec.get("mutations", [])}
     if tname in BUILTIN_TREATMENTS:
         cfg["treatment"] = tname
         cfg["treatment_start_h"] = float(trt.get("start_h", 0))
+        if muts:
+            cfg["param_mods"] = muts
     elif targets:
         cfg["treatment"] = "none"
         cfg["treatment_start_h"] = 0.0
-        cfg["param_mods"] = {str(p): float(m) for p, m in targets}
+        cfg["param_mods"] = {**muts, **{str(p): float(m) for p, m in targets}}
     else:
         cfg["treatment"] = "none"
         cfg["treatment_start_h"] = 0.0
+        if muts:
+            cfg["param_mods"] = muts
     path = os.path.join(jobdir, "spatial_config.jl")
     body = "cfg = " + julia_literal(cfg) + "\n"
     with open(path, "w") as f:
@@ -322,6 +327,15 @@ def run_job(job_id):
     write_status(job_id, status)
     t_start = time.time()
     env = dict(os.environ, JULIA_NUM_THREADS=str(cores))
+    _model_id = spec.get("model_id", "tf7-combined")
+    _model_manifest = None
+    _model_dir = None
+    if _model_id and _model_id != "tf7-combined":
+        _model_dir, _model_manifest = stage_custom_model(_model_id, jobdir)
+        if _model_manifest:
+            env["BCELL_MODEL_MODULES_DIR"] = _model_dir
+            env["BCELL_MODEL_MODULES"] = ",".join(_model_manifest.get("modules", []))
+            env["BCELL_MODEL_LINKING"] = _model_manifest.get("linking", "linking2023")
     if spec.get("mode") == "spatial":
         cfg_path = build_spatial_config(spec, jobdir, job_id, outdir)
         cmd = [JULIA_BIN, f"--project={JULIA_DIR}", os.path.join(JULIA_DIR, "src", "spatial.jl"), cfg_path]
@@ -337,6 +351,12 @@ def run_job(job_id):
             bulk_cfg["store_all_species"] = True
         elif spec.get("store_species"):
             bulk_cfg["store_species"] = [str(s) for s in spec["store_species"]]
+        if spec.get("mutations"):
+            bulk_cfg["mutations"] = [[str(p), float(m)] for p, m in spec["mutations"]]
+        if _model_manifest:
+            bulk_cfg["model_modules_dir"] = _model_dir
+            bulk_cfg["model_modules"] = list(_model_manifest.get("modules", []))
+            bulk_cfg["model_linking"] = _model_manifest.get("linking", "linking2023")
         cfg_path = os.path.join(jobdir, "bulk_config.json")
         with open(cfg_path, "w") as f:
             json.dump(bulk_cfg, f, indent=1)
@@ -633,6 +653,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self._err(404, "file not found")
                 data = open(p, "rb").read(2 * 1024 * 1024)
                 return self._send(200, data, "text/plain; charset=utf-8")
+            if path == "/api/models":
+                return self._json({"predefined": PREDEFINED_MODELS, "custom": list_custom_models()})
+            m = re.match(r"^/api/models/([^/]+)$", path)
+            if m:
+                man = get_model(m.group(1))
+                if not man:
+                    return self._err(404, "unknown model")
+                return self._json(man)
             if path == "/api/signals":
                 return self._json(DEFAULT_SIGNALS)
             m = re.match(r"^/api/runs/([^/]+)/field$", path)
@@ -679,6 +707,54 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         path = u.path
         try:
+            if path == "/api/models":
+                body = self._read_json()
+                name = str(body.get("name", "")).strip()
+                if not name:
+                    return self._err(400, "model name required")
+                modules = body.get("modules") or []
+                linking = body.get("linking") or {}
+                def _files_ok(d):
+                    return all(isinstance(d.get(k), str) and d.get(k).strip()
+                               for k in ("reactions", "rate_laws", "parameters"))
+                if not isinstance(modules, list) or not modules:
+                    return self._err(400, "at least one module required")
+                seen = set()
+                for mod in modules:
+                    mn = str(mod.get("name", "")).strip()
+                    if not re.fullmatch(r"[A-Za-z0-9_-]+", mn or ""):
+                        return self._err(400, f"invalid module name: {mn!r}")
+                    if mn in seen:
+                        return self._err(400, f"duplicate module name: {mn}")
+                    seen.add(mn)
+                    if not _files_ok(mod):
+                        return self._err(400, f"module {mn}: reactions, rate_laws and parameters files are all required")
+                link_name = str(linking.get("name", "linking2023") or "linking2023").strip()
+                if not re.fullmatch(r"[A-Za-z0-9_-]+", link_name):
+                    return self._err(400, f"invalid linking module name: {link_name!r}")
+                if not _files_ok(linking):
+                    return self._err(400, "linking module: reactions, rate_laws and parameters files are all required")
+                mid = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "model"
+                base_id, suffix = mid, 2
+                while os.path.isdir(os.path.join(MODELS_DIR, mid)):
+                    mid = f"{base_id}-{suffix}"; suffix += 1
+                mdir = os.path.join(MODELS_DIR, mid)
+                def _write_module(dname, d):
+                    md = os.path.join(mdir, dname)
+                    os.makedirs(md, exist_ok=True)
+                    for key, fn in [("reactions", "reactions.csv"), ("rate_laws", "rateLaws.csv"), ("parameters", "parameters.csv")]:
+                        with open(os.path.join(md, fn), "w") as f:
+                            f.write(d[key])
+                for mod in modules:
+                    _write_module(str(mod["name"]).strip(), mod)
+                _write_module(link_name, linking)
+                manifest = {"id": mid, "name": name, "predefined": False,
+                            "modules": [str(m["name"]).strip() for m in modules],
+                            "linking": link_name,
+                            "created": time.strftime("%Y-%m-%dT%H:%M:%S")}
+                with open(os.path.join(mdir, "manifest.json"), "w") as f:
+                    json.dump(manifest, f, indent=1)
+                return self._json(manifest)
             if path == "/api/model/upload":
                 body = self._read_json()
                 fname = os.path.basename(str(body.get("filename", "uploaded.txt")))
@@ -735,6 +811,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._err(500, str(e))
             except Exception:
                 pass
+
+
+    def do_DELETE(self):
+        u = urllib.parse.urlparse(self.path)
+        m = re.match(r"^/api/models/([^/]+)$", u.path)
+        if m:
+            mid = m.group(1)
+            if any(p["id"] == mid for p in PREDEFINED_MODELS):
+                return self._err(400, "predefined models cannot be deleted")
+            mp = os.path.join(MODELS_DIR, mid, "manifest.json")
+            if slug_ok(mid) and os.path.isfile(mp):
+                shutil.rmtree(os.path.join(MODELS_DIR, mid))
+                return self._json({"ok": True, "deleted": mid})
+            return self._err(404, "unknown custom model")
+        return self._err(404, "not found")
 
 
 def model_parameters():
@@ -932,6 +1023,55 @@ def _run_field(slug, z, t_h, res=61):
         _field_cache.clear()
     _field_cache[key] = out
     return out
+
+
+PREDEFINED_MODELS = [{
+    "id": "tf7-combined", "name": "TF7 combined model (default)", "predefined": True,
+    "modules": ["TLR", "BCR", "NFkB-new", "cellCycle", "apoptosis-new", "differentiation"],
+    "linking": "linking2023",
+}]
+
+
+def list_custom_models():
+    out = []
+    if os.path.isdir(MODELS_DIR):
+        for name in sorted(os.listdir(MODELS_DIR)):
+            mp = os.path.join(MODELS_DIR, name, "manifest.json")
+            if os.path.isfile(mp):
+                try:
+                    out.append(json.load(open(mp)))
+                except Exception:
+                    pass
+    return out
+
+
+def get_model(model_id):
+    for m in PREDEFINED_MODELS:
+        if m["id"] == model_id:
+            return m
+    mp = os.path.join(MODELS_DIR, str(model_id), "manifest.json")
+    if os.path.isfile(mp):
+        try:
+            return json.load(open(mp))
+        except Exception:
+            return None
+    return None
+
+
+def stage_custom_model(model_id, jobdir):
+    """Copy a custom model's module dirs into jobdir/moduleDefinitionFiles; return (dir, manifest) or (None,None)."""
+    mdir = os.path.join(MODELS_DIR, str(model_id))
+    mp = os.path.join(mdir, "manifest.json")
+    if not os.path.isfile(mp):
+        return None, None
+    manifest = json.load(open(mp))
+    dst = os.path.join(jobdir, "moduleDefinitionFiles")
+    os.makedirs(dst, exist_ok=True)
+    for mod in list(manifest.get("modules", [])) + [manifest.get("linking", "linking2023")]:
+        src = os.path.join(mdir, mod)
+        if os.path.isdir(src):
+            shutil.copytree(src, os.path.join(dst, mod), dirs_exist_ok=True)
+    return dst, manifest
 
 
 def arrangements():
