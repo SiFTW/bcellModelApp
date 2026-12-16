@@ -656,7 +656,10 @@ canvas.main-chart.lineage-chart { height: 460px; }
   justify-content: space-between; margin-bottom: 8px;
 }
 .cmp-legend-head .cmp-legend-title { margin-bottom: 0; }
-.cmp-legend-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.cmp-legend-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.cmp-gen-show { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-muted); }
+.cmp-gen-show select { font-size: 11px; padding: 2px 4px; max-width: 118px; }
+.run-gen-show { min-width: 150px; }
 .cmp-match-head {
   display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 8px 0 6px;
 }

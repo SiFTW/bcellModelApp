@@ -756,8 +756,38 @@ function buildLineageLayout(data, founderFilter) {
     if (n.parent && n.parent !== n.id && byId.has(n.parent)) byId.get(n.parent).children.push(n);
     else roots.push(n);
   });
-  const order = n => { n.children.sort((a, b) => (a.tb - b.tb) || (a.id - b.id)); n.children.forEach(order); };
-  roots.sort((a, b) => (a.tb - b.tb) || (a.id - b.id));
+  /* divCV=0 runs record only ONE representative daughter per division (the other
+     daughter is identical and folded into cellsRepresented). Mirror that daughter's
+     subtree so both branches of every division are visible on the tree. */
+  let ghostId = -1, cloneCount = 0;
+  const cloneSubtree = n => {
+    const c = { id: ghostId--, parent: n.parent, founder: n.founder, gen: n.gen, tb: n.tb, te: n.te,
+                fate: n.fate, children: [], y: 0, ghost: true };
+    c.children = n.children.map(cloneSubtree);
+    return c;
+  };
+  const countClones = x => { cloneCount++; x.children.forEach(countClones); };
+  const expand = n => {
+    n.children.forEach(expand);
+    if (n.children.length === 1 && n.fate === 1) {
+      const sib = cloneSubtree(n.children[0]);
+      n.children.push(sib);
+      countClones(sib);
+    }
+  };
+  roots.forEach(expand);
+  /* Order lineages/branches by the maximum generation reached in their subtree:
+     cells that stop dividing / never divide at the top, deepest-dividing at the bottom. */
+  const maxGenOf = n => {
+    let m = n.gen;
+    n.children.forEach(c => { const cm = maxGenOf(c); if (cm > m) m = cm; });
+    n.maxGenSub = m;
+    return m;
+  };
+  roots.forEach(maxGenOf);
+  const cmpf = (a, b) => (a.maxGenSub - b.maxGenSub) || (a.tb - b.tb) || (a.id - b.id);
+  const order = n => { n.children.sort(cmpf); n.children.forEach(order); };
+  roots.sort(cmpf);
   roots.forEach(order);
   let leafCount = 0;
   const dfs = n => {
@@ -775,12 +805,15 @@ function buildLineageLayout(data, founderFilter) {
   });
   if (!Number.isFinite(gmin)) { gmin = 0; gmax = 0; }
   if (!(tmax > 0)) tmax = 1;
+  const original = [];
+  sel.forEach(n => { const o = byId.get(Number(n[0])); if (o) original.push(o); });
   const all = [];
-  sel.forEach(n => { const o = byId.get(Number(n[0])); if (o) all.push(o); });
+  const collect = n => { all.push(n); n.children.forEach(collect); };
+  roots.forEach(collect);
   const founders = new Set();
   raw.forEach(n => founders.add(Number(n[2])));
-  return { all: all, roots: roots, leaves: leafCount, gmin: gmin, gmax: gmax, tmax: tmax,
-           nNodes: all.length, nFounders: founders.size, founder: want };
+  return { all: all, original: original, roots: roots, leaves: leafCount, gmin: gmin, gmax: gmax, tmax: tmax,
+           nNodes: original.length, clones: cloneCount, nFounders: founders.size, founder: want };
 }
 function drawLineageCore(ctx, W, H, layout, opts) {
   opts = opts || {};
@@ -840,6 +873,24 @@ function drawLineageCore(ctx, W, H, layout, opts) {
     ctx.fillText(String(Math.round(layout.gmax)), gx + barW + 8, barTop + 10);
     ctx.fillText(String(Math.round(layout.gmin)), gx + barW + 8, barTop + barH + 4);
   }
+  /* shared-hover time highlight */
+  if (opts.hoverT !== null && opts.hoverT !== undefined && Number.isFinite(Number(opts.hoverT))) {
+    const ht = clamp(Number(opts.hoverT), 0, tmax);
+    const hx = X(ht);
+    ctx.save();
+    ctx.strokeStyle = '#d62728'; ctx.lineWidth = 1.3; ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, padT + plotH); ctx.stroke();
+    ctx.setLineDash([]);
+    const label = 't = ' + fmt(ht, 2) + ' h';
+    ctx.font = '11px sans-serif';
+    const tw = ctx.measureText(label).width;
+    const lx = clamp(hx + 6, padL + 2, (showLegend ? padL + plotW : W) - tw - 8);
+    ctx.fillStyle = 'rgba(255,255,255,0.88)'; ctx.fillRect(lx - 3, padT + 2, tw + 6, 15);
+    ctx.fillStyle = '#b91c1c'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText(label, lx, padT + 14);
+    ctx.restore();
+  }
+  return { padL: padL, padR: padR, padT: padT, padB: padB, plotW: plotW, plotH: plotH, tmax: tmax, W: W, H: H };
 }
 function lineageToSVG(layout, opts) {
   opts = opts || {};
@@ -923,12 +974,99 @@ async function exportLineageTIFF(layout, opts, filenameBase) {
 function lineageCSV(layout) {
   const lines = ['id,parent,founder_id,generation,t_birth_h,t_end_h,fate'];
   const fateName = ['alive', 'division', 'death'];
-  layout.all.slice().sort((a, b) => (a.founder - b.founder) || (a.tb - b.tb) || (a.id - b.id)).forEach(n => {
+  (layout.original || layout.all).slice().sort((a, b) => (a.founder - b.founder) || (a.tb - b.tb) || (a.id - b.id)).forEach(n => {
     lines.push([n.id, n.parent, n.founder, n.gen,
                 String(Math.round(n.tb * 1e5) / 1e5), String(Math.round(n.te * 1e5) / 1e5),
                 fateName[n.fate] || 'alive'].join(','));
   });
   return lines.join('\n') + '\n';
+}
+
+/* ---------- generation overlay curves (counts per generation over time) ---------- */
+function hexToRgbColor(hex) {
+  const m = /^#?([0-9a-f]{6}|[0-9a-f]{3})$/i.exec(String(hex || '').trim());
+  if (!m) return null;
+  let h = m[1];
+  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+}
+function genOverlayColor(baseColor, gen, maxGen) {
+  const rgb = hexToRgbColor(baseColor) || [31, 119, 180];
+  const f = maxGen > 1 ? clamp(((Number(gen) - 1) / (maxGen - 1)) * 0.88, 0, 0.9) : 0;
+  const r = Math.round(rgb[0] + (255 - rgb[0]) * f);
+  const g = Math.round(rgb[1] + (255 - rgb[1]) * f);
+  const b = Math.round(rgb[2] + (255 - rgb[2]) * f);
+  return 'rgba(' + r + ',' + g + ',' + b + ',0.45)';
+}
+/* Cell count per generation over the supplied (ascending) time points.
+   Representative divCV=0 lineages (one daughter per division, cellsRepresented
+   folded) are weighted by 2^(gen-1) so generation counts match the real cells. */
+function lineageGenerationSeries(data, times) {
+  const nodes = (data && Array.isArray(data.nodes)) ? data.nodes : [];
+  const nT = times.length;
+  if (!nodes.length || !nT) return { gens: [], curves: new Map(), weighted: false, maxGen: 0 };
+  const ids = new Set();
+  nodes.forEach(n => ids.add(Number(n[0])));
+  const childCount = new Map();
+  nodes.forEach(n => {
+    const id = Number(n[0]), p = Number(n[1] || 0);
+    if (p && p !== id && ids.has(p)) childCount.set(p, (childCount.get(p) || 0) + 1);
+  });
+  let weighted = false;
+  nodes.forEach(n => { if (Number(n[6]) === 1 && (childCount.get(Number(n[0])) || 0) === 1) weighted = true; });
+  const genSet = new Set();
+  nodes.forEach(n => genSet.add(Number(n[3])));
+  const gens = Array.from(genSet).sort((a, b) => a - b);
+  const diffs = new Map();
+  gens.forEach(g => diffs.set(g, new Float64Array(nT + 1)));
+  const lowerBound = (arr, x) => { let lo = 0, hi = arr.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (arr[mid] < x) lo = mid + 1; else hi = mid; } return lo; };
+  nodes.forEach(n => {
+    const g = Number(n[3]);
+    const arr = diffs.get(g);
+    if (!arr) return;
+    const w = weighted ? Math.pow(2, Math.max(0, g - 1)) : 1;
+    const tb = Number(n[4] || 0), te = Number(n[5] || 0);
+    const i0 = lowerBound(times, tb - 1e-9);
+    const i1 = lowerBound(times, te - 1e-9);
+    if (i0 < nT && i1 > i0) {
+      arr[i0] += w;
+      arr[Math.min(i1, nT)] -= w;
+    }
+  });
+  const curves = new Map();
+  let maxGen = 0;
+  gens.forEach(g => {
+    const arr = diffs.get(g);
+    const out = new Array(nT);
+    let acc = 0;
+    for (let i = 0; i < nT; i++) { acc += arr[i]; out[i] = acc; }
+    if (acc > 0 || out.some(v => v > 0)) maxGen = Math.max(maxGen, g);
+    curves.set(g, out);
+  });
+  if (!maxGen) maxGen = gens[gens.length - 1] || 0;
+  return { gens: gens, curves: curves, weighted: weighted, maxGen: maxGen };
+}
+/* Build overlay series array for a base series on a chart.
+   showGen: 'all' | 'g<N>' ; baseColor hex; factor normalization multiplier. */
+function buildGenOverlaysFor(baseLabel, baseColor, data, times, values, showGen, maxGen, factor) {
+  const out = [];
+  if (!data || !(showGen && showGen !== 'off') || !times.length) return out;
+  const gs = lineageGenerationSeries(data, times);
+  if (!gs.gens.length) return out;
+  const mg = Math.max(maxGen || gs.maxGen || 1, 1);
+  let chosen;
+  if (showGen === 'all') chosen = gs.gens;
+  else { const m = /^g(\d+)$/.exec(showGen); const want = m ? Number(m[1]) : NaN; chosen = gs.gens.filter(g => g === want); }
+  chosen.forEach(g => {
+    const counts = gs.curves.get(g);
+    const pts = [];
+    for (let i = 0; i < times.length; i++) {
+      const v = counts[i] * (factor || 1);
+      if (Number.isFinite(times[i]) && Number.isFinite(v)) pts.push([times[i], v]);
+    }
+    out.push({ label: baseLabel + ' · gen ' + g, color: genOverlayColor(baseColor, g, mg), points: pts, visible: true, overlay: true });
+  });
+  return out;
 }
 /* Draw a lineage tree on a page canvas (CSS-sized, DPR-aware like drawChart). */
 function drawLineageOnPage(canvas, layout) {
@@ -942,7 +1080,11 @@ function drawLineageOnPage(canvas, layout) {
   if (!ctx) return;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cssW, cssH);
-  drawLineageCore(ctx, cssW, cssH, layout, { title: '', legend: false, background: '#ffffff' });
+  const hoverT = (arguments.length > 2) ? arguments[2] : null;
+  canvas._lineageLayout = layout;
+  canvas._lineageGeom = drawLineageCore(ctx, cssW, cssH, layout,
+    { title: '', legend: false, background: '#ffffff', hoverT: hoverT });
+  canvas._lineageGeom.cssW = cssW; canvas._lineageGeom.cssH = cssH;
 }
 /* Populate a founder selector from lineage data. */
 function lineageFounderOptionsHTML(data) {
@@ -960,13 +1102,15 @@ function wireLineageUI(cfg) {
     if (!data || !layout) return '';
     const note = data.has_snapshots || data.source === 'cell_events'
       ? '' : ' — alive cells not included (events only)';
+    const mirror = layout.clones > 0 ? ' · divCV=0 representative lineage mirrored to both daughters' : '';
     return layout.nNodes + ' cells · ' + layout.leaves + ' leaves · generations ' + Math.round(layout.gmin) + '–' + Math.round(layout.gmax) +
-      ' · ' + ((layout.founder === null) ? (layout.nFounders + ' founder lineages') : ('founder ' + layout.founder)) + note;
+      ' · ' + ((layout.founder === null) ? (layout.nFounders + ' founder lineages') : ('founder ' + layout.founder)) +
+      ' · ordered by max generation reached (shallow top → deep bottom)' + mirror + note;
   }
   function redraw() {
     const canvas = $(cfg.canvasSel);
     if (!canvas || !layout) return;
-    drawLineageOnPage(canvas, layout);
+    drawLineageOnPage(canvas, layout, cfg.getHoverT ? cfg.getHoverT() : null);
     const legend = $(cfg.legendSel);
     if (legend) legend.classList.toggle('hidden-section', !layout.nNodes);
     const mn = $(cfg.minSel), mx = $(cfg.maxSel);
@@ -1003,6 +1147,8 @@ function wireLineageUI(cfg) {
     const fsel = $(cfg.founderSel);
     if (fsel) fsel.innerHTML = lineageFounderOptionsHTML(data);
     rebuild();
+    if (cfg.onData) { try { cfg.onData(data); } catch (e) { /* ignore */ } }
+    return data;
   }
   const fsel = $(cfg.founderSel);
   if (fsel) fsel.addEventListener('change', () => { if (optsHasLayout()) rebuild(); });
@@ -1053,7 +1199,7 @@ function wireLineageUI(cfg) {
       setStatus(statusEl, 'Exported SVG: ' + name, 'success');
     } catch (err) { setStatus(statusEl, 'SVG export failed: ' + err.message, 'error'); }
   });
-  return { load: load, redraw: redraw };
+  return { load: load, redraw: redraw, getData: () => data, getLayout: () => layout };
 }
 
 /* ---------- progress helpers (jobs) ---------- */
@@ -2645,6 +2791,7 @@ async function renderRun(app, slug) {
     '<section class="card"><h2>Time series</h2>' +
       '<div class="toolbar"><label class="field"><span class="lbl">Variable</span><select id="varSelect"></select></label>' +
       '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="logToggle"> Log scale (y)</label>' +
+      '<label class="field run-gen-show" title="Overlay per-generation counts on the cell-number curve (generation 1 = line colour, each generation lighter towards white, semi-transparent)"><span class="lbl">Show generation</span><select id="runGenShow" disabled><option value="off">Off</option></select></label>' +
       '<button type="button" id="runExportCsv">Export data (CSV)</button>' +
       '<span class="export-label">Export plot:</span>' +
       '<button type="button" id="runExportPng">PNG</button><button type="button" id="runExportTiff">TIFF</button><button type="button" id="runExportSvg">SVG</button></div>' +
@@ -2739,6 +2886,24 @@ async function renderRun(app, slug) {
   /* time series */
   let seriesData = null;
   let runExportState = null;
+  let runLineageData = null;
+  let runHoverT = null;
+  let runSeriesDraw = null;
+  const runGenShowSel = $('#runGenShow');
+  function updateRunGenShowOptions(data) {
+    if (!runGenShowSel) return;
+    const prev = runGenShowSel.value || 'off';
+    const has = !!(data && Array.isArray(data.nodes) && data.nodes.length);
+    let html = '<option value="off">Off</option>';
+    if (has) {
+      html += '<option value="all">All generations</option>';
+      const maxG = data.max_gen || 0;
+      for (let g = 1; g <= maxG; g++) html += '<option value="g' + g + '">Generation ' + g + '</option>';
+    }
+    runGenShowSel.innerHTML = html;
+    runGenShowSel.value = Array.from(runGenShowSel.options).some(o => o.value === prev) ? prev : 'off';
+    runGenShowSel.disabled = !has;
+  }
   try {
     seriesData = await fetchJSON('/api/runs/' + enc(slug) + '/series');
     const columns = Array.isArray(seriesData.columns) ? seriesData.columns : [];
@@ -2752,17 +2917,26 @@ async function renderRun(app, slug) {
     if (vars.indexOf('n_tumour') !== -1) sel.value = 'n_tumour';
     const timeIdx = columns.indexOf('time_h') !== -1 ? columns.indexOf('time_h') : 0;
     runExportState = { columns, rows, timeIdx };
-    function drawSeries() {
+    function drawSeries(hoverX) {
       const v = sel.value;
       const vi = columns.indexOf(v);
       $('#seriesNote').textContent = vi === -1 ? 'Variable “' + v + '” is not present in this series.' : rows.length + ' time points · variable ' + v;
       const pts = vi === -1 ? [] : rows.map(r => [num(r[timeIdx]), num(r[vi])]).filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]));
-      drawChart($('#seriesChart'), [{ label: v, color: PALETTE[0], points: pts, visible: true }],
-        { xLabel: columns[timeIdx] || 'time_h', yLabel: v, logY: $('#logToggle').checked });
+      const showGen = runGenShowSel ? runGenShowSel.value : 'off';
+      let overlays = [];
+      if (v === 'n_tumour' && showGen !== 'off' && runLineageData && runLineageData.nodes && runLineageData.nodes.length && pts.length) {
+        const times = pts.map(p => p[0]);
+        overlays = buildGenOverlaysFor(v, PALETTE[0], runLineageData, times, null, showGen, runLineageData.max_gen, 1);
+      }
+      const hv = (hoverX === null || hoverX === undefined || !Number.isFinite(Number(hoverX))) ? null : Number(hoverX);
+      drawChart($('#seriesChart'), overlays.concat([{ label: v, color: PALETTE[0], points: pts, visible: true }]),
+        { xLabel: columns[timeIdx] || 'time_h', yLabel: v, logY: $('#logToggle').checked, hoverX: hv });
     }
-    sel.addEventListener('change', drawSeries);
-    $('#logToggle').addEventListener('change', drawSeries);
-    drawSeries();
+    runSeriesDraw = drawSeries;
+    sel.addEventListener('change', () => drawSeries(runHoverT));
+    $('#logToggle').addEventListener('change', () => drawSeries(runHoverT));
+    if (runGenShowSel) runGenShowSel.addEventListener('change', () => drawSeries(runHoverT));
+    drawSeries(null);
   } catch (err) {
     $('#seriesNote').innerHTML = '<span class="error-text">Could not load series: ' + esc(err.message) + '</span>';
   }
@@ -2793,7 +2967,14 @@ async function renderRun(app, slug) {
         legend: false
       };
       const filenameBase = sanitizeExportBase(slug) + '-' + sanitizeExportBase(v);
-      return { v, vi, pts, state, exportOpts, filenameBase, seriesArr: [{ label: v, color: PALETTE[0], points: pts, visible: true }] };
+      const showGen = runGenShowSel ? runGenShowSel.value : 'off';
+      let overlays = [];
+      if (v === 'n_tumour' && showGen !== 'off' && runLineageData && runLineageData.nodes && runLineageData.nodes.length && pts.length) {
+        overlays = buildGenOverlaysFor(v, PALETTE[0], runLineageData, pts.map(p => p[0]), null, showGen, runLineageData.max_gen, 1);
+      }
+      const seriesArr = overlays.map(o => ({ label: o.label, color: o.color, points: o.points, visible: true }))
+        .concat([{ label: v, color: PALETTE[0], points: pts, visible: true }]);
+      return { v, vi, pts, state, exportOpts, filenameBase, seriesArr };
     }
     const csvBtn = $('#runExportCsv');
     if (csvBtn) csvBtn.addEventListener('click', () => {
@@ -2845,12 +3026,51 @@ async function renderRun(app, slug) {
       legendSel: '#lineageLegend', minSel: '#lineageGenMin', maxSel: '#lineageGenMax',
       statusSel: '#lineageStatus', csvSel: '#lineageExportCsv', pngSel: '#lineageExportPng',
       tiffSel: '#lineageExportTiff', svgSel: '#lineageExportSvg',
-      getTitle: () => meta.title || slug
+      getTitle: () => meta.title || slug,
+      getHoverT: () => runHoverT,
+      onData: (d) => {
+        runLineageData = d;
+        updateRunGenShowOptions(d);
+        if (runSeriesDraw) runSeriesDraw(runHoverT);
+      }
     });
     await lineageUI.load(slug);
   } catch (err) {
     setStatus($('#lineageStatus'), 'Lineage tree unavailable: ' + (err && err.message ? err.message : err), 'info');
   }
+  /* linked time hover between the cell-number chart and the lineage tree */
+  function applyRunHover(t) {
+    runHoverT = (t === null || t === undefined || !Number.isFinite(Number(t))) ? null : Number(t);
+    if (runSeriesDraw) runSeriesDraw(runHoverT);
+    const lcan = document.querySelector('#lineageChart');
+    if (lcan && lcan._lineageLayout) drawLineageOnPage(lcan, lcan._lineageLayout, runHoverT);
+  }
+  (function wireRunHoverSync() {
+    const sc = document.querySelector('#seriesChart');
+    if (sc) {
+      sc.addEventListener('mousemove', e => {
+        const geom = sc._geom; if (!geom) return;
+        const rect = sc.getBoundingClientRect(); if (!rect.width) return;
+        const px = (e.clientX - rect.left) * (geom.cssW / rect.width);
+        if (px < geom.padL || px > geom.padL + geom.plotW) { if (runHoverT !== null) applyRunHover(null); return; }
+        const dataX = geom.xMin + ((px - geom.padL) / geom.plotW) * (geom.xMax - geom.xMin);
+        if (runHoverT === null || Math.abs(dataX - runHoverT) > 1e-5) applyRunHover(dataX);
+      });
+      sc.addEventListener('mouseleave', () => { if (runHoverT !== null) applyRunHover(null); });
+    }
+    const lc = document.querySelector('#lineageChart');
+    if (lc) {
+      lc.addEventListener('mousemove', e => {
+        const lg = lc._lineageGeom; if (!lg) return;
+        const rect = lc.getBoundingClientRect(); if (!rect.width) return;
+        const px = (e.clientX - rect.left) * (lg.cssW / rect.width);
+        if (px < lg.padL || px > lg.padL + lg.plotW) { if (runHoverT !== null) applyRunHover(null); return; }
+        const tc = clamp(((px - lg.padL) / lg.plotW) * lg.tmax, 0, lg.tmax);
+        if (runHoverT === null || Math.abs(tc - runHoverT) > 1e-5) applyRunHover(tc);
+      });
+      lc.addEventListener('mouseleave', () => { if (runHoverT !== null) applyRunHover(null); });
+    }
+  })();
 
   /* snapshots player */
   if (meta.has_snapshots === false) { $('#snapNone').classList.remove('hidden-section'); return; }
@@ -3723,7 +3943,7 @@ async function renderCompare(app, query) {
       '<div id="cmpEmpty" class="cmp-empty">No runs plotted yet. Pick a set from “Load whole set” above or use the filters to tick runs, then press “Plot selected”.</div>' +
       '<div class="cmp-chart-row">' +
         '<canvas id="cmpChart" class="main-chart compare-chart cmp-chart" width="1100" height="520"></canvas>' +
-        '<div id="cmpLegend" class="cmp-legend-panel"><div class="cmp-legend-head"><div id="cmpLegendTitle" class="cmp-legend-title">run</div><div class="cmp-legend-actions"><button type="button" id="cmpLegendSelectAll" class="small" disabled>Select all</button><button type="button" id="cmpLegendDeselectAll" class="small" disabled>Deselect all</button></div></div><div id="cmpLegendEntries" class="cmp-legend-entries"></div></div>' +
+        '<div id="cmpLegend" class="cmp-legend-panel"><div class="cmp-legend-head"><div id="cmpLegendTitle" class="cmp-legend-title">run</div><div class="cmp-legend-actions"><button type="button" id="cmpLegendSelectAll" class="small" disabled>Select all</button><button type="button" id="cmpLegendDeselectAll" class="small" disabled>Deselect all</button><label class="cmp-gen-show" title="Overlay per-generation counts on the cell-number curves (generation 1 = line colour, each generation lighter towards white, semi-transparent)"><span>Show generation</span><select id="cmpGenShow"><option value="off">Off</option><option value="all">All generations</option></select></label></div></div><div id="cmpLegendEntries" class="cmp-legend-entries"></div></div>' +
       '</div>' +
       '<div class="chart-note">Move the mouse over the chart to read values at the nearest time. Click a legend entry to show or hide a curve.</div>' +
       '<div id="cmpReadout" class="readout-box cmp-readout">Hover over the chart to see values.</div>' +
@@ -3761,6 +3981,8 @@ async function renderCompare(app, query) {
   const cmpMatchDeselectAllBtn = $('#cmpMatchDeselectAll');
   const cmpLegendSelectAllBtn = $('#cmpLegendSelectAll');
   const cmpLegendDeselectAllBtn = $('#cmpLegendDeselectAll');
+  const genShowSel = $('#cmpGenShow');
+  const compareLineageBySlug = new Map();
   const cmpExportCsvBtn = $('#cmpExportCsv');
   const cmpExportPngBtn = $('#cmpExportPng');
   const cmpExportTiffBtn = $('#cmpExportTiff');
@@ -3802,6 +4024,39 @@ async function renderCompare(app, query) {
     cmpLineageLoadedSlug = cmpLineageRunSel.value;
     cmpLineageUI.load(cmpLineageLoadedSlug);
   });
+  /* generation overlay curves: load lineage for plotted runs on demand */
+  let genLoadSeq = 0;
+  function updateCompareGenOptions(maxGen) {
+    if (!genShowSel) return;
+    const prev = genShowSel.value || 'off';
+    const curMax = Math.max(Number(maxGen || 0), Number(genShowSel.getAttribute('data-max') || 0));
+    if (curMax > 0) genShowSel.setAttribute('data-max', String(curMax));
+    let html = '<option value="off">Off</option><option value="all">All generations</option>';
+    for (let g = 1; g <= curMax; g++) html += '<option value="g' + g + '">Generation ' + g + '</option>';
+    genShowSel.innerHTML = html;
+    genShowSel.value = Array.from(genShowSel.options).some(o => o.value === prev) ? prev : (prev === 'all' ? 'all' : 'off');
+  }
+  async function ensureCompareLineages() {
+    if (!genShowSel || genShowSel.value === 'off') return;
+    if (!seriesRaw.length) return;
+    const seq = ++genLoadSeq;
+    let maxG = 0;
+    await Promise.all(seriesRaw.map(async s => {
+      if (compareLineageBySlug.has(s.slug)) {
+        const d0 = compareLineageBySlug.get(s.slug);
+        if (d0) maxG = Math.max(maxG, d0.max_gen || 0);
+        return;
+      }
+      try {
+        const d = await fetchLineage(s.slug);
+        compareLineageBySlug.set(s.slug, d || null);
+        if (d) maxG = Math.max(maxG, d.max_gen || 0);
+      } catch (e) { compareLineageBySlug.set(s.slug, null); }
+    }));
+    if (seq !== genLoadSeq) return;
+    updateCompareGenOptions(maxG);
+    drawCompare(null);
+  }
   logEl.checked = wantLog;
   normEl.checked = wantNorm;
 
@@ -4014,7 +4269,21 @@ async function renderCompare(app, query) {
       return { label: s.label || s.slug, color: s.color, visible: !hiddenSlugs.has(s.slug), points: pts, slug: s.slug, condition: s.condition };
     });
     hoverPoints = chartSeries.filter(s => s.visible && s.points.length);
-    drawChart(canvasEl, chartSeries, {
+    /* optional per-generation count overlays (cell number only) */
+    const showGen = genShowSel ? genShowSel.value : 'off';
+    const genOverlays = [];
+    if (showGen !== 'off' && v === 'n_tumour') {
+      chartSeries.forEach(s => {
+        if (!s.visible || !s.points.length) return;
+        const lin = compareLineageBySlug.get(s.slug);
+        if (!lin) return;
+        const src = seriesRaw.find(x => x.slug === s.slug);
+        const factor = normalize && src && Number(src.n_founders) > 0 ? 100 / Number(src.n_founders) : 1;
+        const times = s.points.map(p => p[0]);
+        buildGenOverlaysFor(s.label || s.slug, s.color, lin, times, null, showGen, lin.max_gen, factor).forEach(o => genOverlays.push(o));
+      });
+    }
+    drawChart(canvasEl, genOverlays.concat(chartSeries), {
       xLabel: 'time_h',
       yLabel: v + (normalize ? ' (per 100 founders)' : ''),
       hoverX: (hoverX === undefined ? null : hoverX),
@@ -4036,6 +4305,17 @@ async function renderCompare(app, query) {
     const v = (varSel && varSel.value) || urlVar || 'n_tumour';
     const normalize = normEl.checked;
     const vis = visibleCompareSeries();
+    const showGen = genShowSel ? genShowSel.value : 'off';
+    const genOverlays = [];
+    if (showGen !== 'off' && v === 'n_tumour') {
+      vis.forEach(s => {
+        const lin = compareLineageBySlug.get(s.slug);
+        if (!lin) return;
+        const factor = normalize && Number(s.n_founders) > 0 ? 100 / Number(s.n_founders) : 1;
+        const times = s.points.map(p => p[0]);
+        buildGenOverlaysFor(s.label, s.color, lin, times, null, showGen, lin.max_gen, factor).forEach(o => genOverlays.push(o));
+      });
+    }
     const pw = (canvasEl && canvasEl.clientWidth) || (canvasEl && canvasEl.width) || 1100;
     const ph = (canvasEl && canvasEl.clientHeight) || (canvasEl && canvasEl.height) || 520;
     const exportOpts = {
@@ -4045,12 +4325,14 @@ async function renderCompare(app, query) {
       logY: logEl.checked,
       width: 1100, height: 520,
       pixelWidth: Math.round(pw), pixelHeight: Math.round(ph),
-      legend: vis.length > 1
+      legend: (genOverlays.length + vis.length) > 1
     };
     const filenameBase = sanitizeExportBase('compare-' + v + (normalize ? '-per100' : ''));
+    const exportArr = genOverlays.map(o => ({ label: o.label, color: o.color, points: o.points, visible: true }))
+      .concat(vis.map(s => ({ label: s.label, color: s.color, points: s.points, visible: true })));
     return {
       v, normalize, vis, exportOpts, filenameBase,
-      seriesArr: vis.map(s => ({ label: s.label, color: s.color, points: s.points, visible: true }))
+      seriesArr: exportArr
     };
   }
   async function fetchAndDraw(opts) {
@@ -4104,6 +4386,7 @@ async function renderCompare(app, query) {
     if (!seriesRaw.length) readoutEl.textContent = 'No series data returned for ' + v + '.';
     else readoutEl.textContent = 'Hover over the chart to see values.';
     syncCompareLineage();
+    if (genShowSel && genShowSel.value !== 'off') ensureCompareLineages();
   }
   function nearestValue(points, x) {
     let best = null, bestD = Infinity;
@@ -4174,10 +4457,14 @@ async function renderCompare(app, query) {
     seriesRaw = [];
     hoverPoints = [];
     hiddenSlugs.clear();
+    genLoadSeq += 1;
+    if (genShowSel) { genShowSel.value = 'off'; updateCompareGenOptions(0); genShowSel.value = 'off'; }
     setStatus(statusEl, '', '');
     updateTitle();
     updateHash();
     drawCompare(null);
+    const lc0 = document.querySelector('#cmpLineageChart');
+    if (lc0 && lc0._lineageLayout) drawLineageOnPage(lc0, lc0._lineageLayout, null);
     readoutEl.textContent = EMPTY_PROMPT;
     syncCompareLineage();
   });
@@ -4262,25 +4549,51 @@ async function renderCompare(app, query) {
       setStatus(statusEl, 'Exported SVG: ' + ctx.filenameBase + '.svg', 'success');
     } catch (err) { setStatus(statusEl, 'SVG export failed: ' + err.message, 'error'); }
   });
+  /* shared time hover: compare chart <-> lineage tree */
+  function updateCompareHover(dataX) {
+    const hv = (dataX === null || dataX === undefined || !Number.isFinite(Number(dataX))) ? null : Number(dataX);
+    drawCompare(hv);
+    const lc = document.querySelector('#cmpLineageChart');
+    if (lc && lc._lineageLayout) drawLineageOnPage(lc, lc._lineageLayout, hv);
+    if (hv === null) {
+      readoutEl.textContent = activeSlugs.length ? 'Hover over the chart to see values.' : EMPTY_PROMPT;
+      return;
+    }
+    const lines = ['t ≈ ' + fmt(hv, 2) + ' h'];
+    hoverPoints.forEach(s => {
+      const nv = nearestValue(s.points, hv);
+      if (nv) lines.push(s.label + ': ' + fmt(nv[1]) + '  (t = ' + fmt(nv[0]) + ')');
+    });
+    readoutEl.textContent = lines.join('\n');
+  }
   canvasEl.addEventListener('mousemove', e => {
     const geom = canvasEl._geom;
-    if (!geom || !hoverPoints.length) return;
+    if (!geom) return;
     const rect = canvasEl.getBoundingClientRect();
     if (!rect.width) return;
     const px = (e.clientX - rect.left) * (geom.cssW / rect.width);
     const dataX = geom.xMin + ((px - geom.padL) / geom.plotW) * (geom.xMax - geom.xMin);
     if (dataX < geom.xMin || dataX > geom.xMax) return;
-    drawCompare(dataX);
-    const lines = ['t ≈ ' + fmt(dataX, 2) + ' h'];
-    hoverPoints.forEach(s => {
-      const nv = nearestValue(s.points, dataX);
-      if (nv) lines.push(s.label + ': ' + fmt(nv[1]) + '  (t = ' + fmt(nv[0]) + ')');
-    });
-    readoutEl.textContent = lines.join('\n');
+    updateCompareHover(dataX);
   });
-  canvasEl.addEventListener('mouseleave', () => {
-    drawCompare(null);
-    readoutEl.textContent = activeSlugs.length ? 'Hover over the chart to see values.' : EMPTY_PROMPT;
+  canvasEl.addEventListener('mouseleave', () => updateCompareHover(null));
+  const cmpLineageCanvasEl = document.querySelector('#cmpLineageChart');
+  if (cmpLineageCanvasEl) {
+    cmpLineageCanvasEl.addEventListener('mousemove', e => {
+      const lg = cmpLineageCanvasEl._lineageGeom;
+      if (!lg || !activeSlugs.length) return;
+      const rect = cmpLineageCanvasEl.getBoundingClientRect();
+      if (!rect.width) return;
+      const px = (e.clientX - rect.left) * (lg.cssW / rect.width);
+      if (px < lg.padL || px > lg.padL + lg.plotW) { updateCompareHover(null); return; }
+      const t = ((px - lg.padL) / lg.plotW) * lg.tmax;
+      updateCompareHover(clamp(t, 0, lg.tmax));
+    });
+    cmpLineageCanvasEl.addEventListener('mouseleave', () => updateCompareHover(null));
+  }
+  if (genShowSel) genShowSel.addEventListener('change', () => {
+    if (genShowSel.value === 'off') { genLoadSeq += 1; drawCompare(null); updateCompareHover(null); return; }
+    ensureCompareLineages();
   });
 
   let resultsError = null;
