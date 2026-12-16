@@ -96,6 +96,96 @@ function divergingColor(z) {
   if (t < 0) return lerpRgb([255, 255, 255], [33, 102, 172], -t);
   return lerpRgb([255, 255, 255], [178, 24, 43], t);
 }
+function zPlaneAlpha(z, plane) {
+  const zz = Number.isFinite(Number(z)) ? Number(z) : 0;
+  const pp = Number.isFinite(Number(plane)) ? Number(plane) : 0;
+  return clamp(1 - 0.85 * Math.abs(zz - pp) / 300, 0.12, 1);
+}
+function project3DPoint(x, y, z, azDeg, elDeg, cx, cy, scale) {
+  const az = (azDeg || 0) * Math.PI / 180, el = (elDeg || 0) * Math.PI / 180;
+  const cosAz = Math.cos(az), sinAz = Math.sin(az), cosEl = Math.cos(el), sinEl = Math.sin(el);
+  const x1 = x * cosAz - y * sinAz;
+  const y1 = x * sinAz + y * cosAz;
+  const z1 = z;
+  const x2 = x1;
+  const y2 = y1 * cosEl - z1 * sinEl;
+  const z2 = y1 * sinEl + z1 * cosEl;
+  /* third value is depth toward the viewer (nearer = larger), for painter sorting / size scaling */
+  return [cx + x2 * scale, cy - z2 * scale, -y2];
+}
+function drawWellCircle2D(ctx, cx, cy, rx, ry, opts) {
+  if (!ctx || !(Math.abs(rx) > 0) || !(Math.abs(ry) > 0)) return;
+  opts = opts || {};
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, Math.abs(rx), Math.abs(ry), 0, 0, 6.2832);
+  if (opts.fill !== false) { ctx.fillStyle = 'rgba(36,80,122,0.07)'; ctx.fill(); }
+  if (opts.stroke !== false) {
+    ctx.strokeStyle = 'rgba(23,32,42,0.75)'; ctx.lineWidth = 1.4; ctx.setLineDash([6, 4]); ctx.stroke(); ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(23,32,42,0.35)'; ctx.lineWidth = 1;
+    const s = 10;
+    ctx.beginPath(); ctx.moveTo(cx - s, cy); ctx.lineTo(cx + s, cy); ctx.moveTo(cx, cy - s); ctx.lineTo(cx, cy + s); ctx.stroke();
+  }
+  ctx.restore();
+}
+function drawWellSphereWireframe(ctx, R, azDeg, elDeg, cx, cy, scale) {
+  if (!ctx || !(R > 0)) return;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(95,110,125,0.45)'; ctx.lineWidth = 1;
+  function strokePath(fn, n, start, end) {
+    ctx.beginPath();
+    for (let i = 0; i <= n; i++) {
+      const t = start + (end - start) * (i / n);
+      const p = fn(t);
+      const pr = project3DPoint(p[0], p[1], p[2], azDeg, elDeg, cx, cy, scale);
+      if (i === 0) ctx.moveTo(pr[0], pr[1]); else ctx.lineTo(pr[0], pr[1]);
+    }
+    ctx.stroke();
+  }
+  const N = 72, TAU = Math.PI * 2;
+  /* equator (z=0) */
+  strokePath(t => { const a = t * TAU; return [R * Math.cos(a), R * Math.sin(a), 0]; }, N, 0, 1);
+  /* two latitudes at z = +/- R/2 */
+  [-0.5, 0.5].forEach(f => {
+    const zz = R * f, rr = R * Math.sqrt(Math.max(0, 1 - f * f));
+    strokePath(t => { const a = t * TAU; return [rr * Math.cos(a), rr * Math.sin(a), zz]; }, N, 0, 1);
+  });
+  /* 3 longitude great circles, each drawn as two halves */
+  [0, 60, 120].forEach(deg => {
+    const a = deg * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+    for (let half = 0; half < 2; half++) {
+      strokePath(t => [R * ca * Math.cos(t), R * sa * Math.cos(t), R * Math.sin(t)], 36, half * Math.PI, (half + 1) * Math.PI);
+    }
+  });
+  /* faint projected axes through the centre */
+  ctx.strokeStyle = 'rgba(95,110,125,0.30)';
+  [[-R, 0, 0, R, 0, 0], [0, -R, 0, 0, R, 0], [0, 0, -R, 0, 0, R]].forEach(ax => {
+    const p1 = project3DPoint(ax[0], ax[1], ax[2], azDeg, elDeg, cx, cy, scale);
+    const p2 = project3DPoint(ax[3], ax[4], ax[5], azDeg, elDeg, cx, cy, scale);
+    ctx.beginPath(); ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.stroke();
+  });
+  ctx.restore();
+}
+function attachDragRotate(canvas, rot, isEnabled, onRotate) {
+  if (!canvas) return;
+  let dragging = false, lastX = 0, lastY = 0;
+  canvas.addEventListener('pointerdown', e => {
+    if (isEnabled && !isEnabled()) return;
+    dragging = true; lastX = e.clientX; lastY = e.clientY;
+    if (canvas.setPointerCapture) { try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ } }
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    const dx = e.clientX - lastX, dy = e.clientY - lastY;
+    lastX = e.clientX; lastY = e.clientY;
+    rot.az += dx * 0.5;
+    rot.el = clamp(rot.el + dy * 0.5, -85, 85);
+    if (onRotate) onRotate();
+  });
+  const end = () => { dragging = false; };
+  canvas.addEventListener('pointerup', end);
+  canvas.addEventListener('pointercancel', end);
+}
 
 /* ---------- canvas chart helper ---------- */
 function niceTicks(min, max, count) {
@@ -346,7 +436,8 @@ async function router() {
 }
 
 /* ---------- 1. Home / run builder ---------- */
-let cacheParams = null, cacheCurves = null, cacheTreatments = [], cacheArrangements = [];
+let cacheParams = null, cacheCurves = null, cacheTreatments = [], cacheArrangements = [], cacheSpeciesNames = null;
+const DEFAULT_STORED_SPECIES = ['cMyc', 'Bcl2c', 'BclxL', 'Mcl1', 'RelAnp50n', 'cRelnp50n', 'RelBnp52n', 'CPARP'];
 const FALLBACK_CURVES = {
   TLR: { none: { SS: [[0, 0]], TC: [[0, 0]] } },
   BCR: { none: { SS: [[0, 0]], TC: [[0, 0]] } },
@@ -387,6 +478,10 @@ async function renderHome(app) {
   cacheCurves = JSON.parse(JSON.stringify(FALLBACK_CURVES));
   const customPoints = [];
   const editors = {};
+  const previewRot = { az: -35, el: 25 };
+  let allSpecies = cacheSpeciesNames ? cacheSpeciesNames.slice() : [];
+  let speciesLoaded = !!cacheSpeciesNames;
+  const selectedSpecies = new Set(DEFAULT_STORED_SPECIES);
 
   app.innerHTML =
     '<div class="page-head"><h1>New run</h1><p class="subtitle">Configure a bulk or spatial B-cell lymphoma simulation, choose signalling curves and treatment, then submit.</p></div>' +
@@ -407,6 +502,15 @@ async function renderHome(app) {
         '<input type="number" id="cores" value="8" min="1" max="16" step="1">' +
         '<span class="field-hint">Server enforces a hard cap and leaves cores free for other users.</span></label>' +
     '</div></section>' +
+
+    '<section class="card" id="speciesSection"><h2>Species storage</h2>' +
+      '<label class="inline-check"><input type="checkbox" id="storeAllSpecies"> Store all 282 species</label>' +
+      '<p class="muted" style="font-size:12.5px;margin-top:6px">Only stored species can be plotted/coloured later; storing all species makes larger files.</p>' +
+      '<div id="speciesStorageWrap">' +
+        '<label class="field" style="max-width:520px"><span class="lbl">Search species</span><input type="search" id="speciesFilter" placeholder="Filter species…"></label>' +
+        '<div class="btn-row species-actions"><button type="button" id="speciesSelectAll" class="small">Select all</button><button type="button" id="speciesSelectNone" class="small">None</button><span id="speciesCount" class="muted"></span></div>' +
+        '<div id="speciesList" class="species-checklist"><p class="muted">Loading species…</p></div>' +
+      '</div></section>' +
 
     '<section class="card"><h2>Signalling curves</h2>' +
       '<p class="muted">Each curve has SS and TC sub-curves. Pick a preset or edit points (time in minutes, value). Defaults: TLR = none, BCR = none, NIK = baseline.</p>' +
@@ -432,8 +536,13 @@ async function renderHome(app) {
         '</div>' +
         '<div id="zWrap" class="z-slider-row hidden-section" style="margin-bottom:10px"><label for="zSlider" style="font-weight:600;font-size:13px">z layer</label>' +
           '<input type="range" id="zSlider" min="-300" max="300" value="0" step="5"><span id="zVal" class="frame-display">0 µm</span></div>' +
-        '<div class="spatial-canvas-wrap"><canvas id="spatialCanvas" class="spatial-canvas" width="440" height="440"></canvas>' +
-          '<span class="muted" style="font-size:12.5px">Domain −300…300 µm in x and y. Click to place a point of the selected type' + ('' ) + '.</span></div>' +
+        '<div class="spatial-canvas-row">' +
+          '<div class="spatial-canvas-pane"><canvas id="spatialCanvas" class="spatial-canvas" width="440" height="440"></canvas>' +
+            '<span class="muted" style="font-size:12.5px">Domain −300…300 µm in x and y. Click to place a point of the selected type.</span></div>' +
+          '<div id="preview3dWrap" class="spatial-canvas-pane hidden-section"><div class="preview-title">3D preview</div>' +
+            '<canvas id="preview3dCanvas" class="preview3d-canvas" width="440" height="440"></canvas>' +
+            '<span class="muted" style="font-size:12.5px">Drag to rotate. Shows placed stromal points inside the well sphere.</span></div>' +
+        '</div>' +
         '<h3>Placed points (<span id="pointsCount">0</span>)</h3><ul id="pointsList" class="points-list"></ul>' +
         '<div class="btn-row"><button type="button" id="clearPoints" class="danger-ghost">Clear all points</button></div>' +
       '</div></section>' +
@@ -573,6 +682,47 @@ async function renderHome(app) {
   $('#zSlider').addEventListener('input', e => { $('#zVal').textContent = e.target.value + ' µm'; drawSpatial(); });
   $('#stromalType').innerHTML = DEFAULT_STROMAL_TYPES.map(t => '<option value="' + esc(t) + '">' + esc(t) + '</option>').join('');
 
+  /* --- species storage selector --- */
+  function updateSpeciesCount() {
+    const el = $('#speciesCount');
+    if (!el) return;
+    const count = allSpecies.length ? allSpecies.filter(n => selectedSpecies.has(n)).length : selectedSpecies.size;
+    el.textContent = count + ' selected' + (allSpecies.length ? ' of ' + allSpecies.length : '');
+  }
+  function renderSpeciesList() {
+    const host = $('#speciesList');
+    if (!host) return;
+    const filterEl = $('#speciesFilter');
+    const q = filterEl ? String(filterEl.value || '').trim().toLowerCase() : '';
+    const visible = allSpecies.filter(n => !q || n.toLowerCase().indexOf(q) !== -1);
+    if (!allSpecies.length) {
+      host.innerHTML = '<p class="muted">' + (speciesLoaded ? 'No species returned by the server.' : 'Loading species…') + '</p>';
+    } else if (!visible.length) {
+      host.innerHTML = '<p class="muted">No species match the filter.</p>';
+    } else {
+      host.innerHTML = visible.map(n =>
+        '<label class="species-check-item"><input type="checkbox" class="species-check" value="' + esc(n) + '"' + (selectedSpecies.has(n) ? ' checked' : '') + '> <span>' + esc(n) + '</span></label>').join('');
+      $$('.species-check', host).forEach(cb => cb.addEventListener('change', () => {
+        if (cb.checked) selectedSpecies.add(cb.value); else selectedSpecies.delete(cb.value);
+        updateSpeciesCount();
+      }));
+    }
+    updateSpeciesCount();
+  }
+  function syncStoreAllToggle() {
+    const all = $('#storeAllSpecies');
+    const wrap = $('#speciesStorageWrap');
+    if (!all || !wrap) return;
+    wrap.classList.toggle('hidden-section', !!all.checked);
+    $$('input, button', wrap).forEach(el => { el.disabled = !!all.checked; });
+  }
+  $('#storeAllSpecies').addEventListener('change', syncStoreAllToggle);
+  $('#speciesFilter').addEventListener('input', renderSpeciesList);
+  $('#speciesSelectAll').addEventListener('click', () => { allSpecies.forEach(n => selectedSpecies.add(n)); renderSpeciesList(); });
+  $('#speciesSelectNone').addEventListener('click', () => { selectedSpecies.clear(); renderSpeciesList(); });
+  renderSpeciesList();
+  syncStoreAllToggle();
+
   /* --- spatial canvas --- */
   function drawSpatial() {
     const canvas = $('#spatialCanvas');
@@ -593,16 +743,62 @@ async function renderHome(app) {
       ctx.textAlign = 'left'; ctx.fillText(String(v), 4, Y(v) - 3);
     }
     ctx.strokeStyle = '#8a99aa'; ctx.strokeRect(0.5, 0.5, W - 1, H - 1);
+    /* well outline: light fill behind points, dashed stroke + centre crosshair after */
+    drawWellCircle2D(ctx, X(0), Y(0), X(300) - X(0), Y(0) - Y(300), { fill: true, stroke: false });
+    const planeZ = currentDim() === 3 ? num($('#zSlider').value, 0) : 0;
     customPoints.forEach(p => {
+      ctx.save();
+      ctx.globalAlpha = currentDim() === 3 ? zPlaneAlpha(p[2], planeZ) : 1;
       ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), 6, 0, 6.2832);
       ctx.fillStyle = colorForType(p[3]); ctx.fill();
       ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.restore();
     });
+    drawWellCircle2D(ctx, X(0), Y(0), X(300) - X(0), Y(0) - Y(300), { fill: false, stroke: true });
     if (currentArrKind() === 'custom' && currentDim() === 3) {
       ctx.fillStyle = '#334155'; ctx.textAlign = 'left';
       ctx.fillText('z layer: ' + $('#zSlider').value + ' µm', 10, 18);
     }
+    drawPreview3D();
   }
+  function updatePreviewVisibility() {
+    const wrap = $('#preview3dWrap');
+    if (!wrap) return;
+    wrap.classList.toggle('hidden-section', !(currentArrKind() === 'custom' && currentDim() === 3));
+  }
+  function drawPreview3D() {
+    updatePreviewVisibility();
+    const canvas = $('#preview3dCanvas');
+    const wrap = $('#preview3dWrap');
+    if (!canvas || !wrap || wrap.classList.contains('hidden-section')) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const W = canvas.width, H = canvas.height;
+    const cx = W / 2, cy = H / 2, R = 300;
+    const scale = (Math.min(W, H) / 2 - 26) / (R * 1.08);
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#fbfcfd'; ctx.fillRect(0, 0, W, H);
+    drawWellSphereWireframe(ctx, R, previewRot.az, previewRot.el, cx, cy, scale);
+    const planeZ = num($('#zSlider').value, 0);
+    const projected = customPoints.map(p => {
+      const pr = project3DPoint(num(p[0], 0), num(p[1], 0), num(p[2], 0), previewRot.az, previewRot.el, cx, cy, scale);
+      return { p, x: pr[0], y: pr[1], depth: pr[2] };
+    }).filter(o => Number.isFinite(o.x) && Number.isFinite(o.y)).sort((a, b) => a.depth - b.depth);
+    projected.forEach(o => {
+      const depthScale = clamp(1 + 0.3 * clamp(o.depth / R, -1, 1), 0.7, 1.3);
+      ctx.save();
+      ctx.globalAlpha = zPlaneAlpha(o.p[2], planeZ);
+      ctx.beginPath(); ctx.arc(o.x, o.y, 6 * depthScale, 0, 6.2832);
+      ctx.fillStyle = colorForType(o.p[3]); ctx.fill();
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.restore();
+    });
+    ctx.fillStyle = '#334155'; ctx.textAlign = 'left'; ctx.font = '12px sans-serif';
+    ctx.fillText('Drag to rotate · az ' + Math.round(previewRot.az) + '° el ' + Math.round(previewRot.el) + '° · ' + customPoints.length + ' points', 10, 18);
+  }
+  attachDragRotate($('#preview3dCanvas'), previewRot,
+    () => currentArrKind() === 'custom' && currentDim() === 3,
+    () => drawPreview3D());
   function renderPointsList() {
     const ul = $('#pointsList');
     $('#pointsCount').textContent = String(customPoints.length);
@@ -675,6 +871,8 @@ async function renderHome(app) {
         treatment: { name: $('#treatName').value.trim(), start_h: num($('#treatStart').value, 0), targets },
         arrangement
       };
+      if ($('#storeAllSpecies') && $('#storeAllSpecies').checked) payload.store_all_species = true;
+      else payload.store_species = allSpecies.length ? allSpecies.filter(n => selectedSpecies.has(n)) : Array.from(selectedSpecies);
       btn.disabled = true;
       setStatus(statusEl, 'Submitting job…', 'info');
       const data = await fetchJSON('/api/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
@@ -692,7 +890,8 @@ async function renderHome(app) {
     fetchJSON('/api/model/parameters'),
     fetchJSON('/api/curves/presets'),
     fetchJSON('/api/treatments/presets'),
-    fetchJSON('/api/arrangements')
+    fetchJSON('/api/arrangements'),
+    cacheSpeciesNames ? Promise.resolve(cacheSpeciesNames) : fetchJSON('/api/model/species')
   ]);
   const errors = [];
   if (results[0].status === 'fulfilled') { cacheParams = Array.isArray(results[0].value) ? results[0].value : []; populateTreatmentParamSelects(); }
@@ -712,6 +911,16 @@ async function renderHome(app) {
     const types = deriveStromalTypes(cacheArrangements);
     $('#stromalType').innerHTML = types.map(t => '<option value="' + esc(t) + '">' + esc(t) + '</option>').join('');
   } else errors.push('arrangements: ' + results[3].reason.message);
+  if (results[4].status === 'fulfilled' && Array.isArray(results[4].value)) {
+    allSpecies = results[4].value.map(v => typeof v === 'string' ? v : (v && v.name ? String(v.name) : '')).filter(Boolean);
+    cacheSpeciesNames = allSpecies.slice();
+    speciesLoaded = true;
+    renderSpeciesList();
+  } else {
+    speciesLoaded = true;
+    if (results[4].status !== 'fulfilled') errors.push('species: ' + results[4].reason.message);
+    renderSpeciesList();
+  }
 
   Object.keys(editors).forEach(k => drawPreview(editors[k]));
   drawSpatial();
@@ -819,7 +1028,10 @@ async function renderRun(app, slug) {
         '<div id="typeColors" class="type-colors"></div>' +
         '<div id="genLegend" class="gradient-legend hidden-section"><div class="gradient-bar"></div><div class="gradient-labels"><span id="genMin">generation min</span><span id="genMax">generation max</span></div></div>' +
         '<div id="concLegendNote" class="muted hidden-section" style="font-size:12.5px;max-width:600px">Diverging blue–white–red by z-score within this frame (−2…+2). Stromal (non-tumour / null) cells are grey.</div>' +
-        '<div id="note3d" class="note-3d hidden-section">3D run — showing x/y projection (z collapsed into the plane).</div>' +
+        '<div id="focalWrap" class="z-slider-row hidden-section" style="margin-bottom:10px"><label for="focalSlider" style="font-weight:600;font-size:13px">Focal plane z</label>' +
+          '<input type="range" id="focalSlider" min="-300" max="300" value="0" step="5"><span id="focalVal" class="frame-display">0 µm</span></div>' +
+        '<div id="rotateHint3d" class="muted hidden-section" style="font-size:12.5px;margin-bottom:6px">Drag the canvas to rotate the 3D view.</div>' +
+        '<div id="note3d" class="note-3d hidden-section">3D run — drag the canvas to rotate; cells away from the focal plane are faded.</div>' +
         '<canvas id="snapCanvas" class="snap-canvas" width="600" height="600"></canvas>' +
       '</div><p id="snapNone" class="muted hidden-section">This run has no snapshots.</p></section>' +
     '<section class="card"><h2>Downloads</h2><div id="downloadsWrap"><p class="muted">Loading…</p></div></section>';
@@ -844,6 +1056,7 @@ async function renderRun(app, slug) {
     ['Treatment start (h)', esc(fmt(meta.treatment_start_h))], ['divCV', esc(fmt(meta.divCV))],
     ['Founders', esc(fmt(meta.n_founders))], ['Duration (h)', esc(fmt(meta.duration_h))],
     ['Dimensions', esc(meta.dim !== undefined ? meta.dim : (meta.dimension !== undefined ? meta.dimension : ''))],
+    ['Domain (µm)', esc(fmt(meta.domain_um))],
     ['Source', esc(meta.source || '—')], ['Screened', esc(boolText(meta.screened))],
     ['Has snapshots', esc(boolText(meta.has_snapshots))],
     ['Series variables', esc(Array.isArray(meta.series_vars) ? meta.series_vars.join(', ') : '')]
@@ -900,6 +1113,16 @@ async function renderRun(app, slug) {
   $('#snapNone').classList.add('hidden-section');
   $('#snapBody').classList.remove('hidden-section');
 
+  const runIs3D = framesMeta.dim3 === true || Number(framesMeta.dim) === 3 ||
+    Number(meta.dim) === 3 || Number(meta.dimension) === 3;
+  const playerRot = { az: -35, el: 25 };
+  let playerIs3D = runIs3D;
+  if (runIs3D) {
+    $('#focalWrap').classList.remove('hidden-section');
+    $('#rotateHint3d').classList.remove('hidden-section');
+    $('#snapCanvas').classList.add('drag-3d');
+  }
+
   const typeColorMap = {};
   types.forEach((t, i) => { typeColorMap[t] = colorForType(t, i); });
   const colorHost = $('#typeColors');
@@ -915,6 +1138,7 @@ async function renderRun(app, slug) {
   const frameCache = new Map();
 
   function is3DRun(cells) {
+    if (framesMeta.dim3 === true || Number(framesMeta.dim) === 3) return true;
     const dim = meta.dim !== undefined ? meta.dim : meta.dimension;
     if (Number(dim) === 3) return true;
     return (cells || []).some(c => Math.abs(num(c[2], 0)) > 1e-9);
@@ -927,27 +1151,14 @@ async function renderRun(app, slug) {
     const cells = (frame && Array.isArray(frame.cells)) ? frame.cells : [];
     const mode = $('#colourMode').value;
     const pad = 34;
-    let half = 300;
-    cells.forEach(c => { half = Math.max(half, Math.abs(num(c[0], 0)), Math.abs(num(c[1], 0))); });
-    half = Math.ceil(half / 100) * 100;
-    const X = x => pad + ((x + half) / (2 * half)) * (W - 2 * pad);
-    const Y = y => (H - pad) - ((y + half) / (2 * half)) * (H - 2 * pad);
-    ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = '#fbfcfd'; ctx.fillRect(0, 0, W, H);
-    ctx.font = '11px sans-serif'; ctx.fillStyle = '#8593a3';
-    ctx.strokeStyle = '#e4e9ef';
-    [-half, 0, half].forEach(v => {
-      ctx.beginPath(); ctx.moveTo(X(v), pad * 0.6); ctx.lineTo(X(v), H - pad * 0.6); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(pad * 0.6, Y(v)); ctx.lineTo(W - pad * 0.6, Y(v)); ctx.stroke();
-      ctx.textAlign = 'center'; ctx.fillText(String(v), X(v), H - 8);
-      ctx.textAlign = 'left'; ctx.fillText(String(v), 6, Y(v) + 3);
-    });
-    ctx.strokeStyle = '#8a99aa'; ctx.strokeRect(pad * 0.6, pad * 0.6, W - pad * 1.2, H - pad * 1.2);
-
-    const threeD = is3DRun(cells);
+    const threeD = runIs3D || is3DRun(cells);
+    playerIs3D = threeD;
     $('#note3d').classList.toggle('hidden-section', !threeD);
+    $('#rotateHint3d').classList.toggle('hidden-section', !threeD);
+    $('#focalWrap').classList.toggle('hidden-section', !threeD);
+    canvas.classList.toggle('drag-3d', threeD);
 
-    /* generation range + concentration stats for this frame */
+    /* generation range + concentration stats for this frame (same in 2D and 3D) */
     let gMin = Infinity, gMax = -Infinity;
     cells.forEach(c => { const g = num(c[3]); if (Number.isFinite(g)) { gMin = Math.min(gMin, g); gMax = Math.max(gMax, g); } });
     if (!Number.isFinite(gMin)) { gMin = 0; gMax = 0; }
@@ -968,14 +1179,11 @@ async function renderRun(app, slug) {
         cStd = Math.sqrt(vals.reduce((a, b) => a + (b - cMean) * (b - cMean), 0) / vals.length) || 1;
       }
     }
-
-    cells.forEach(c => {
-      const x = num(c[0]), y = num(c[1]);
-      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    function cellStyle(c) {
       const typeIdx = num(c[4], -1);
       const typeName = types[typeIdx] !== undefined ? String(types[typeIdx]) : String(typeIdx);
       const tumour = /tumour|tumor/i.test(typeName);
-      let fill, r = tumour ? 3.1 : 2.4;
+      let fill;
       if (mode === 'generation') {
         fill = generationColor(gMax === gMin ? 0 : (num(c[3], gMin) - gMin) / (gMax - gMin));
       } else if (mode === 'concentration') {
@@ -985,12 +1193,67 @@ async function renderRun(app, slug) {
       } else {
         fill = typeColorMap[typeName] || colorForType(typeName, typeIdx);
       }
-      ctx.beginPath(); ctx.arc(X(x), Y(y), r, 0, 6.2832);
-      ctx.fillStyle = fill; ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 0.7; ctx.stroke();
-    });
+      return { fill, r: tumour ? 3.1 : 2.4 };
+    }
+    const domainUm = num(meta.domain_um, 600);
+    const Rwell = (Number.isFinite(domainUm) && domainUm > 0) ? domainUm / 2 : 300;
+
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#fbfcfd'; ctx.fillRect(0, 0, W, H);
+
+    if (threeD) {
+      const cx = W / 2, cy = H / 2;
+      const scale = (Math.min(W, H) / 2 - 26) / (Rwell * 1.08);
+      drawWellSphereWireframe(ctx, Rwell, playerRot.az, playerRot.el, cx, cy, scale);
+      const focalZ = num($('#focalSlider').value, 0);
+      const projected = [];
+      cells.forEach(c => {
+        const x = num(c[0]), y = num(c[1]), z = num(c[2], 0);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        const pr = project3DPoint(x, y, Number.isFinite(z) ? z : 0, playerRot.az, playerRot.el, cx, cy, scale);
+        const st = cellStyle(c);
+        projected.push({ sx: pr[0], sy: pr[1], depth: pr[2], z: Number.isFinite(z) ? z : 0, fill: st.fill, r: st.r });
+      });
+      projected.sort((a, b) => a.depth - b.depth);
+      projected.forEach(o => {
+        const depthScale = clamp(1 + 0.3 * clamp(o.depth / Math.max(1, Rwell), -1, 1), 0.7, 1.3);
+        ctx.save();
+        ctx.globalAlpha = zPlaneAlpha(o.z, focalZ);
+        ctx.beginPath(); ctx.arc(o.sx, o.sy, Math.max(1, o.r * depthScale), 0, 6.2832);
+        ctx.fillStyle = o.fill; ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 0.7; ctx.stroke();
+        ctx.restore();
+      });
+    } else {
+      let half = 300;
+      cells.forEach(c => { half = Math.max(half, Math.abs(num(c[0], 0)), Math.abs(num(c[1], 0))); });
+      half = Math.ceil(half / 100) * 100;
+      const X = x => pad + ((x + half) / (2 * half)) * (W - 2 * pad);
+      const Y = y => (H - pad) - ((y + half) / (2 * half)) * (H - 2 * pad);
+      ctx.font = '11px sans-serif'; ctx.fillStyle = '#8593a3';
+      ctx.strokeStyle = '#e4e9ef';
+      [-half, 0, half].forEach(v => {
+        ctx.beginPath(); ctx.moveTo(X(v), pad * 0.6); ctx.lineTo(X(v), H - pad * 0.6); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(pad * 0.6, Y(v)); ctx.lineTo(W - pad * 0.6, Y(v)); ctx.stroke();
+        ctx.textAlign = 'center'; ctx.fillText(String(v), X(v), H - 8);
+        ctx.textAlign = 'left'; ctx.fillText(String(v), 6, Y(v) + 3);
+      });
+      ctx.strokeStyle = '#8a99aa'; ctx.strokeRect(pad * 0.6, pad * 0.6, W - pad * 1.2, H - pad * 1.2);
+      drawWellCircle2D(ctx, X(0), Y(0), Math.abs(X(Rwell) - X(0)), Math.abs(Y(0) - Y(Rwell)), { fill: true, stroke: false });
+      cells.forEach(c => {
+        const x = num(c[0]), y = num(c[1]);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        const st = cellStyle(c);
+        ctx.beginPath(); ctx.arc(X(x), Y(y), st.r, 0, 6.2832);
+        ctx.fillStyle = st.fill; ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 0.7; ctx.stroke();
+      });
+      drawWellCircle2D(ctx, X(0), Y(0), Math.abs(X(Rwell) - X(0)), Math.abs(Y(0) - Y(Rwell)), { fill: false, stroke: true });
+    }
     ctx.fillStyle = '#334155'; ctx.textAlign = 'left'; ctx.font = '12px sans-serif';
-    ctx.fillText('t = ' + fmt(steps[currentK]) + ' h · ' + cells.length + ' cells', pad * 0.6, 16);
+    ctx.fillText('t = ' + fmt(steps[currentK]) + ' h · ' + cells.length + ' cells' +
+      (threeD ? ' · 3D az ' + Math.round(playerRot.az) + '° el ' + Math.round(playerRot.el) + '°' : ''),
+      threeD ? 10 : pad * 0.6, threeD ? 18 : 16);
   }
   async function loadFrame(k) {
     k = clamp(Math.round(k), 0, steps.length - 1);
@@ -1037,6 +1300,11 @@ async function renderRun(app, slug) {
     if (currentFrame) drawSnapshot(currentFrame);
   });
   $('#concSelect').addEventListener('change', () => { if (currentFrame) drawSnapshot(currentFrame); });
+  $('#focalSlider').addEventListener('input', e => {
+    $('#focalVal').textContent = e.target.value + ' µm';
+    if (currentFrame) drawSnapshot(currentFrame);
+  });
+  attachDragRotate($('#snapCanvas'), playerRot, () => playerIs3D, () => { if (currentFrame) drawSnapshot(currentFrame); });
   loadFrame(0);
 }
 

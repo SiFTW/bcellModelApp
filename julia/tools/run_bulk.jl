@@ -189,6 +189,8 @@ const CFG_DIVCV = _bcfg_f(cfgget("divCV", 0.072), 0.072)
 const CFG_DURATION_H = _bcfg_f(cfgget("duration_h", 24.0), 24.0)
 const CFG_SEED = _bcfg_i(cfgget("seed", 123), 123)
 const CFG_SCREEN = _bcfg_b(cfgget("screen", true), true)
+const CFG_STORE_ALL = _bcfg_b(cfgget("store_all_species", false), false)
+const CFG_STORE_SPECIES = cfgget("store_species", nothing)  # vector of species names or nothing
 const CFG_MAX_GENS = _bcfg_i(cfgget("max_gens", cfgget("maxGens", 12)), 12)
 const CFG_CURVES = cfgget("curves", Dict{String,Any}())
 const TREAT_RAW = cfgget("treatment", nothing)
@@ -229,7 +231,7 @@ const TC_ALG = make_strategyA_solver(tcSolverAlg; autodiff = useAutodiff)
 # indexOfPax5, indexOfBcl6, indexOfBcl2t, indexOfBclxLt, indexOfMcl1t,
 # indexOfLigand, indexOfNIK, indexOfNewSwitch.  No indexOfcMyc etc. globals
 # exist, so mean-species indexes are looked up in `syms` (as spatial.jl).
-const KEY_SPECIES_BULK = ["cMyc", "Bcl2c", "BclxL", "Mcl1", "RelAnp50n", "cRelnp50n", "RelBnp52n", "CPARP"]
+const KEY_SPECIES_BULK = CFG_STORE_ALL ? String.(collect(syms)) : (CFG_STORE_SPECIES === nothing ? ["cMyc", "Bcl2c", "BclxL", "Mcl1", "RelAnp50n", "cRelnp50n", "RelBnp52n", "CPARP"] : [String(s) for s in CFG_STORE_SPECIES])
 const KEY_IDX_BULK = Dict(s => findfirst(==(s), syms) for s in KEY_SPECIES_BULK)
 for s in KEY_SPECIES_BULK
     KEY_IDX_BULK[s] === nothing && println("WARNING: species $s not in syms; mean_$s will be NaN")

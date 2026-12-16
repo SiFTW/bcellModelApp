@@ -129,8 +129,10 @@ def load_frames(slug):
         types = []
         with open(path, newline="") as f:
             r = csv.DictReader(f)
-            fields = [c for c in r.fieldnames if c not in
-                      ("step", "time_h", "id", "type", "founder", "gen", "parent", "x", "y", "z")]
+            fields = []
+            for c in r.fieldnames:
+                if c not in ("step", "time_h", "id", "type", "founder", "gen", "parent", "x", "y", "z") and c not in fields:
+                    fields.append(c)
             for row in r:
                 th = float(row["time_h"])
                 typ = row["type"]
@@ -140,14 +142,16 @@ def load_frames(slug):
                 for cname in fields:
                     v = row.get(cname, "")
                     try:
-                        concs.append(float(v) if v not in ("", None) else None)
+                        x = float(v) if v not in ("", None) else None
+                        concs.append(None if (x is None or x != x or x in (float("inf"), float("-inf"))) else x)
                     except (ValueError, TypeError):
                         concs.append(None)
                 cell = [float(row["x"]), float(row["y"]), float(row.get("z") or 0),
                         int(float(row["gen"])), types.index(typ)] + concs
                 steps_map.setdefault(th, []).append(cell)
         steps = sorted(steps_map)
-        result = {"steps": steps, "fields": fields, "types": types,
+        dim3 = any(abs(c[2]) > 1e-9 for fr in steps_map.values() for c in fr)
+        result = {"steps": steps, "fields": fields, "types": types, "dim3": dim3,
                   "frames": [steps_map[s] for s in steps]}
     with _frames_lock:
         _frames_cache[slug] = result
@@ -236,6 +240,10 @@ def build_spatial_config(spec, jobdir, job_id, outdir):
         "screen_autonomous": True,
         "tlr_curve": "none", "bcr_curve": "none", "c3d_bcr_boost": 0.0,
     }
+    if spec.get("store_all_species"):
+        cfg["store_all_species"] = True
+    elif spec.get("store_species"):
+        cfg["store_species"] = [str(s) for s in spec["store_species"]]
     for sig, sskey, tckey in [("TLR", "tlr_ss_points", "tlr_tc_points"),
                               ("BCR", "bcr_ss_points", "bcr_tc_points"),
                               ("NIK", "nik_ss_points", "nik_tc_points")]:
@@ -325,6 +333,10 @@ def run_job(job_id):
             "seed": int(spec.get("seed", 123)), "screen": True, "max_gens": 12,
             "curves": spec.get("curves", {}), "treatment": spec.get("treatment", {}),
         }
+        if spec.get("store_all_species"):
+            bulk_cfg["store_all_species"] = True
+        elif spec.get("store_species"):
+            bulk_cfg["store_species"] = [str(s) for s in spec["store_species"]]
         cfg_path = os.path.join(jobdir, "bulk_config.json")
         with open(cfg_path, "w") as f:
             json.dump(bulk_cfg, f, indent=1)
@@ -504,7 +516,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, obj, code=200):
-        self._send(code, json.dumps(obj), "application/json")
+        try:
+            body = json.dumps(obj, allow_nan=False)
+        except ValueError:
+            body = json.dumps(obj)  # fallback (should not happen after sanitisation)
+        self._send(code, body, "application/json")
 
     def _read_json(self, cap=20 * 1024 * 1024):
         n = int(self.headers.get("Content-Length", 0))
@@ -550,7 +566,19 @@ class Handler(BaseHTTPRequestHandler):
                 p = os.path.join(RESULTS_DIR, slug, "metadata.json")
                 if not slug_ok(slug) or not os.path.isfile(p):
                     return self._err(404, "unknown run")
-                return self._send(200, open(p, "rb").read())
+                meta = json.load(open(p))
+                # Enrich with domain/dim from the run's own config.txt (older imports lack them).
+                if "domain_um" not in meta or "dim" not in meta:
+                    cpath = os.path.join(RESULTS_DIR, slug, "config.txt")
+                    if os.path.isfile(cpath):
+                        ctxt = open(cpath, errors="replace").read()
+                        md = re.search(r'"domain_um"\s*=>\s*([0-9.]+)', ctxt)
+                        if md:
+                            meta["domain_um"] = float(md.group(1))
+                        mdim = re.search(r'"dim"\s*=>\s*([0-9]+)', ctxt)
+                        if mdim:
+                            meta["dim"] = int(mdim.group(1))
+                return self._json(meta)
             m = re.match(r"^/api/runs/([^/]+)/series$", path)
             if m:
                 slug = m.group(1)
@@ -559,7 +587,15 @@ class Handler(BaseHTTPRequestHandler):
                     return self._err(404, "no series")
                 with open(p, newline="") as f:
                     r = list(csv.reader(f))
-                cols, rows = r[0], [[(float(v) if v not in ("", None) else None) for v in row] for row in r[1:]]
+                def _num(v):
+                    if v in ("", None):
+                        return None
+                    try:
+                        x = float(v)
+                    except (TypeError, ValueError):
+                        return None
+                    return None if (x != x or x in (float("inf"), float("-inf"))) else x
+                cols, rows = r[0], [[_num(v) for v in row] for row in r[1:]]
                 return self._json({"columns": cols, "rows": rows})
             m = re.match(r"^/api/runs/([^/]+)/frames$", path)
             if m:
@@ -567,7 +603,7 @@ class Handler(BaseHTTPRequestHandler):
                 fr = load_frames(slug) if slug_ok(slug) else None
                 if not fr:
                     return self._err(404, "no snapshots for run")
-                return self._json({"steps": fr["steps"], "fields": fr["fields"], "types": fr["types"], "n_frames": len(fr["steps"])})
+                return self._json({"steps": fr["steps"], "fields": fr["fields"], "types": fr["types"], "dim3": fr.get("dim3", False), "n_frames": len(fr["steps"])})
             m = re.match(r"^/api/runs/([^/]+)/frame/(\d+)$", path)
             if m:
                 slug, k = m.group(1), int(m.group(2))
@@ -584,6 +620,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, open(p, "rb").read(), "application/octet-stream", filename=name)
             if path == "/api/model/parameters":
                 return self._json(model_parameters())
+            if path == "/api/model/species":
+                return self._json(model_species())
             if path == "/api/model/files":
                 return self._json(model_files())
             m = re.match(r"^/api/model/file/(.+)$", path)
@@ -704,6 +742,22 @@ def model_files():
             p = os.path.join(root, fn)
             out.append({"name": os.path.relpath(p, base), "size": os.path.getsize(p)})
     return sorted(out, key=lambda x: x["name"])
+
+
+def model_species():
+    """All model species (syms) parsed from a generated variableNames.jl."""
+    cands = [os.path.join(JULIA_DIR, "variableNames.jl")]
+    cands += sorted(glob.glob(os.path.join(JOBS_DIR, "*", "output", "*", "Overexpression*", "modelFiles", "variableNames.jl")), reverse=True)
+    cands += sorted(glob.glob(os.path.join(JULIA_DIR, "multiscaleModel_TF7_fast", "**", "variableNames.jl"), recursive=True))
+    for p in cands:
+        if os.path.isfile(p):
+            txt = open(p, errors="replace").read()
+            m = re.search(r"syms\s*=\s*\[(.*?)\]", txt, re.S)
+            if m:
+                names = re.findall(r'"([^"]+)"', m.group(1))
+                if names:
+                    return names
+    return ["cMyc", "Bcl2c", "BclxL", "Mcl1", "RelAnp50n", "cRelnp50n", "RelBnp52n", "CPARP", "cCytoC"]
 
 
 def arrangements():

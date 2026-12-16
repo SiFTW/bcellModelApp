@@ -111,8 +111,12 @@ const TC_ALG = make_strategyA_solver(tcSolverAlg; autodiff = useAutodiff)
 const SS_ALG = make_strategyA_solver(ssSolverAlg; autodiff = useAutodiff)
 const IDX_CYTO = findfirst(==("cCytoC"), syms)
 const IDX_SMAC = findfirst(==("cSmac"), syms)
-const KEY_SPECIES = ["cMyc", "Bcl2c", "BclxL", "Mcl1", "RelAnp50n", "cRelnp50n", "RelBnp52n", "CPARP"]
-const KEY_IDX = Dict(s => findfirst(==(s), syms) for s in KEY_SPECIES)
+# APP-COPY PATCH: selectable stored species (cfg store_all_species / store_species list).
+const _storeAllSp = Bool(getc("store_all_species", false))
+const _storeListSp = getc("store_species", nothing)
+const KEY_SPECIES = _storeAllSp ? String.(collect(syms)) : (_storeListSp === nothing ? ["cMyc", "Bcl2c", "BclxL", "Mcl1", "RelAnp50n", "cRelnp50n", "RelBnp52n", "CPARP"] : [String(s) for s in _storeListSp])
+const CONC_COLS_SP = ("cCytoC" in KEY_SPECIES) ? KEY_SPECIES : vcat(KEY_SPECIES, ["cCytoC"])
+const KEY_IDX = Dict(s => findfirst(==(s), syms) for s in CONC_COLS_SP)
 
 # ---------------- spatial agents ----------------
 mutable struct SCell
@@ -656,7 +660,7 @@ nik_tc_global = _nikTCpts === nothing ? (tau -> 0.75) : _appCurve(_nikTCpts)
 # ---------------- recording setup ----------------
 _rec_append = START_H > 0 && isfile(joinpath(RUNDIR, "snapshots.csv"))
 snap_io = open(joinpath(RUNDIR, "snapshots.csv"), _rec_append ? "a" : "w")
-_rec_append || println(snap_io, "step,time_h,id,type,founder,gen,parent,x,y,z,cMyc,Bcl2c,BclxL,Mcl1,RelAnp50n,cRelnp50n,RelBnp52n,CPARP,cCytoC")
+_rec_append || println(snap_io, "step,time_h,id,type,founder,gen,parent,x,y,z," * join(CONC_COLS_SP, ","))
 summ_io = open(joinpath(RUNDIR, "summary.csv"), _rec_append ? "a" : "w")
 _rec_append || println(summ_io, "time_h,n_tumour,n_genmax,births,deaths_mito,deaths_other,suppressed_div," *
     join(["mean_" * s for s in KEY_SPECIES], ",") * "," * join(["sd_" * s for s in KEY_SPECIES], ",") *
@@ -668,12 +672,12 @@ kidx(k) = KEY_IDX[k]
 function write_snapshot(step, t_h, cells, stromal)
     for s in stromal
         z = DIM == 3 ? s.pos[3] : 0.0
-        println(snap_io, "$step,$t_h,$(s.id),$(s.typ),0,0,0,$(s.pos[1]),$(s.pos[2]),$z,,,,,,,,,")
+        println(snap_io, "$step,$t_h,$(s.id),$(s.typ),0,0,0,$(s.pos[1]),$(s.pos[2]),$z," * join(fill("", length(CONC_COLS_SP)), ","))
     end
     for c in cells
         c.alive || continue
         z = DIM == 3 ? c.pos[3] : 0.0
-        vals = [c.y[kidx(k)] for k in KEY_SPECIES]
+        vals = [c.y[kidx(k)] for k in CONC_COLS_SP]
         println(snap_io, "$step,$t_h,$(c.id),tumour,$(c.founder),$(c.gen),$(c.parent),$(c.pos[1]),$(c.pos[2]),$z," * join(vals, ","))
     end
 end

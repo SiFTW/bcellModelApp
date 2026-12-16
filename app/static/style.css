@@ -349,8 +349,31 @@ canvas.curve-preview {
 }
 .target-row select { min-height: 34px; }
 
+/* Species storage */
+.species-actions { margin-top: 10px; margin-bottom: 0; }
+.species-checklist {
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 9px 11px;
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 4px 12px;
+  background: #fff;
+}
+.species-check-item {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 13px; font-weight: 500; cursor: pointer;
+  min-width: 0; overflow-wrap: anywhere;
+}
+
 /* Spatial */
 .spatial-canvas-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.spatial-canvas-row { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+.spatial-canvas-pane { display: flex; flex-direction: column; gap: 8px; flex: 1 1 320px; max-width: 480px; min-width: 0; }
+.preview-title { font-weight: 650; color: #334155; font-size: 13.5px; }
 canvas.spatial-canvas {
   width: 440px; max-width: 100%; height: auto;
   border: 1px solid var(--border-strong);
@@ -359,6 +382,18 @@ canvas.spatial-canvas {
   cursor: crosshair;
   touch-action: manipulation;
 }
+canvas.preview3d-canvas {
+  width: 100%; max-width: 440px; height: auto; aspect-ratio: 1;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: #fbfcfd;
+  cursor: grab;
+  touch-action: none;
+  display: block;
+}
+canvas.preview3d-canvas:active { cursor: grabbing; }
+canvas.snap-canvas.drag-3d { cursor: grab; touch-action: none; }
+canvas.snap-canvas.drag-3d:active { cursor: grabbing; }
 canvas.snap-canvas {
   width: 100%;
   max-width: 600px;
@@ -546,4 +581,8 @@ pre.log-view { max-height: 460px; }
   table.meta th { width: 130px; }
   .header-inner { padding: 0 12px; }
   .target-row { grid-template-columns: 1fr 100px auto; }
+  .spatial-canvas-row { flex-direction: column; }
+  .spatial-canvas-pane { flex-basis: auto; width: 100%; max-width: 100%; }
+  .species-checklist { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+  .z-slider-row { flex-wrap: wrap; max-width: 100%; }
 }
