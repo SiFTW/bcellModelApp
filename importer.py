@@ -237,7 +237,7 @@ def main():
     # Promoted screened sheet: supervisor order is div072 first, then div0.
     scr_dirs = _dirs("/home/simon/juliaModel_latest_screened", "Overexpression_and_NIK*")
     for rd, divcv in zip(scr_dirs, ["0.072", "0", "0"]):
-        n = len(import_bulk_sheet_run(rd, "sheet13-screened", divcv, True))
+        n = len(import_bulk_sheet_run(rd, f"sheet13-screened-div{divcv}", divcv, True))
         print(f"bulk sheet13-screened(divCV={divcv}) {os.path.basename(rd)}: {n}"); total += n
     for root, label in [("/tmp/opencode/tf516", "sheet16-check"),
                         ("/tmp/opencode/tf513", "sheet13-check")]:

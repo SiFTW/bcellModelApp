@@ -661,6 +661,71 @@ class Handler(BaseHTTPRequestHandler):
                 if not man:
                     return self._err(404, "unknown model")
                 return self._json(man)
+            m = re.match(r"^/api/compare$", path)
+            if m:
+                qs = urllib.parse.parse_qs(u.query)
+                slugs = [s for s in qs.get("runs", [""])[0].split(",") if s][:250]
+                var = qs.get("var", ["n_tumour"])[0] or "n_tumour"
+                try:
+                    max_points = int(float(qs.get("max_points", ["900"])[0]))
+                except (TypeError, ValueError):
+                    max_points = 900
+                max_points = max(50, min(max_points, 5000))
+                def _num(v):
+                    if v in ("", None):
+                        return None
+                    try:
+                        x = float(v)
+                    except (TypeError, ValueError):
+                        return None
+                    return None if (x != x or x in (float("inf"), float("-inf"))) else x
+                series_out, errors = [], []
+                for slug in slugs:
+                    if not slug_ok(slug):
+                        errors.append({"slug": slug, "error": "invalid slug"})
+                        continue
+                    rdir = os.path.join(RESULTS_DIR, slug)
+                    meta = {}
+                    mp = os.path.join(rdir, "metadata.json")
+                    if os.path.isfile(mp):
+                        try:
+                            meta = json.load(open(mp))
+                        except Exception:
+                            meta = {}
+                    sp = os.path.join(rdir, "series.csv")
+                    if not os.path.isfile(sp):
+                        errors.append({"slug": slug, "error": "no series.csv"})
+                        continue
+                    with open(sp, newline="") as f:
+                        rdr = csv.reader(f)
+                        header = next(rdr, [])
+                        if var not in header:
+                            errors.append({"slug": slug, "error": f"variable {var} not in series"})
+                            continue
+                        ti = header.index("time_h") if "time_h" in header else 0
+                        vi = header.index(var)
+                        pts_all = []
+                        for row in rdr:
+                            if len(row) <= max(ti, vi):
+                                continue
+                            t, v = _num(row[ti]), _num(row[vi])
+                            if t is not None and v is not None:
+                                pts_all.append([t, v])
+                    if len(pts_all) > max_points:
+                        stride = (len(pts_all) + max_points - 1) // max_points
+                        pts = pts_all[::stride]
+                        if pts[-1] != pts_all[-1]:
+                            pts.append(pts_all[-1])
+                    else:
+                        pts = pts_all
+                    label = meta.get("condition") or meta.get("treatment") or meta.get("title") or slug
+                    series_out.append({
+                        "slug": slug, "label": label, "condition": meta.get("condition", ""),
+                        "treatment": meta.get("treatment", ""), "kind": meta.get("kind", ""),
+                        "n_founders": meta.get("n_founders"), "title": meta.get("title", ""),
+                        "points": pts,
+                    })
+                return self._json({"variable": var, "series": series_out, "errors": errors})
             if path == "/api/signals":
                 return self._json(DEFAULT_SIGNALS)
             m = re.match(r"^/api/runs/([^/]+)/field$", path)

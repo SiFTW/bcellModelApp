@@ -1986,92 +1986,608 @@ async function renderRun(app, slug) {
 }
 
 /* ---------- 4. Compare ---------- */
-async function renderCompare(app, query) {
-  const runsParam = query.get('runs') || query.get('run') || '';
-  const slugs = runsParam.split(',').map(s => s.trim()).filter(Boolean);
-  app.innerHTML =
-    '<div class="page-head"><h1>Compare runs</h1><p class="subtitle">Overlay time series from multiple runs.</p></div>' +
-    '<div id="cmpStatus" class="status-box" style="display:none"></div>' +
-    '<section class="card">' +
-      '<div class="toolbar"><label class="field"><span class="lbl">Variable</span><select id="cmpVar"></select></label>' +
-      '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpNorm"> Per 100 founders (normalize)</label></div>' +
-      '<canvas id="cmpChart" class="main-chart compare-chart" width="1100" height="400"></canvas>' +
-      '<div class="chart-note">Move the mouse over the chart to read values at the nearest time.</div>' +
-      '<div id="cmpLegend" class="legend-row"></div>' +
-      '<div id="cmpReadout" class="readout-box">Hover over the chart to see values.</div>' +
-    '</section>';
-  const statusEl = $('#cmpStatus');
-  const readout = $('#cmpReadout');
-  if (!slugs.length) {
-    readout.textContent = 'No runs selected. Go to Previous results, tick “select for compare” on at least two runs, then press “Compare selected”.';
-    $('#cmpVar').innerHTML = '<option value="">—</option>';
-    return;
+/* Distinct categorical palette for compare charts (Okabe-Ito + Tableau + extra hues), cycled as needed. */
+const CMP_PALETTE = [
+  '#000000', '#E69F00', '#56B4E9', '#009E73', '#F0E442', '#0072B2', '#D55E00', '#CC79A7',
+  '#4E79A7', '#F28E2B', '#E15759', '#76B7B2', '#59A14F', '#EDC948', '#B07AA1', '#FF9DA7',
+  '#9C755F', '#BAB0AC', '#66C2A5', '#FC8D62', '#8DA0CB', '#E78AC3', '#A6D854', '#FFD92F',
+  '#E5C494', '#B3B3B3', '#1B9E77', '#D95F02', '#7570B3', '#E7298A', '#66A61E', '#E6AB02',
+  '#A6761D', '#666666', '#3288BD', '#386CB0'
+];
+let cmpResultsCache = null;
+let cmpResultsPromise = null;
+async function loadCompareResultsOnce() {
+  if (cmpResultsCache) return cmpResultsCache;
+  if (!cmpResultsPromise) {
+    cmpResultsPromise = fetchJSON('/api/results').then(data => {
+      cmpResultsCache = Array.isArray(data) ? data : [];
+      return cmpResultsCache;
+    }).catch(err => { cmpResultsPromise = null; throw err; });
   }
-  const runs = await Promise.all(slugs.map(async (slug, i) => {
-    try {
-      const meta = await fetchJSON('/api/results/' + enc(slug));
-      const series = await fetchJSON('/api/runs/' + enc(slug) + '/series');
-      return { slug, meta, series, color: PALETTE[i % PALETTE.length], label: meta.title || slug };
-    } catch (err) {
-      return { slug, meta: null, series: null, color: PALETTE[i % PALETTE.length], label: slug, error: err.message };
-    }
-  }));
-  const errors = runs.filter(r => r.error).map(r => r.slug + ': ' + r.error);
-  if (errors.length) setStatus(statusEl, 'Some runs could not be loaded:\n' + errors.join('\n'), 'error');
-
-  const unionVars = [];
-  runs.forEach(r => {
-    const cols = r.series && Array.isArray(r.series.columns) ? r.series.columns : [];
-    cols.filter(c => c !== 'time_h' && c !== 'time').forEach(v => { if (unionVars.indexOf(v) === -1) unionVars.push(v); });
-    if (r.meta && Array.isArray(r.meta.series_vars)) r.meta.series_vars.forEach(v => { if (unionVars.indexOf(v) === -1) unionVars.push(v); });
+  return cmpResultsPromise;
+}
+function cmpRunLabel(m) {
+  if (!m) return '';
+  return String(m.condition || m.treatment || m.title || m.slug || '');
+}
+function cmpCompareRuns(a, b) {
+  const la = cmpRunLabel(a), lb = cmpRunLabel(b);
+  if (la < lb) return -1;
+  if (la > lb) return 1;
+  const sa = String((a && a.slug) || ''), sb = String((b && b.slug) || '');
+  return sa < sb ? -1 : (sa > sb ? 1 : 0);
+}
+function cmpIsScreened(m) {
+  if (!m) return false;
+  const v = m.screened;
+  if (v === true || v === 1) return true;
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase();
+    return s === 'true' || s === 'yes' || s === '1';
+  }
+  return false;
+}
+function cmpSlugify(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+function cmpSourceBasename(source) {
+  const raw = String(source || '').split(/[\\/]/).pop() || '';
+  return raw.replace(/\.[^.]*$/, '');
+}
+function cmpDivCvSuffix(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '';
+  if (n === 0) return '0';
+  let s = String(n);
+  if (/e/i.test(s)) s = n.toFixed(10).replace(/0+$/, '').replace(/\.$/, '');
+  if (Math.abs(n) < 1 && s.indexOf('0.') === 0) return s.slice(2).replace(/0+$/, '') || '0';
+  if (Math.abs(n) < 1 && s.indexOf('-0.') === 0) return '-' + s.slice(3).replace(/0+$/, '');
+  return s.replace('.', '').replace(/0+$/, '') || '0';
+}
+function cmpModeDivCV(members) {
+  const counts = new Map();
+  const order = [];
+  (members || []).forEach(m => {
+    const n = Number(m && m.divCV);
+    if (!Number.isFinite(n)) return;
+    const key = String(n);
+    if (!counts.has(key)) { counts.set(key, { value: n, count: 0 }); order.push(key); }
+    counts.get(key).count += 1;
   });
-  const okRuns = runs.filter(r => r.series);
-  const commonVars = unionVars.filter(v => okRuns.length && okRuns.every(r => (r.series.columns || []).indexOf(v) !== -1));
-  const varSel = $('#cmpVar');
-  varSel.innerHTML = unionVars.map(v => '<option value="' + esc(v) + '">' + esc(v) + '</option>').join('') || '<option value="">—</option>';
-  if (commonVars.indexOf('n_tumour') !== -1) varSel.value = 'n_tumour';
-  else if (commonVars.length) varSel.value = commonVars[0];
+  let best = null;
+  order.forEach(key => {
+    const item = counts.get(key);
+    if (!best || item.count > best.count) best = item;
+  });
+  return best ? best.value : null;
+}
+function cmpBuildSets(results) {
+  const all = Array.isArray(results) ? results : [];
+  const bulkSets = [];
+  const bulkBySource = new Map();
+  all.forEach(m => {
+    if (!m || String(m.kind || '').toLowerCase() !== 'bulk') return;
+    const source = String(m.source || '');
+    if (!source) return;
+    if (!bulkBySource.has(source)) bulkBySource.set(source, []);
+    bulkBySource.get(source).push(m);
+  });
+  const usedBulkIds = new Set();
+  Array.from(bulkBySource.entries()).forEach(([source, membersRaw]) => {
+    if (!membersRaw || membersRaw.length < 2) return;
+    const members = membersRaw.slice().sort(cmpCompareRuns);
+    const base = cmpSourceBasename(source);
+    let id = 'bulk:' + (cmpSlugify(base) || 'bulk');
+    if (usedBulkIds.has(id)) {
+      let suffix = 2;
+      while (usedBulkIds.has(id + '-' + suffix)) suffix += 1;
+      id = id + '-' + suffix;
+    }
+    usedBulkIds.add(id);
+    let parenthetical = '';
+    for (let i = 0; i < members.length; i++) {
+      const match = String(members[i].title || '').match(/[—–-]\s*bulk\s*\(([^)]+)\)/i);
+      if (match) { parenthetical = match[1].trim(); break; }
+    }
+    let shortLabel = '';
+    if (parenthetical) {
+      const parts = parenthetical.split(',').map(part => part.trim()).filter(Boolean);
+      if (parts.length >= 2) shortLabel = parts[0] + ' (' + parts.slice(1).join(', ') + ')';
+      else shortLabel = parts[0] || parenthetical;
+    } else {
+      shortLabel = base || id;
+    }
+    const label = 'Bulk · ' + shortLabel;
+    const screenedCount = members.filter(cmpIsScreened).length;
+    let screened = members.length > 0 && screenedCount === members.length;
+    if (!screened && members.length && screenedCount * 2 >= members.length &&
+        /screened/i.test(String(source) + ' ' + members.map(m => String(m.slug || '')).join(' '))) {
+      screened = true;
+    }
+    const altSlug = cmpSlugify(String(source).split(/[\\/]/).pop() || '');
+    bulkSets.push({
+      id, type: 'bulk', kind: 'bulk', members,
+      slugs: members.map(m => String(m.slug || '')).filter(Boolean),
+      label, shortLabel, titleLabel: shortLabel, screened,
+      divCV: cmpModeDivCV(members), timing: null,
+      altIds: (altSlug && altSlug !== cmpSlugify(base)) ? ['bulk:' + altSlug] : []
+    });
+  });
+  bulkSets.sort((a, b) => (a.label < b.label ? -1 : (a.label > b.label ? 1 : 0)));
 
-  const hidden = new Set();
+  const spatialSets = [];
+  const spatialDefs = [
+    { id: 'spatial-throughout-screened', screened: true, start: 0, labelBase: 'throughout treatments 72h', requireSource: true },
+    { id: 'spatial-throughout', screened: false, start: 0, labelBase: 'throughout treatments 72h', requireSource: true },
+    { id: 'spatial-delayed-screened', screened: true, start: 144, labelBase: 'delayed treatments from 144h', requireSource: false },
+    { id: 'spatial-delayed', screened: false, start: 144, labelBase: 'delayed treatments from 144h', requireSource: false }
+  ];
+  spatialDefs.forEach(def => {
+    const members = all.filter(m => {
+      if (!m || String(m.kind || '').toLowerCase() !== 'spatial') return false;
+      if (cmpIsScreened(m) !== def.screened) return false;
+      if (Number(m.treatment_start_h) !== def.start) return false;
+      if (def.requireSource) {
+        const src = String(m.source || '');
+        if (src.indexOf('__') === -1) return false;
+        if (src.toLowerCase().indexOf('delayed') !== -1) return false;
+      }
+      return true;
+    }).sort(cmpCompareRuns);
+    if (members.length < 2) return;
+    const shortLabel = def.labelBase + (def.screened ? ' (screened)' : '');
+    spatialSets.push({
+      id: def.id, type: 'spatial', kind: 'spatial', members,
+      slugs: members.map(m => String(m.slug || '')).filter(Boolean),
+      label: 'Spatial · ' + shortLabel, shortLabel, titleLabel: shortLabel,
+      screened: def.screened, divCV: cmpModeDivCV(members),
+      timing: def.start === 0 ? 'throughout' : 'delayed'
+    });
+  });
+  return bulkSets.concat(spatialSets);
+}
+async function renderCompare(app, query) {
+  const q = query || new URLSearchParams();
+  const runsParam = q.get('runs') || q.get('run') || '';
+  const urlSlugs = runsParam.split(',').map(s => s.trim()).filter(Boolean);
+  const urlSet = String(q.get('set') || '').trim();
+  const urlVar = String(q.get('var') || '').trim();
+  const logParam = String(q.get('log') || '');
+  const normParam = String(q.get('norm') || '');
+  const wantLog = logParam === '1' || logParam.toLowerCase() === 'true';
+  const wantNorm = normParam === '1' || normParam.toLowerCase() === 'true';
+  const EMPTY_PROMPT = 'No runs selected. Pick a whole set above or use the filters to tick runs, then press “Plot selected”. You can also go to Previous results, tick “select for compare” on at least two runs, then press “Compare selected”.';
+
+  app.innerHTML =
+    '<div class="page-head"><h1>Compare runs</h1><p class="subtitle">Overlay time series from many runs — pick a whole set or filter runs below.</p></div>' +
+    '<div id="cmpStatus" class="status-box" style="display:none"></div>' +
+    '<section class="card"><h2>Choose runs</h2>' +
+      '<div class="toolbar cmp-set-row"><label class="field grow" for="cmpSet"><span class="lbl">Load whole set</span><select id="cmpSet"><option value="">Load whole set…</option></select></label></div>' +
+      '<div class="toolbar cmp-filters">' +
+        '<label class="field" for="cmpKind"><span class="lbl">Kind</span><select id="cmpKind"><option value="">Any</option><option value="bulk">Bulk</option><option value="spatial">Spatial</option></select></label>' +
+        '<label class="field" for="cmpDivCV"><span class="lbl">divCV</span><select id="cmpDivCV"><option value="">Any</option><option value="0">0</option><option value="0.072">0.072</option></select></label>' +
+        '<label class="field" for="cmpScreened"><span class="lbl">Screened</span><select id="cmpScreened"><option value="">Any</option><option value="yes">Yes</option><option value="no">No</option></select></label>' +
+        '<label class="field" for="cmpTreatment"><span class="lbl">Treatment</span><select id="cmpTreatment"><option value="">Any</option></select></label>' +
+        '<label class="field grow" for="cmpSearch"><span class="lbl">Search</span><input type="search" id="cmpSearch" placeholder="Title, slug, condition, treatment, source…"></label>' +
+      '</div>' +
+      '<p id="cmpMatchCount" class="muted cmp-match-count">0 matching runs</p>' +
+      '<div id="cmpMatchList" class="cmp-match-list"><p class="muted">Loading runs…</p></div>' +
+      '<div class="btn-row"><button type="button" id="cmpPlot" class="primary">Plot selected (0)</button><button type="button" id="cmpClear">Clear</button><span class="chart-note" style="margin-top:0">Tick runs, then plot. At most 120 runs at once.</span></div>' +
+    '</section>' +
+    '<section class="card">' +
+      '<div class="toolbar cmp-controls">' +
+        '<label class="field" for="cmpVar"><span class="lbl">Variable</span><select id="cmpVar"></select></label>' +
+        '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpLog"> Log scale (y)</label>' +
+        '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpNorm"> Per 100 founders</label>' +
+        '<button type="button" id="cmpShare">Copy share link</button>' +
+      '</div>' +
+      '<h2 id="cmpTitle" class="cmp-title">Cell number — selected runs (0)</h2>' +
+      '<div id="cmpEmpty" class="cmp-empty">No runs plotted yet. Pick a set from “Load whole set” above or use the filters to tick runs, then press “Plot selected”.</div>' +
+      '<div class="cmp-chart-row">' +
+        '<canvas id="cmpChart" class="main-chart compare-chart cmp-chart" width="1100" height="520"></canvas>' +
+        '<div id="cmpLegend" class="cmp-legend-panel"><div id="cmpLegendTitle" class="cmp-legend-title">run</div><div id="cmpLegendEntries" class="cmp-legend-entries"></div></div>' +
+      '</div>' +
+      '<div class="chart-note">Move the mouse over the chart to read values at the nearest time. Click a legend entry to show or hide a curve.</div>' +
+      '<div id="cmpReadout" class="readout-box cmp-readout">Hover over the chart to see values.</div>' +
+    '</section>';
+
+  const statusEl = $('#cmpStatus');
+  const readoutEl = $('#cmpReadout');
+  const canvasEl = $('#cmpChart');
+  const varSel = $('#cmpVar');
+  const logEl = $('#cmpLog');
+  const normEl = $('#cmpNorm');
+  const setSel = $('#cmpSet');
+  const kindEl = $('#cmpKind');
+  const divCVEl = $('#cmpDivCV');
+  const screenedEl = $('#cmpScreened');
+  const treatmentEl = $('#cmpTreatment');
+  const searchEl = $('#cmpSearch');
+  const matchCountEl = $('#cmpMatchCount');
+  const matchListEl = $('#cmpMatchList');
+  const plotBtn = $('#cmpPlot');
+  const clearBtn = $('#cmpClear');
+  const shareBtn = $('#cmpShare');
+  const titleEl = $('#cmpTitle');
+  const emptyEl = $('#cmpEmpty');
+  const legendEntriesEl = $('#cmpLegendEntries');
+  logEl.checked = wantLog;
+  normEl.checked = wantNorm;
+
+  let resultsAll = [];
+  const resultsBySlug = new Map();
+  let sets = [];
+  let setsById = new Map();
+  let activeSlugs = [];
+  let activeSetId = '';
+  let seriesRaw = [];
+  const hiddenSlugs = new Set();
+  const compareCache = new Map();
+  let fetchSeq = 0;
+  let varTimer = null;
   let hoverPoints = [];
-  function pointsFor(run, varName, normalize) {
-    if (!run.series) return [];
-    const cols = run.series.columns || [];
-    const ti = cols.indexOf('time_h') !== -1 ? cols.indexOf('time_h') : 0;
-    const vi = cols.indexOf(varName);
-    if (vi === -1) return [];
-    const factor = normalize && run.meta && Number(run.meta.n_founders) > 0 ? 100 / Number(run.meta.n_founders) : 1;
-    return (run.series.rows || []).map(r => [num(r[ti]), num(r[vi]) * factor]).filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]));
+
+  function getActiveSet() { return activeSetId ? (setsById.get(activeSetId) || null) : null; }
+  function sameSlugSet(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    const bs = new Set(b);
+    return a.every(slug => bs.has(slug));
+  }
+  function inferSetId(slugs) {
+    const found = sets.find(s => sameSlugSet(s.slugs, slugs));
+    return found ? found.id : '';
+  }
+  function resolveSetId(id) {
+    if (!id) return '';
+    if (setsById.has(id)) return id;
+    const found = sets.find(s => (s.altIds || []).indexOf(id) !== -1);
+    return found ? found.id : '';
+  }
+  function updateTitle() {
+    if (!titleEl) return;
+    const v = (varSel && varSel.value) || urlVar || 'n_tumour';
+    const set = getActiveSet();
+    const n = activeSlugs.length;
+    let title = '';
+    if (v === 'n_tumour') {
+      if (set && set.type === 'spatial') {
+        title = 'Cell number — ' + (set.titleLabel || set.label || (n + ' runs'));
+      } else if (set && set.type === 'bulk') {
+        let suffix = '';
+        if (set.divCV !== null && set.divCV !== undefined && Number.isFinite(Number(set.divCV))) {
+          suffix = ' (divcv' + cmpDivCvSuffix(set.divCV) + (set.screened ? ', screened' : '') + ')';
+        } else if (set.screened) {
+          suffix = ' (screened)';
+        }
+        title = 'Cell number — all conditions' + suffix;
+      } else {
+        title = 'Cell number — selected runs (' + n + ')';
+      }
+    } else {
+      title = v + ' — ' + (set ? (set.label || set.titleLabel || (n + ' runs')) : (n + ' runs'));
+    }
+    titleEl.textContent = title;
+  }
+  function updateHash() {
+    const v = varSel ? varSel.value : '';
+    const parts = [];
+    if (activeSlugs.length && activeSlugs.length <= 120) parts.push('runs=' + activeSlugs.map(enc).join(','));
+    if (activeSetId) parts.push('set=' + enc(activeSetId).replace(/%3A/g, ':'));
+    if (v && v !== 'n_tumour') parts.push('var=' + enc(v));
+    if (logEl.checked) parts.push('log=1');
+    if (normEl.checked) parts.push('norm=1');
+    const hash = '#/compare' + (parts.length ? '?' + parts.join('&') : '');
+    try { history.replaceState(null, '', hash); } catch (e) { /* ignore */ }
+  }
+  function updateEmptyState() {
+    if (emptyEl) emptyEl.classList.toggle('hidden-section', activeSlugs.length > 0);
+  }
+  function matchesFilters(m) {
+    if (!m) return false;
+    const kind = String(kindEl.value || '').toLowerCase();
+    if (kind && String(m.kind || '').toLowerCase() !== kind) return false;
+    const divVal = String(divCVEl.value || '');
+    if (divVal !== '') {
+      const dv = Number(m.divCV);
+      if (!Number.isFinite(dv) || Math.abs(dv - Number(divVal)) > 1e-9) return false;
+    }
+    const screenedVal = String(screenedEl.value || '');
+    if (screenedVal === 'yes' && !cmpIsScreened(m)) return false;
+    if (screenedVal === 'no' && cmpIsScreened(m)) return false;
+    const treatmentVal = String(treatmentEl.value || '');
+    if (treatmentVal !== '' && String(m.treatment || '') !== treatmentVal) return false;
+    const queryText = String(searchEl.value || '').trim().toLowerCase();
+    if (queryText) {
+      const hay = [m.slug, m.title, m.kind, m.condition, m.treatment, m.source, cmpRunLabel(m)].join(' ').toLowerCase();
+      if (hay.indexOf(queryText) === -1) return false;
+    }
+    return true;
+  }
+  function matchingRuns() {
+    return resultsAll.filter(matchesFilters).sort(cmpCompareRuns);
+  }
+  function checkedMatchSlugs() {
+    return $$('.cmp-match-check', matchListEl).filter(cb => cb.checked).map(cb => cb.getAttribute('data-slug')).filter(Boolean);
+  }
+  function updatePlotBtn() {
+    if (plotBtn) plotBtn.textContent = 'Plot selected (' + checkedMatchSlugs().length + ')';
+  }
+  function rebuildMatchList(checkedOverride) {
+    const matching = matchingRuns();
+    if (matchCountEl) matchCountEl.textContent = matching.length + ' matching runs';
+    if (!matching.length) {
+      matchListEl.innerHTML = '<p class="muted cmp-match-empty">No runs match the current filters.</p>';
+    } else {
+      matchListEl.innerHTML = matching.map(m => {
+        const slug = String(m.slug || '');
+        const label = cmpRunLabel(m) || slug;
+        const checked = (checkedOverride === null || checkedOverride === undefined) ? true : checkedOverride.has(slug);
+        const kind = String(m.kind || '');
+        const hint = 'divCV ' + ((m.divCV === null || m.divCV === undefined || m.divCV === '') ? '—' : fmt(m.divCV)) +
+          ' · ' + (cmpIsScreened(m) ? 'screened' : 'unscreened');
+        return '<label class="cmp-match-item"><input type="checkbox" class="cmp-match-check" data-slug="' + esc(slug) + '"' + (checked ? ' checked' : '') + ' aria-label="Plot ' + esc(label) + '">' +
+          '<span class="cmp-match-label">' + esc(label) + '</span>' +
+          (kind ? '<span class="badge ' + esc(kind.toLowerCase()) + '">' + esc(kind) + '</span>' : '') +
+          '<span class="muted cmp-match-hint">' + esc(hint) + '</span></label>';
+      }).join('');
+    }
+    updatePlotBtn();
+  }
+  function syncFiltersToSet(set) {
+    if (!set) return;
+    const members = set.members || [];
+    const kindVals = members.map(m => String(m.kind || '').toLowerCase());
+    kindEl.value = (kindVals.length && kindVals.every(v => v === kindVals[0]) && ['bulk', 'spatial'].indexOf(kindVals[0]) !== -1) ? kindVals[0] : '';
+    const divVals = members.map(m => Number(m.divCV));
+    let divOpt = '';
+    if (divVals.length && divVals.length === members.length && divVals.every(v => Number.isFinite(v)) &&
+        divVals.every(v => Math.abs(v - divVals[0]) < 1e-12)) {
+      const cand = String(divVals[0]);
+      if (Array.from(divCVEl.options).some(o => o.value === cand)) divOpt = cand;
+    }
+    divCVEl.value = divOpt;
+    const screenedVals = members.map(cmpIsScreened);
+    screenedEl.value = (screenedVals.length && screenedVals.every(v => v)) ? 'yes' : ((screenedVals.length && screenedVals.every(v => !v)) ? 'no' : '');
+    const treatVals = members.map(m => String(m.treatment || ''));
+    treatmentEl.value = (treatVals.length && treatVals.every(v => v === treatVals[0])) ? treatVals[0] : '';
+    searchEl.value = '';
+    rebuildMatchList(new Set(set.slugs));
+  }
+  function rebuildVarOptions(preferred, preserveIfMissing) {
+    const pref = preferred || (varSel && varSel.value) || urlVar || 'n_tumour';
+    const union = [];
+    const pushVar = v => {
+      const value = String(v === null || v === undefined ? '' : v);
+      if (value && union.indexOf(value) === -1) union.push(value);
+    };
+    if (activeSlugs.length) {
+      activeSlugs.forEach(slug => {
+        const meta = resultsBySlug.get(slug);
+        if (meta && Array.isArray(meta.series_vars)) meta.series_vars.forEach(pushVar);
+      });
+    }
+    if (union.indexOf('n_tumour') !== -1) {
+      const rest = union.filter(v => v !== 'n_tumour');
+      union.length = 0;
+      union.push('n_tumour');
+      rest.forEach(pushVar);
+    }
+    let common = [];
+    if (activeSlugs.length) {
+      const metas = activeSlugs.map(slug => resultsBySlug.get(slug)).filter(Boolean);
+      if (metas.length) {
+        common = union.filter(v => metas.every(m => Array.isArray(m.series_vars) && m.series_vars.map(String).indexOf(v) !== -1));
+      }
+    }
+    let chosen = '';
+    if (pref && union.indexOf(pref) !== -1) chosen = pref;
+    else if (preserveIfMissing && pref) { pushVar(pref); chosen = pref; }
+    else if (common.indexOf('n_tumour') !== -1) chosen = 'n_tumour';
+    else if (common.length) chosen = common[0];
+    else if (union.indexOf('n_tumour') !== -1) chosen = 'n_tumour';
+    else if (union.length) chosen = union[0];
+    else chosen = pref || 'n_tumour';
+    if (union.indexOf(chosen) === -1) union.push(chosen);
+    if (!union.length) union.push(chosen);
+    varSel.innerHTML = union.map(v => '<option value="' + esc(v) + '">' + esc(v) + '</option>').join('');
+    varSel.value = chosen;
+    updateTitle();
   }
   function renderLegend() {
-    $('#cmpLegend').innerHTML = runs.map((r, i) =>
-      '<button type="button" class="legend-chip' + (hidden.has(i) ? ' off' : '') + '" data-run="' + i + '"><span class="swatch" style="background:' + esc(r.color) + '"></span>' + esc(r.label) + '</button>').join('');
-    $$('#cmpLegend .legend-chip').forEach(chip => chip.addEventListener('click', () => {
-      const i = Number(chip.getAttribute('data-run'));
-      if (hidden.has(i)) hidden.delete(i); else hidden.add(i);
-      drawCompare(null);
-    }));
+    const titleLegendEl = $('#cmpLegendTitle');
+    if (!titleLegendEl || !legendEntriesEl) return;
+    let heading = 'run';
+    if (seriesRaw.length) {
+      const total = seriesRaw.length;
+      const conditioned = seriesRaw.filter(s => s.condition && String(s.condition).trim() !== '');
+      const distinct = new Set(conditioned.map(s => String(s.condition))).size;
+      if (total && conditioned.length / total >= 0.8 && distinct / total >= 0.8) heading = 'condition';
+    }
+    titleLegendEl.textContent = heading;
+    if (!seriesRaw.length) {
+      legendEntriesEl.innerHTML = '<p class="muted">No series plotted.</p>';
+      return;
+    }
+    legendEntriesEl.innerHTML = seriesRaw.map(s =>
+      '<button type="button" class="legend-chip cmp-legend-entry' + (hiddenSlugs.has(s.slug) ? ' off' : '') + '" data-slug="' + esc(s.slug) + '" title="' + esc(s.slug) + '"><span class="swatch" style="background:' + esc(s.color) + '"></span><span class="cmp-legend-label">' + esc(s.label || s.slug) + '</span></button>'
+    ).join('');
   }
   function drawCompare(hoverX) {
-    const varName = varSel.value;
-    const normalize = $('#cmpNorm').checked;
-    const seriesArr = runs.map((r, i) => ({
-      label: r.label, color: r.color, visible: !hidden.has(i), points: pointsFor(r, varName, normalize), runIndex: i
-    }));
-    hoverPoints = seriesArr.filter(s => s.visible && s.points.length);
-    drawChart($('#cmpChart'), seriesArr, { xLabel: 'time_h', yLabel: varName + (normalize ? ' (per 100 founders)' : ''), hoverX });
+    const v = (varSel && varSel.value) || urlVar || 'n_tumour';
+    const normalize = normEl.checked;
+    const chartSeries = seriesRaw.map(s => {
+      const factor = normalize && Number(s.n_founders) > 0 ? 100 / Number(s.n_founders) : 1;
+      const pts = factor === 1 ? s.points : s.points.map(p => [p[0], p[1] * factor]);
+      return { label: s.label || s.slug, color: s.color, visible: !hiddenSlugs.has(s.slug), points: pts, slug: s.slug, condition: s.condition };
+    });
+    hoverPoints = chartSeries.filter(s => s.visible && s.points.length);
+    drawChart(canvasEl, chartSeries, {
+      xLabel: 'time_h',
+      yLabel: v + (normalize ? ' (per 100 founders)' : ''),
+      hoverX: (hoverX === undefined ? null : hoverX),
+      logY: logEl.checked
+    });
     renderLegend();
+    updateTitle();
+    updateEmptyState();
+  }
+  async function fetchAndDraw(opts) {
+    opts = opts || {};
+    if (varTimer) { clearTimeout(varTimer); varTimer = null; }
+    if (!activeSlugs.length) {
+      seriesRaw = [];
+      hoverPoints = [];
+      drawCompare(null);
+      readoutEl.textContent = EMPTY_PROMPT;
+      return;
+    }
+    if (opts.resetHidden) hiddenSlugs.clear();
+    const v = (varSel && varSel.value) || 'n_tumour';
+    const cacheKey = activeSlugs.slice().sort().join(',') + '|' + v;
+    const seq = ++fetchSeq;
+    setStatus(statusEl, 'Loading ' + v + ' for ' + activeSlugs.length + ' runs…', 'info');
+    let data = null;
+    if (compareCache.has(cacheKey)) {
+      data = compareCache.get(cacheKey);
+    } else {
+      try {
+        data = await fetchJSON('/api/compare?runs=' + activeSlugs.map(enc).join(',') + '&var=' + enc(v) + '&max_points=900');
+      } catch (err) {
+        if (seq !== fetchSeq) return;
+        setStatus(statusEl, 'Could not load comparison: ' + err.message, 'error');
+        return;
+      }
+      if (data) compareCache.set(cacheKey, data);
+      if (seq !== fetchSeq) return;
+    }
+    const errors = Array.isArray(data && data.errors) ? data.errors : [];
+    const rawList = Array.isArray(data && data.series) ? data.series : [];
+    seriesRaw = rawList.map((s, i) => ({
+      slug: String((s && s.slug) || activeSlugs[i] || ('series-' + i)),
+      label: String((s && s.label) || (s && s.condition) || (s && s.treatment) || (s && s.title) || (s && s.slug) || ''),
+      condition: (s && s.condition) || '',
+      treatment: (s && s.treatment) || '',
+      kind: (s && s.kind) || '',
+      title: (s && s.title) || '',
+      n_founders: s ? s.n_founders : undefined,
+      color: CMP_PALETTE[i % CMP_PALETTE.length],
+      points: cleanPoints(s && s.points)
+    }));
+    if (errors.length) {
+      setStatus(statusEl, 'Some runs could not be plotted:\n' + errors.map(e => String(e && e.slug ? e.slug : 'run') + ': ' + String(e && e.error ? e.error : 'unknown error')).join('\n'), 'error');
+    } else {
+      setStatus(statusEl, '', '');
+    }
+    drawCompare(null);
+    if (!seriesRaw.length) readoutEl.textContent = 'No series data returned for ' + v + '.';
+    else readoutEl.textContent = 'Hover over the chart to see values.';
   }
   function nearestValue(points, x) {
     let best = null, bestD = Infinity;
-    points.forEach(p => { const d = Math.abs(p[0] - x); if (d < bestD) { bestD = d; best = p; } });
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      const d = Math.abs(p[0] - x);
+      if (d < bestD) { bestD = d; best = p; }
+      if (p[0] > x) break;
+    }
     return best;
   }
-  const canvas = $('#cmpChart');
-  canvas.addEventListener('mousemove', e => {
-    const geom = canvas._geom;
+
+  setSel.addEventListener('change', async () => {
+    const id = setSel.value;
+    if (!id) {
+      activeSetId = '';
+      updateTitle();
+      updateHash();
+      drawCompare(null);
+      return;
+    }
+    const set = setsById.get(id);
+    if (!set) return;
+    activeSetId = id;
+    activeSlugs = set.slugs.slice();
+    syncFiltersToSet(set);
+    rebuildVarOptions(varSel.value, false);
+    updateHash();
+    await fetchAndDraw({ resetHidden: true });
+  });
+  [kindEl, divCVEl, screenedEl, treatmentEl].forEach(el => el.addEventListener('change', () => rebuildMatchList(null)));
+  searchEl.addEventListener('input', () => rebuildMatchList(null));
+  matchListEl.addEventListener('change', e => {
+    if (e.target && e.target.classList && e.target.classList.contains('cmp-match-check')) updatePlotBtn();
+  });
+  plotBtn.addEventListener('click', async () => {
+    const checked = checkedMatchSlugs();
+    if (checked.length > 120) {
+      setStatus(statusEl, 'Too many runs selected (' + checked.length + '). Please choose at most 120 runs to compare.', 'error');
+      return;
+    }
+    if (!checked.length) {
+      setStatus(statusEl, 'No runs selected. Tick at least one run in the list above, then press “Plot selected”.', 'error');
+      return;
+    }
+    activeSlugs = checked.slice();
+    const inferred = inferSetId(activeSlugs);
+    activeSetId = inferred || '';
+    setSel.value = activeSetId;
+    rebuildVarOptions(varSel.value, false);
+    updateHash();
+    await fetchAndDraw({ resetHidden: true });
+  });
+  clearBtn.addEventListener('click', () => {
+    if (varTimer) { clearTimeout(varTimer); varTimer = null; }
+    fetchSeq += 1;
+    activeSlugs = [];
+    activeSetId = '';
+    setSel.value = '';
+    seriesRaw = [];
+    hoverPoints = [];
+    hiddenSlugs.clear();
+    setStatus(statusEl, '', '');
+    updateTitle();
+    updateHash();
+    drawCompare(null);
+    readoutEl.textContent = EMPTY_PROMPT;
+  });
+  varSel.addEventListener('change', () => {
+    updateTitle();
+    updateHash();
+    if (varTimer) clearTimeout(varTimer);
+    varTimer = setTimeout(() => {
+      varTimer = null;
+      if (activeSlugs.length) fetchAndDraw({ resetHidden: false });
+    }, 200);
+  });
+  const redrawOnly = () => { updateHash(); drawCompare(null); };
+  logEl.addEventListener('change', redrawOnly);
+  normEl.addEventListener('change', redrawOnly);
+  shareBtn.addEventListener('click', async () => {
+    updateHash();
+    const link = location.href;
+    let copied = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(link);
+        copied = true;
+      }
+    } catch (err) { copied = false; }
+    if (copied) setStatus(statusEl, 'Link copied', 'success');
+    else setStatus(statusEl, 'Copy this link: ' + link, 'info');
+  });
+  if (legendEntriesEl) {
+    legendEntriesEl.addEventListener('click', e => {
+      const btn = e.target && e.target.closest ? e.target.closest('[data-slug]') : null;
+      if (!btn) return;
+      const slug = btn.getAttribute('data-slug');
+      if (hiddenSlugs.has(slug)) hiddenSlugs.delete(slug); else hiddenSlugs.add(slug);
+      drawCompare(null);
+    });
+  }
+  canvasEl.addEventListener('mousemove', e => {
+    const geom = canvasEl._geom;
     if (!geom || !hoverPoints.length) return;
-    const rect = canvas.getBoundingClientRect();
+    const rect = canvasEl.getBoundingClientRect();
+    if (!rect.width) return;
     const px = (e.clientX - rect.left) * (geom.cssW / rect.width);
     const dataX = geom.xMin + ((px - geom.padL) / geom.plotW) * (geom.xMax - geom.xMin);
     if (dataX < geom.xMin || dataX > geom.xMax) return;
@@ -2081,12 +2597,67 @@ async function renderCompare(app, query) {
       const nv = nearestValue(s.points, dataX);
       if (nv) lines.push(s.label + ': ' + fmt(nv[1]) + '  (t = ' + fmt(nv[0]) + ')');
     });
-    readout.textContent = lines.join('\n');
+    readoutEl.textContent = lines.join('\n');
   });
-  canvas.addEventListener('mouseleave', () => { drawCompare(null); readout.textContent = 'Hover over the chart to see values.'; });
-  varSel.addEventListener('change', () => drawCompare(null));
-  $('#cmpNorm').addEventListener('change', () => drawCompare(null));
-  drawCompare(null);
+  canvasEl.addEventListener('mouseleave', () => {
+    drawCompare(null);
+    readoutEl.textContent = activeSlugs.length ? 'Hover over the chart to see values.' : EMPTY_PROMPT;
+  });
+
+  let resultsError = null;
+  try {
+    resultsAll = await loadCompareResultsOnce();
+  } catch (err) {
+    resultsAll = [];
+    resultsError = err;
+  }
+  if (!Array.isArray(resultsAll)) resultsAll = [];
+  resultsAll.forEach(m => { if (m && m.slug) resultsBySlug.set(String(m.slug), m); });
+
+  const treatments = Array.from(new Set(resultsAll.map(m => String((m && m.treatment) || '')).filter(Boolean)))
+    .sort((a, b) => (a < b ? -1 : (a > b ? 1 : 0)));
+  treatmentEl.innerHTML = '<option value="">Any</option>' + treatments.map(t => '<option value="' + esc(t) + '">' + esc(t) + '</option>').join('');
+
+  sets = cmpBuildSets(resultsAll);
+  setsById = new Map(sets.map(s => [s.id, s]));
+  setSel.innerHTML = '<option value="">Load whole set…</option>' + sets.map(s =>
+    '<option value="' + esc(s.id) + '">' + esc(s.label + ' — ' + s.members.length + ' runs') + '</option>').join('');
+
+  const resolvedUrlSet = resolveSetId(urlSet);
+  if (resolvedUrlSet) {
+    activeSetId = resolvedUrlSet;
+    activeSlugs = urlSlugs.length ? urlSlugs.slice() : setsById.get(resolvedUrlSet).slugs.slice();
+  } else if (urlSlugs.length) {
+    activeSlugs = urlSlugs.slice();
+    activeSetId = inferSetId(activeSlugs);
+  } else {
+    activeSlugs = [];
+    activeSetId = '';
+  }
+  if (activeSetId) setSel.value = activeSetId;
+
+  rebuildVarOptions(urlVar, !!urlVar);
+  if (activeSetId && setsById.get(activeSetId)) {
+    syncFiltersToSet(setsById.get(activeSetId));
+  } else if (activeSlugs.length) {
+    rebuildMatchList(new Set(activeSlugs));
+  } else {
+    rebuildMatchList(null);
+  }
+  updateTitle();
+  updateHash();
+  updateEmptyState();
+
+  if (activeSlugs.length) {
+    await fetchAndDraw({ resetHidden: true });
+  } else {
+    drawCompare(null);
+    readoutEl.textContent = EMPTY_PROMPT;
+  }
+  if (resultsError) {
+    const prior = statusEl.textContent;
+    setStatus(statusEl, prior ? (prior + '\nCould not load results: ' + resultsError.message) : ('Could not load results: ' + resultsError.message), 'error');
+  }
 }
 
 /* ---------- 5. Model ---------- */
