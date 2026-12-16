@@ -3835,8 +3835,8 @@ async function renderRun(app, slug) {
       ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.stroke(); ctx.setLineDash([]);
       ctx.restore();
     }
+    /* Regions are geometric plot areas, so they remain visible on every frame. */
     regions.forEach(r => {
-      if (r.frameK !== currentK) return;
       const shape = r.shape || (r.rect ? { type: 'rect', rect: r.rect } : null);
       if (!shape) return;
       const b = regionShapePxBounds(shape, W, H);
@@ -3906,16 +3906,59 @@ async function renderRun(app, slug) {
     if (p < 0.001) return p.toExponential(2);
     return p.toFixed(4);
   }
-  function renderRegionList() {
+  function regionPointInShape(shape, nx, ny) {
+    if (!shape) return false;
+    if (shape.type === 'circle') {
+      const rx = Math.max(shape.rx, 1e-9), ry = Math.max(shape.ry, 1e-9);
+      const dx = (nx - shape.cx) / rx, dy = (ny - shape.cy) / ry;
+      return dx * dx + dy * dy <= 1;
+    }
+    if (shape.type === 'poly') {
+      const pts = shape.points || [];
+      if (pts.length < 3) return false;
+      let inside = false;
+      for (let a = 0, b = pts.length - 1; a < pts.length; b = a++) {
+        const xi = pts[a][0], yi = pts[a][1], xj = pts[b][0], yj = pts[b][1];
+        if (((yi > ny) !== (yj > ny)) && (nx < (xj - xi) * (ny - yi) / ((yj - yi) || 1e-12) + xi)) inside = !inside;
+      }
+      return inside;
+    }
+    const rc = shape.rect || [0, 0, 1, 1];
+    return nx >= rc[0] && nx <= rc[2] && ny >= rc[1] && ny <= rc[3];
+  }
+  /* Membership for the CURRENT frame: cells inside two or more regions (overlap) are excluded from all regions. */
+  function computeRegionMembership(frame) {
+    const canvas = $('#snapCanvas');
+    const cells = (frame && Array.isArray(frame.cells)) ? frame.cells : [];
+    const lists = regions.map(() => []);
+    let excluded = 0;
+    if (!canvas || !cells.length || !regions.length) return { lists: lists, excluded: 0 };
+    const W = canvas.width, H = canvas.height;
+    const pos = snapshotScreenPositions(cells);
+    for (let i = 0; i < cells.length; i++) {
+      const p = pos[i];
+      if (!p) continue;
+      const nx = p[0] / W, ny = p[1] / H;
+      let hit = -1, multi = false;
+      for (let ri = 0; ri < regions.length; ri++) {
+        if (!regionPointInShape(regions[ri].shape, nx, ny)) continue;
+        if (hit === -1) hit = ri; else { multi = true; break; }
+      }
+      if (multi) { excluded++; continue; }
+      if (hit !== -1) lists[hit].push(cells[i]);
+    }
+    return { lists: lists, excluded: excluded };
+  }
+  function renderRegionList(counts) {
     const el = $('#regionList');
     if (!el) return;
     if (!regions.length) {
-      el.innerHTML = '<span class="muted">No regions defined yet — press “Select region”, then drag a rectangle on a frame above.</span>';
+      el.innerHTML = '<span class="muted">No regions defined yet — press “Select region”, then draw on a frame above.</span>';
       return;
     }
     el.innerHTML = regions.map((r, i) =>
       '<span class="region-chip" style="border-color:' + esc(r.color) + '"><span class="region-swatch" style="background:' + esc(r.color) + '"></span>' +
-      esc(r.label) + ' · t = ' + esc(fmt(steps[r.frameK], 1)) + ' h · ' + r.cells.length + ' cells ' +
+      esc(r.label) + ' · t = ' + esc(fmt(steps[currentK], 1)) + ' h · ' + (counts && counts[i] !== undefined ? counts[i] : 0) + ' cells ' +
       '<button type="button" class="small region-del" data-idx="' + i + '" title="Remove region" aria-label="Remove ' + esc(r.label) + '">×</button></span>').join('');
     $$('.region-del', el).forEach(btn => btn.addEventListener('click', () => {
       const idx = Number(btn.getAttribute('data-idx'));
@@ -3927,19 +3970,21 @@ async function renderRun(app, slug) {
   function currentRegionGroups() {
     const measureSel = $('#regionMeasure');
     const measure = measureSel ? measureSel.value : '__generation';
-    const groups = regions.map(r => {
+    const mem = computeRegionMembership(currentFrame);
+    const groups = regions.map((r, i) => {
+      const cells = mem.lists[i] || [];
       const vals = [];
-      r.cells.forEach(c => { const v = regionTumourValue(c, measure); if (Number.isFinite(v)) vals.push(v); });
-      return { label: r.label + '\n(t = ' + fmt(steps[r.frameK], 1) + ' h)', color: r.color, values: vals, region: r };
+      cells.forEach(c => { const v = regionTumourValue(c, measure); if (Number.isFinite(v)) vals.push(v); });
+      return { label: r.label + '\n(t = ' + fmt(steps[currentK], 1) + ' h)', color: r.color, values: vals, cells: cells, region: r };
     });
-    return { measure: measure, measureLabel: regionMeasurementLabel(measure), groups: groups };
+    return { measure: measure, measureLabel: regionMeasurementLabel(measure), groups: groups, excluded: mem.excluded };
   }
   function regionStatsLines(ctxGroups) {
     const summ = regionSummaries(ctxGroups);
     const lines = [];
     summ.groups.forEach((g, i) => {
       const reg = regions[i];
-      lines.push(reg.label + ' (' + fmt(steps[reg.frameK], 1) + ' h): n=' + g.n + ', mean=' + fmt(g.mean, 3) + ', SD=' + fmt(g.sd, 3) + ', median=' + fmt(g.median, 3) + ', IQR=' + fmt(g.q1, 3) + '–' + fmt(g.q3, 3));
+      lines.push(reg.label + ' (' + fmt(steps[currentK], 1) + ' h): n=' + g.n + ', mean=' + fmt(g.mean, 3) + ', SD=' + fmt(g.sd, 3) + ', median=' + fmt(g.median, 3) + ', IQR=' + fmt(g.q1, 3) + '–' + fmt(g.q3, 3));
     });
     summ.pairwise.forEach(pw => lines.push(regions[pw.a].label + ' vs ' + regions[pw.b].label + ': Mann–Whitney U=' + fmt(pw.U, 1) + ', p=' + fmtRegionP(pw.p) + ', rank-biserial r=' + fmt(pw.r, 2)));
     if (summ.omnibus) lines.push('Kruskal–Wallis H(' + summ.omnibus.df + ')=' + fmt(summ.omnibus.H, 3) + ', p=' + fmtRegionP(summ.omnibus.p));
@@ -3959,16 +4004,16 @@ async function renderRun(app, slug) {
     ctx.fillText(regions.length ? 'No tumour-cell values in the defined regions for this measurement.' : 'Define one or more regions on a frame to compare cells.', cw / 2, ch / 2);
   }
   function renderRegionComparison() {
-    renderRegionList();
     const canvas = $('#regionChart');
     const statsEl = $('#regionStats');
-    const statusEl = $('#regionStatus');
     if (!regions.length) {
+      renderRegionList([]);
       drawRegionEmpty(canvas);
       if (statsEl) statsEl.innerHTML = '';
       return;
     }
     const ctx = currentRegionGroups();
+    renderRegionList(ctx.groups.map(g => g.cells.length));
     const plotType = ($('#regionPlotType') || {}).value === 'box' ? 'box' : 'violin';
     const { lines, summ } = regionStatsLines(ctx.groups);
     const anyValues = ctx.groups.some(g => g.values.length > 0);
@@ -3980,13 +4025,14 @@ async function renderRun(app, slug) {
       let h = '<div class="table-wrap"><table class="data"><thead><tr><th>Region</th><th>Frame time (h)</th><th class="num">n</th><th class="num">Mean</th><th class="num">SD</th><th class="num">Median</th><th class="num">Q1</th><th class="num">Q3</th><th class="num">Min</th><th class="num">Max</th></tr></thead><tbody>';
       summ.groups.forEach((g, i) => {
         const reg = regions[i];
-        h += '<tr><td><span class="region-swatch" style="background:' + esc(reg.color) + '"></span>' + esc(reg.label) + '</td><td>' + esc(fmt(steps[reg.frameK], 1)) + '</td>' +
+        h += '<tr><td><span class="region-swatch" style="background:' + esc(reg.color) + '"></span>' + esc(reg.label) + '</td><td>' + esc(fmt(steps[currentK], 1)) + '</td>' +
           '<td class="num">' + g.n + '</td><td class="num">' + fmt(g.mean, 3) + '</td><td class="num">' + fmt(g.sd, 3) + '</td>' +
           '<td class="num">' + fmt(g.median, 3) + '</td><td class="num">' + fmt(g.q1, 3) + '</td><td class="num">' + fmt(g.q3, 3) + '</td>' +
           '<td class="num">' + fmt(g.min, 3) + '</td><td class="num">' + fmt(g.max, 3) + '</td></tr>';
       });
       h += '</tbody></table></div>';
-      if (ctx.measure === '__generation') h += '<p class="chart-note">Measurement: tumour-cell generation. ' + 'n = number of tumour cells in the region.</p>';
+      if (ctx.excluded > 0) h += '<p class="chart-note" style="color:#9a3412">' + ctx.excluded + ' cell' + (ctx.excluded === 1 ? '' : 's') + ' inside overlapping regions excluded from all regions.</p>';
+      if (ctx.measure === '__generation') h += '<p class="chart-note">Measurement: tumour-cell generation. n = number of tumour cells in the region.</p>';
       if (summ.omnibus && summ.groups.length > 2) {
         h += '<p class="chart-note" style="font-weight:600;color:#334155">Kruskal–Wallis H(' + summ.omnibus.df + ') = ' + fmt(summ.omnibus.H, 3) + ', p = ' + fmtRegionP(summ.omnibus.p) + '</p>';
       }
@@ -3997,7 +4043,7 @@ async function renderRun(app, slug) {
           ': Mann–Whitney U = ' + fmt(pw.U, 1) + ' (n = ' + summ.groups[pw.a].n + ' vs ' + summ.groups[pw.b].n + '), two-sided p = ' + fmtRegionP(pw.p) +
           ', rank-biserial r = ' + fmt(pw.r, 2) + '</li>').join('') + '</ul>';
       }
-      h += '<p class="chart-note">Dots are individual tumour cells; violin = kernel density estimate, box = median with quartiles and 1.5×IQR whiskers. Tests: two-sided Mann–Whitney U (normal approximation with tie correction) per pair and Kruskal–Wallis across regions when more than two regions are compared.</p>';
+      h += '<p class="chart-note">Dots are individual tumour cells; violin = kernel density estimate, box = median with quartiles and 1.5×IQR whiskers. Tests: two-sided Mann–Whitney U (normal approximation with tie correction) per pair and Kruskal–Wallis across regions when more than two regions are compared. Regions stay fixed on the plot and re-evaluate their cells on every frame; cells in overlapping regions are excluded.</p>';
       statsEl.innerHTML = h;
     }
   }
@@ -4491,11 +4537,21 @@ async function renderRun(app, slug) {
     $('#frameDisplay').textContent = 'Frame ' + (k + 1) + ' / ' + steps.length + ' · step ' + k + ' · t = ' + fmt(steps[k]) + ' h';
     requestPlayerField();
     updateBufferStatus();
-    if (frameCache.has(k)) { currentFrame = frameCache.get(k); drawSnapshot(currentFrame); updateBufferStatus(); return true; }
+    if (frameCache.has(k)) {
+      currentFrame = frameCache.get(k);
+      drawSnapshot(currentFrame);
+      if (regions.length) renderRegionComparison();
+      updateBufferStatus();
+      return true;
+    }
     try {
       const frame = await fetchJSON('/api/runs/' + enc(slug) + '/frame/' + k);
       frameCache.set(k, frame);
-      if (currentK === k) { currentFrame = frame; drawSnapshot(frame); }
+      if (currentK === k) {
+        currentFrame = frame;
+        drawSnapshot(frame);
+        if (regions.length) renderRegionComparison();
+      }
       updateBufferStatus();
       return true;
     } catch (err) {
@@ -4857,10 +4913,11 @@ async function renderRun(app, slug) {
       const sx = regionCanvasEl.width / (r.width || 1), sy = regionCanvasEl.height / (r.height || 1);
       return [(e.clientX - r.left) * sx, (e.clientY - r.top) * sy];
     }
-    function addRegionFromShape(shape, cellsInside) {
+    /* Regions store only their geometry; cells are re-evaluated on the current frame every time, with overlapping cells excluded. */
+    function addRegionFromShape(shape) {
       regionSeq += 1;
       regions.push({ id: regionSeq, label: 'R' + regionSeq, color: REGION_COLORS[(regionSeq - 1) % REGION_COLORS.length],
-                     frameK: currentK, shape: shape, cells: cellsInside });
+                     shape: shape });
       renderRegionComparison();
     }
     function finishPolygon() {
@@ -4873,38 +4930,17 @@ async function renderRun(app, slug) {
       const poly = regionPoly.slice();
       regionPoly = []; regionPolyHover = null;
       const ptsN = poly.map(p => [p[0] / W, p[1] / H]);
-      const cells = (currentFrame && Array.isArray(currentFrame.cells)) ? currentFrame.cells : [];
-      const pos = snapshotScreenPositions(cells);
-      const inside = [];
-      for (let i = 0; i < cells.length; i++) {
-        const p = pos[i];
-        if (!p) continue;
-        let ins = false;
-        for (let a = 0, b = poly.length - 1; a < poly.length; b = a++) {
-          const xi = poly[a][0], yi = poly[a][1], xj = poly[b][0], yj = poly[b][1];
-          if (((yi > p[1]) !== (yj > p[1])) && (p[0] < (xj - xi) * (p[1] - yi) / ((yj - yi) || 1e-12) + xi)) ins = !ins;
-        }
-        if (ins) inside.push(cells[i]);
-      }
-      addRegionFromShape({ type: 'poly', points: ptsN }, inside);
+      addRegionFromShape({ type: 'poly', points: ptsN });
       if (currentFrame) drawSnapshot(currentFrame);
     }
     function handlePointRegion(pt) {
-      if (!currentFrame || !regionCanvasEl) return;
+      if (!regionCanvasEl || !currentFrame) return;
       const cells = Array.isArray(currentFrame.cells) ? currentFrame.cells : [];
       const radiusUm = Math.max(1, num(($('#regionRadius') || {}).value, 100) || 100);
       const pxPerUnit = snapshotPxPerUnit(cells);
       const radiusPx = Math.max(2, radiusUm * pxPerUnit);
       const W = regionCanvasEl.width, H = regionCanvasEl.height;
-      const pos = snapshotScreenPositions(cells);
-      const inside = [];
-      for (let i = 0; i < cells.length; i++) {
-        const p = pos[i];
-        if (!p) continue;
-        const dx = p[0] - pt[0], dy = p[1] - pt[1];
-        if (dx * dx + dy * dy <= radiusPx * radiusPx) inside.push(cells[i]);
-      }
-      addRegionFromShape({ type: 'circle', cx: pt[0] / W, cy: pt[1] / H, rx: radiusPx / W, ry: radiusPx / H }, inside);
+      addRegionFromShape({ type: 'circle', cx: pt[0] / W, cy: pt[1] / H, rx: radiusPx / W, ry: radiusPx / H });
       if (currentFrame) drawSnapshot(currentFrame);
     }
     const toolSel = $('#regionTool');
@@ -4953,14 +4989,7 @@ async function renderRun(app, slug) {
           const x0 = clamp(Math.min(d.x0, d.x1), 0, W), x1 = clamp(Math.max(d.x0, d.x1), 0, W);
           const y0 = clamp(Math.min(d.y0, d.y1), 0, H), y1 = clamp(Math.max(d.y0, d.y1), 0, H);
           if (currentFrame && (x1 - x0) >= 5 && (y1 - y0) >= 5) {
-            const cells = Array.isArray(currentFrame.cells) ? currentFrame.cells : [];
-            const pos = snapshotScreenPositions(cells);
-            const inside = [];
-            for (let i = 0; i < cells.length; i++) {
-              const p = pos[i];
-              if (p && p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1) inside.push(cells[i]);
-            }
-            addRegionFromShape({ type: 'rect', rect: [x0 / W, y0 / H, x1 / W, y1 / H] }, inside);
+            addRegionFromShape({ type: 'rect', rect: [x0 / W, y0 / H, x1 / W, y1 / H] });
           }
           if (currentFrame) drawSnapshot(currentFrame);
         } else if (regionPending && tool === 'point') {
@@ -5021,13 +5050,14 @@ async function renderRun(app, slug) {
       if (!regions.length) { setStatus(regionStatusEl, 'Define one or more regions first.', 'error'); return; }
       const ctx = currentRegionGroups();
       const rows = [];
-      regions.forEach(r => {
-        r.cells.forEach(c => {
+      ctx.groups.forEach(g => {
+        const r = g.region;
+        g.cells.forEach(c => {
           const v = regionTumourValue(c, ctx.measure);
           if (!Number.isFinite(v)) return;
           const cid = cellIdOf(c);
           const gen = num(c[3]);
-          rows.push([r.label, r.frameK, fmt(steps[r.frameK], 3), cid === null ? '' : cid, Number.isFinite(gen) ? gen : '', ctx.measureLabel, v]);
+          rows.push([r.label, currentK, fmt(steps[currentK], 3), cid === null ? '' : cid, Number.isFinite(gen) ? gen : '', ctx.measureLabel, v]);
         });
       });
       if (!rows.length) { setStatus(regionStatusEl, 'No tumour-cell values to export for this measurement.', 'error'); return; }
