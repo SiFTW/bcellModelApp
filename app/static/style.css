@@ -518,14 +518,23 @@ canvas.preview3d-canvas:active { cursor: grabbing; }
 canvas.snap-canvas.drag-3d { cursor: grab; touch-action: none; }
 canvas.snap-canvas.drag-3d:active { cursor: grabbing; }
 canvas.snap-canvas {
-  width: 100%;
-  max-width: 600px;
+  width: 600px;
+  max-width: 100%;
   height: auto;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: #fbfcfd;
   display: block;
 }
+.spatial-resize-handle {
+  position: absolute; right: 3px; bottom: 3px; width: 24px; height: 24px;
+  cursor: nwse-resize; touch-action: none; border-bottom-right-radius: var(--radius-sm);
+  background:
+    linear-gradient(135deg, transparent 0 42%, #94a3b8 42% 48%, transparent 48% 57%, #94a3b8 57% 63%, transparent 63% 72%, #94a3b8 72% 78%, transparent 78%);
+  opacity: 0.9;
+}
+.spatial-resize-handle:hover { opacity: 1; background-color: rgba(226,232,240,0.7); }
+.snap-size-field input { width: 84px; }
 .points-list { margin: 8px 0 0; padding: 0; list-style: none; max-height: 230px; overflow-y: auto; }
 .points-list li {
   display: flex; align-items: center; gap: 9px;

@@ -3005,6 +3005,7 @@ async function renderRun(app, slug) {
           '<button type="button" id="prevBtn">Previous</button><button type="button" id="nextBtn">Next</button>' +
           '<span class="scrub"><input type="range" id="scrub" min="0" max="0" value="0" aria-label="Frame scrubber"></span>' +
           '<span class="frame-display" id="frameDisplay">—</span>' +
+          '<label class="field snap-size-field" title="Spatial plot size in pixels (keeps 1:1 aspect ratio; or drag the corner handle)"><span class="lbl">Plot size (px)</span><input type="number" id="snapSize" min="200" max="1600" step="20" value="600"></label>' +
           '<label class="field" style="min-width:130px"><span class="lbl">Speed</span><select id="speedSel">' +
             '<option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select></label>' +
           '<label class="field export-speed-field"><span class="lbl">Export speed</span><select id="exportSpeedSel">' +
@@ -3038,6 +3039,7 @@ async function renderRun(app, slug) {
             '<span id="bufferStatus" class="buffer-status"></span>' +
             '<span class="buffer-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="bufferFill" class="buffer-fill" style="width:0%"></span></span>' +
           '</div>' +
+          '<div id="snapResizeHandle" class="spatial-resize-handle" role="separator" aria-label="Drag to resize spatial plot (maintains aspect ratio)" title="Drag to resize (keeps square aspect ratio; double-click resets)"></div>' +
         '</div>' +
         '<div id="playerFieldLegend" class="field-legend hidden-section" style="max-width:600px">' +
           '<div class="field-legend-name" id="playerFieldName">Combined NIK dose</div>' +
@@ -3906,6 +3908,70 @@ async function renderRun(app, slug) {
       const next = currentK >= steps.length - 1 ? 0 : currentK + 1;
       loadFrame(next);
     }, interval));
+  }
+  /* ---- resizable spatial plot (square aspect ratio kept; handle + numeric input; persisted) ---- */
+  const SNAP_SIZE_KEY = 'bcellapp.snapCanvasSize';
+  const SNAP_SIZE_MIN = 200, SNAP_SIZE_MAX = 1600, SNAP_SIZE_DEFAULT = 600;
+  const snapCanvasEl = $('#snapCanvas');
+  const snapSizeInput = $('#snapSize');
+  const snapResizeHandle = $('#snapResizeHandle');
+  function snapStoredSize() {
+    try {
+      const v = Number(localStorage.getItem(SNAP_SIZE_KEY));
+      return (Number.isFinite(v) && v >= SNAP_SIZE_MIN && v <= SNAP_SIZE_MAX) ? v : null;
+    } catch (e) { return null; }
+  }
+  function currentSnapSize() {
+    return snapCanvasEl ? (Number(snapCanvasEl.width) || SNAP_SIZE_DEFAULT) : SNAP_SIZE_DEFAULT;
+  }
+  function setSnapSize(v, persist) {
+    if (!snapCanvasEl) return;
+    const val = clamp(Math.round(Number(v)), SNAP_SIZE_MIN, SNAP_SIZE_MAX);
+    /* square backing store + CSS width with height:auto => aspect ratio always preserved (even when max-width clamps on small screens) */
+    snapCanvasEl.width = val;
+    snapCanvasEl.height = val;
+    snapCanvasEl.style.width = val + 'px';
+    snapCanvasEl.style.height = 'auto';
+    if (snapSizeInput) snapSizeInput.value = String(val);
+    if (persist) { try { localStorage.setItem(SNAP_SIZE_KEY, String(val)); } catch (e) { /* ignore */ } }
+    if (currentFrame) drawSnapshot(currentFrame);
+  }
+  const _storedSnapSize = snapStoredSize();
+  if (_storedSnapSize) setSnapSize(_storedSnapSize, false);
+  else if (snapSizeInput) snapSizeInput.value = String(currentSnapSize());
+  if (snapSizeInput) snapSizeInput.addEventListener('change', () => {
+    const v = parseFloat(snapSizeInput.value);
+    if (Number.isFinite(v)) setSnapSize(v, true);
+    else snapSizeInput.value = String(currentSnapSize());
+  });
+  if (snapResizeHandle && snapCanvasEl) {
+    let drag = null;
+    const onMove = e => {
+      if (!drag) return;
+      const delta = Math.max(e.clientX - drag.x, e.clientY - drag.y);
+      setSnapSize(clamp(drag.size + delta, SNAP_SIZE_MIN, SNAP_SIZE_MAX), false);
+    };
+    const endDrag = e => {
+      if (!drag) return;
+      drag = null;
+      try { if (e && e.pointerId !== undefined) snapResizeHandle.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', endDrag);
+      window.removeEventListener('pointercancel', endDrag);
+      try { localStorage.setItem(SNAP_SIZE_KEY, String(currentSnapSize())); } catch (err) { /* ignore */ }
+    };
+    snapResizeHandle.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      drag = { x: e.clientX, y: e.clientY, size: currentSnapSize() };
+      try { snapResizeHandle.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', endDrag);
+      window.addEventListener('pointercancel', endDrag);
+    });
+    snapResizeHandle.addEventListener('dblclick', () => {
+      try { localStorage.removeItem(SNAP_SIZE_KEY); } catch (e) { /* ignore */ }
+      setSnapSize(SNAP_SIZE_DEFAULT, false);
+    });
   }
   const EXPORT_FORMATS = {
     'webm-vp9': { label: 'WebM (VP9)', ext: 'webm', mimes: ['video/webm;codecs=vp9', 'video/webm'] },
