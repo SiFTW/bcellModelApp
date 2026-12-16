@@ -3712,6 +3712,9 @@ async function renderRun(app, slug) {
     const cells = (frame && Array.isArray(frame.cells)) ? frame.cells : [];
     const mode = $('#colourMode').value;
     const pad = 34;
+    /* Cell markers scale with the plot size (base 600 px) so spacing/visual density is preserved when the plot is resized. */
+    const sizeScale = Math.max(0.35, Math.min(W, H) / 600);
+    const strokeW = Math.max(0.5, 0.7 * sizeScale);
     const threeD = runIs3D || is3DRun(cells);
     playerIs3D = threeD;
     $('#note3d').classList.toggle('hidden-section', !threeD);
@@ -3783,7 +3786,7 @@ async function renderRun(app, slug) {
       } else {
         fill = typeColorMap[typeName] || colorForType(typeName, typeIdx);
       }
-      return { fill, r: tumour ? 3.1 : 2.4 };
+      return { fill, r: (tumour ? 3.1 : 2.4) * sizeScale };
     }
     const domainUm = num(meta.domain_um, 600);
     const Rwell = (Number.isFinite(domainUm) && domainUm > 0) ? domainUm / 2 : 300;
@@ -3812,7 +3815,7 @@ async function renderRun(app, slug) {
         ctx.globalAlpha = zPlaneAlpha(o.z, focalZ);
         ctx.beginPath(); ctx.arc(o.sx, o.sy, Math.max(1, o.r * depthScale), 0, 6.2832);
         ctx.fillStyle = o.fill; ctx.fill();
-        ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 0.7; ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = strokeW; ctx.stroke();
         ctx.restore();
       });
     } else {
@@ -3838,7 +3841,7 @@ async function renderRun(app, slug) {
         const st = cellStyle(c);
         ctx.beginPath(); ctx.arc(X(x), Y(y), st.r, 0, 6.2832);
         ctx.fillStyle = st.fill; ctx.fill();
-        ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 0.7; ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = strokeW; ctx.stroke();
       });
       drawWellCircle2D(ctx, X(0), Y(0), Math.abs(X(Rwell) - X(0)), Math.abs(Y(0) - Y(Rwell)), { fill: false, stroke: true });
     }
