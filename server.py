@@ -26,6 +26,7 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -165,6 +166,7 @@ def load_frames(slug):
 # ---------------------------------------------------------------- jobs
 job_queue = queue.Queue()
 jobs_lock = threading.Lock()
+transcode_lock = threading.Lock()
 
 
 def job_paths(job_id):
@@ -855,6 +857,56 @@ class Handler(BaseHTTPRequestHandler):
                 with open(p, "w") as f:
                     f.write(content)
                 return self._json({"ok": True, "path": f"data/models/{fname}"})
+            if path == "/api/export/transcode":
+                qs = urllib.parse.parse_qs(u.query)
+                fmt = (qs.get("format", [""])[0] or "").lower()
+                if fmt not in ("mp4", "mov"):
+                    return self._err(400, "format must be mp4 or mov")
+                try:
+                    n = int(self.headers.get("Content-Length", 0) or 0)
+                except (TypeError, ValueError):
+                    n = 0
+                if n <= 0:
+                    return self._err(400, "empty video body")
+                if n > 600 * 1024 * 1024:
+                    return self._err(413, "video too large for transcode (>600 MB)")
+                tmp_root = os.path.join(DATA_DIR, "tmp")
+                os.makedirs(tmp_root, exist_ok=True)
+                tmpdir = tempfile.mkdtemp(prefix="movie-", dir=tmp_root)
+                inp = os.path.join(tmpdir, "input.webm")
+                outp = os.path.join(tmpdir, "output." + fmt)
+                try:
+                    remaining = n
+                    with open(inp, "wb") as f:
+                        while remaining > 0:
+                            chunk = self.rfile.read(min(1 << 20, remaining))
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            remaining -= len(chunk)
+                    if remaining != 0:
+                        return self._err(400, "incomplete upload")
+                    mux_args = ["mp4mux", "faststart=true", "!"] if fmt == "mp4" else ["qtmux", "!"]
+                    cmd = ["gst-launch-1.0", "-q", "-e",
+                           "filesrc", "location=" + inp, "!",
+                           "decodebin", "!", "videoconvert", "!",
+                           "video/x-raw,format=I420", "!",
+                           "x264enc", "tune=zerolatency", "speed-preset=veryfast", "bitrate=6000", "!"] + \
+                          mux_args + ["filesink", "location=" + outp]
+                    with transcode_lock:
+                        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
+                    if proc.returncode != 0 or not os.path.isfile(outp):
+                        err_tail = (proc.stderr or b"").decode(errors="replace")[-600:]
+                        return self._err(500, "transcode failed: " + (err_tail or "gst-launch error"))
+                    data = open(outp, "rb").read()
+                    ctype = "video/mp4" if fmt == "mp4" else "video/quicktime"
+                    return self._send(200, data, ctype, filename="movie." + fmt)
+                except FileNotFoundError:
+                    return self._err(501, "video transcoding unavailable (gst-launch-1.0 not installed on server)")
+                except subprocess.TimeoutExpired:
+                    return self._err(504, "video transcode timed out")
+                finally:
+                    shutil.rmtree(tmpdir, ignore_errors=True)
             if path == "/api/export/tiff":
                 body = self._read_json(cap=64 * 1024 * 1024)
                 data_url = str(body.get("png", ""))

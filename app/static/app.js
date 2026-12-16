@@ -2818,13 +2818,16 @@ async function renderRun(app, slug) {
           '<span class="frame-display" id="frameDisplay">—</span>' +
           '<label class="field" style="min-width:130px"><span class="lbl">Speed</span><select id="speedSel">' +
             '<option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select></label>' +
-          '<label class="field export-fps-field"><span class="lbl">Export FPS</span><select id="exportFps">' +
-            '<option value="10">10 fps</option><option value="15" selected>15 fps</option><option value="30">30 fps</option></select></label>' +
+          '<label class="field export-speed-field"><span class="lbl">Export speed</span><select id="exportSpeedSel">' +
+            '<option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select></label>' +
+          '<label class="field export-format-field"><span class="lbl">Format</span><select id="exportFormatSel">' +
+            '<option value="webm-vp9" selected>WebM (VP9)</option><option value="webm-vp8">WebM (VP8)</option><option value="mp4">MP4 (H.264)</option><option value="mov">MOV (H.264)</option></select></label>' +
           '<button type="button" id="exportMovieBtn">Export movie</button>' +
+          '<span id="exportEstimate" class="export-estimate" aria-live="polite"></span>' +
           '<span id="exportStatus" class="export-status" aria-live="polite"></span>' +
           '<span id="exportLinkWrap" class="export-link-wrap"></span>' +
         '</div>' +
-        '<div class="export-note">Exports at the current canvas size with current colouring/focal-plane/overlay settings.</div>' +
+        '<div class="export-note">Exports at the current canvas size with current colouring/focal-plane/overlay settings. Shorter exports use higher frame rates (1× = 15 fps, capped at 60 fps); MP4/MOV are H.264 (transcoded server-side when the browser cannot record them natively).</div>' +
         '<div class="toolbar">' +
           '<label class="field"><span class="lbl">Colouring</span><select id="colourMode">' +
             '<option value="type">Cell type</option><option value="generation">Generation</option><option value="concentration">Concentration Z-score</option></select></label>' +
@@ -3382,7 +3385,7 @@ async function renderRun(app, slug) {
     try {
       const data = await promise;
       playerFieldCache.set(key, data);
-      while (playerFieldCache.size > 128) playerFieldCache.delete(playerFieldCache.keys().next().value);
+      while (playerFieldCache.size > 1024) playerFieldCache.delete(playerFieldCache.keys().next().value);
       if (playerFieldDesiredKey === key) {
         playerFieldData = data;
         playerFieldKey = key;
@@ -3612,6 +3615,35 @@ async function renderRun(app, slug) {
     }, interval));
     updateBufferStatus();
   }
+  const EXPORT_FORMATS = {
+    'webm-vp9': { label: 'WebM (VP9)', ext: 'webm', mimes: ['video/webm;codecs=vp9', 'video/webm'] },
+    'webm-vp8': { label: 'WebM (VP8)', ext: 'webm', mimes: ['video/webm;codecs=vp8', 'video/webm'] },
+    'mp4': { label: 'MP4 (H.264)', ext: 'mp4', mimes: ['video/mp4;codecs=avc1.42E01E', 'video/mp4;codecs=avc1.4D401F', 'video/mp4;codecs=h264', 'video/mp4'], transcode: 'mp4' },
+    'mov': { label: 'MOV (H.264)', ext: 'mov', mimes: ['video/quicktime;codecs=avc1.42E01E', 'video/quicktime;codecs=h264', 'video/quicktime'], transcode: 'mov' }
+  };
+  function mimeSupported(m) { try { return typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m); } catch (e) { return false; } }
+  /* Export speed sets the movie's playback rate; frame rate rises with speed (smoother
+     shorter movies) up to the 60 fps cap. 1× corresponds to 15 fps. */
+  function currentExportPlan() {
+    const speed = num(($('#exportSpeedSel') || {}).value, 1) || 1;
+    const n = Math.max(1, steps.length);
+    const rawFps = 15 * speed;
+    const fps = Math.max(1, Math.min(60, Math.round(rawFps)));
+    return { speed: speed, fps: fps, seconds: n / fps, capped: rawFps > 60.5, n: n };
+  }
+  function fmtDuration(sec) {
+    if (!Number.isFinite(sec)) return '—';
+    if (sec < 60) return (sec < 10 ? sec.toFixed(1) : String(Math.round(sec))) + ' s';
+    const m = Math.floor(sec / 60), s = Math.round(sec - m * 60);
+    return m + ' min ' + s + ' s';
+  }
+  function updateExportEstimate() {
+    const el = $('#exportEstimate');
+    if (!el) return;
+    const plan = currentExportPlan();
+    el.textContent = '≈ ' + fmtDuration(plan.seconds) + ' at ' + plan.fps + ' fps' + (plan.capped ? ' (max 60 fps)' : '');
+    el.title = plan.n + ' frames · ' + plan.fps + ' fps · 1× = 15 fps; faster (shorter) exports use higher frame rates up to 60 fps';
+  }
   async function exportMovie() {
     const canvas = $('#snapCanvas');
     const statusEl = $('#exportStatus');
@@ -3634,12 +3666,54 @@ async function renderRun(app, slug) {
     let resolveStopped = null;
     let stoppedPromise = null;
     try {
-      const fps = clamp(Math.round(num(($('#exportFps') || {}).value, 15)) || 15, 1, 60);
-      if (statusEl) statusEl.textContent = 'Exporting frame 1/' + steps.length + '…';
-      const mimeCandidates = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
-      const mimeType = mimeCandidates.find(m => { try { return MediaRecorder.isTypeSupported(m); } catch (e) { return false; } }) || '';
+      const plan = currentExportPlan();
+      const fps = plan.fps;
+      const frameMs = 1000 / fps;
+      const fmtKey = ($('#exportFormatSel') || {}).value || 'webm-vp9';
+      const fmt = EXPORT_FORMATS[fmtKey] || EXPORT_FORMATS['webm-vp9'];
+      let recordMime = (fmt.mimes || []).find(mimeSupported) || '';
+      let needTranscode = false;
+      let finalLabel = fmt.label;
+      if (!recordMime) {
+        if (fmt.transcode) {
+          recordMime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(mimeSupported) || '';
+          needTranscode = true;
+          if (!recordMime) throw new Error('this browser cannot record video (no WebM MediaRecorder support)');
+        } else {
+          recordMime = ['video/webm;codecs=vp8', 'video/webm'].find(mimeSupported) || '';
+          if (!recordMime) throw new Error('this browser cannot record ' + fmt.label + ' or WebM video');
+          if (fmtKey === 'webm-vp9') finalLabel = 'WebM (VP8 fallback)';
+        }
+      }
+      /* Preload every frame (and cytokine field slice when the overlay is on) BEFORE
+         recording starts, so the recorder runs at the planned fps/length instead of
+         stretching the movie while fetching frames/fields. */
+      if (statusEl) statusEl.textContent = 'Preparing frames (0/' + steps.length + ')…';
+      const useZ = runIs3D || playerIs3D;
+      const fieldZ = cytokineOverlayEnabled() ? (useZ ? Math.round(num(($('#focalSlider') || {}).value, 0)) : 0) : null;
+      for (let k = 0; k < steps.length; k++) {
+        if (myGen !== playerRenderGeneration) return;
+        if (!frameCache.has(k)) {
+          try {
+            const fr = await fetchJSON('/api/runs/' + enc(slug) + '/frame/' + k);
+            frameCache.set(k, fr);
+          } catch (e) { /* loadFrame will retry during export */ }
+        }
+        if (fieldZ !== null) {
+          const fkey = k + '|' + fieldZ;
+          if (!playerFieldCache.has(fkey) && !playerFieldFailed.has(fkey)) {
+            try {
+              const fd = await fetchJSON('/api/runs/' + enc(slug) + '/field?z=' + enc(fieldZ) + '&t=' + enc(steps[k]) + '&res=61');
+              playerFieldCache.set(fkey, fd);
+              while (playerFieldCache.size > 1024) playerFieldCache.delete(playerFieldCache.keys().next().value);
+            } catch (e) { playerFieldFailed.add(fkey); }
+          }
+        }
+        if (statusEl && (k % 3 === 0 || k === steps.length - 1)) statusEl.textContent = 'Preparing frames (' + (k + 1) + '/' + steps.length + ')…';
+      }
+      if (statusEl) statusEl.textContent = 'Exporting frame 1/' + steps.length + ' (' + fps + ' fps' + (needTranscode ? ', ' + fmt.label + ' after transcode' : '') + ')…';
       const stream = canvas.captureStream(fps);
-      const recOptions = mimeType ? { mimeType: mimeType, videoBitsPerSecond: 8000000 } : { videoBitsPerSecond: 8000000 };
+      const recOptions = recordMime ? { mimeType: recordMime, videoBitsPerSecond: 8000000 } : { videoBitsPerSecond: 8000000 };
       const chunks = [];
       rec = new MediaRecorder(stream, recOptions);
       rec.ondataavailable = e => { if (e && e.data && e.data.size) chunks.push(e.data); };
@@ -3648,6 +3722,7 @@ async function renderRun(app, slug) {
       rec.start();
       for (let k = 0; k < steps.length; k++) {
         if (myGen !== playerRenderGeneration) break;
+        const frameStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
         await loadFrame(k);
         if (cytokineOverlayEnabled()) {
           requestPlayerField();
@@ -3660,23 +3735,41 @@ async function renderRun(app, slug) {
         }
         if (currentFrame) drawSnapshot(currentFrame);
         else if (savedFrame && k === savedK) drawSnapshot(savedFrame);
-        if (statusEl) statusEl.textContent = 'Exporting frame ' + (k + 1) + '/' + steps.length + '…';
-        await sleepMs(1000 / fps);
+        if (statusEl) statusEl.textContent = 'Exporting frame ' + (k + 1) + '/' + steps.length + ' (' + fps + ' fps)…';
+        const nowT = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        const wait = Math.max(0, frameMs - (nowT - frameStart));
+        if (wait > 0) await sleepMs(wait);
       }
       if (rec && rec.state !== 'inactive') rec.stop();
       if (stoppedPromise) await stoppedPromise;
       if (myGen !== playerRenderGeneration) return;
-      const effectiveMime = mimeType || (rec && rec.mimeType) || 'video/webm';
-      const blob = new Blob(chunks, { type: effectiveMime });
+      const recordedMime = recordMime || (rec && rec.mimeType) || 'video/webm';
+      let blob = new Blob(chunks, { type: recordedMime });
+      let finalExt = fmt.ext;
+      if (needTranscode) {
+        if (statusEl) statusEl.textContent = 'Transcoding to ' + fmt.label + ' (' + (blob.size / 1048576).toFixed(1) + ' MB)…';
+        const res = await fetch('/api/export/transcode?format=' + enc(fmt.transcode), {
+          method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: blob
+        });
+        if (!res.ok) {
+          let msg = '';
+          try {
+            const txt = await res.text();
+            try { const j = JSON.parse(txt); msg = j && j.error ? String(j.error) : txt; } catch (e) { msg = txt; }
+          } catch (e) { /* ignore */ }
+          throw new Error('server transcode failed (HTTP ' + res.status + ')' + (msg ? ': ' + msg : ''));
+        }
+        blob = await res.blob();
+        finalExt = fmt.transcode;
+      }
       const url = URL.createObjectURL(blob);
-      const ext = /mp4/i.test(effectiveMime) ? 'mp4' : 'webm';
       const a = document.createElement('a');
       a.href = url;
-      a.download = slug + '-' + savedColourMode + '.' + ext;
-      a.textContent = 'Download movie (' + (blob.size / 1048576).toFixed(1) + ' MB)';
+      a.download = slug + '-' + savedColourMode + '.' + finalExt;
+      a.textContent = 'Download movie (' + (blob.size / 1048576).toFixed(1) + ' MB · ' + finalLabel + ' · ' + fps + ' fps · ≈ ' + fmtDuration(plan.seconds) + ')';
       const wrapEl = $('#exportLinkWrap');
       if (wrapEl) { wrapEl.innerHTML = ''; wrapEl.appendChild(a); }
-      if (statusEl) statusEl.textContent = 'Export complete';
+      if (statusEl) statusEl.textContent = 'Export complete (' + fmtDuration(plan.seconds) + ' at ' + fps + ' fps, ' + finalLabel + ')';
     } catch (err) {
       if (statusEl) statusEl.textContent = 'Movie export failed: ' + (err && err.message ? err.message : err);
       try { if (rec && rec.state !== 'inactive') rec.stop(); } catch (e) { /* ignore */ }
@@ -3717,6 +3810,11 @@ async function renderRun(app, slug) {
   if (concScopeEl) concScopeEl.addEventListener('change', onConcControlChange);
   const exportMovieBtnEl = $('#exportMovieBtn');
   if (exportMovieBtnEl) exportMovieBtnEl.addEventListener('click', exportMovie);
+  const exportSpeedEl = $('#exportSpeedSel');
+  if (exportSpeedEl) exportSpeedEl.addEventListener('change', updateExportEstimate);
+  const exportFormatEl = $('#exportFormatSel');
+  if (exportFormatEl) exportFormatEl.addEventListener('change', updateExportEstimate);
+  updateExportEstimate();
   $('#focalSlider').addEventListener('input', e => {
     $('#focalVal').textContent = e.target.value + ' µm';
     requestPlayerField();
