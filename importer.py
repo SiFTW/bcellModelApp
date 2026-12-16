@@ -138,7 +138,7 @@ def import_spatial_run_dir(run_dir, screened, slug_override=None, title=None, me
     os.makedirs(d, exist_ok=True)
     shutil.copy(summary, os.path.join(d, "series.csv"))
     shutil.copy(summary, os.path.join(d, "summary.csv"))
-    for name in ["events.csv", "config.txt", "timing.txt", "signals.csv"]:
+    for name in ["events.csv", "config.txt", "timing.txt", "signals.csv", "template.csv"]:
         src = os.path.join(run_dir, name)
         if os.path.isfile(src):
             shutil.copy(src, os.path.join(d, name))

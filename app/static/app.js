@@ -101,6 +101,139 @@ function zPlaneAlpha(z, plane) {
   const pp = Number.isFinite(Number(plane)) ? Number(plane) : 0;
   return clamp(1 - 0.85 * Math.abs(zz - pp) / 300, 0.12, 1);
 }
+/* ---------- cytokine field helpers ---------- */
+const FIELD_STOPS = [
+  [0, [70, 130, 180], 0],
+  [0.2, [70, 130, 180], 0.45],
+  [0.45, [0, 255, 255], 0.7],
+  [0.7, [255, 255, 0], 0.9],
+  [1, [255, 255, 235], 1]
+];
+const fieldColorCache = new Map();
+function fieldColorCSS(v, maxAlpha) {
+  const vv = clamp(num(v, 0), 0, 1);
+  const alphaMax = Number.isFinite(Number(maxAlpha)) ? Number(maxAlpha) : 0.75;
+  const key = alphaMax.toFixed(2) + '|' + Math.round(vv * 200);
+  const cached = fieldColorCache.get(key);
+  if (cached) return cached;
+  let rgb = FIELD_STOPS[0][1], a = 0;
+  for (let i = 1; i < FIELD_STOPS.length; i++) {
+    if (vv <= FIELD_STOPS[i][0]) {
+      const p0 = FIELD_STOPS[i - 1], p1 = FIELD_STOPS[i];
+      const t = (vv - p0[0]) / Math.max(1e-12, p1[0] - p0[0]);
+      rgb = [p0[1][0] + (p1[1][0] - p0[1][0]) * t, p0[1][1] + (p1[1][1] - p0[1][1]) * t, p0[1][2] + (p1[1][2] - p0[1][2]) * t];
+      a = p0[2] + (p1[2] - p0[2]) * t;
+      break;
+    }
+    rgb = FIELD_STOPS[i][1]; a = FIELD_STOPS[i][2];
+  }
+  const css = 'rgba(' + Math.round(rgb[0]) + ',' + Math.round(rgb[1]) + ',' + Math.round(rgb[2]) + ',' + (alphaMax * a).toFixed(3) + ')';
+  if (fieldColorCache.size > 512) fieldColorCache.clear();
+  fieldColorCache.set(key, css);
+  return css;
+}
+function fieldGridFor(data, selection) {
+  if (!data) return null;
+  if (selection && selection !== '__dose' && data.fields && Array.isArray(data.fields[selection])) return data.fields[selection];
+  return Array.isArray(data.dose) ? data.dose : null;
+}
+function fieldGridMax(grid) {
+  let m = 0;
+  if (!Array.isArray(grid)) return m;
+  grid.forEach(row => {
+    if (!Array.isArray(row)) return;
+    for (let i = 0; i < row.length; i++) { const v = num(row[i], 0); if (Number.isFinite(v) && v > m) m = v; }
+  });
+  return m;
+}
+function fieldDisplayName(selection) { return (!selection || selection === '__dose') ? 'Combined NIK dose' : String(selection); }
+function rebuildFieldOptions(selectEl, data, currentValue) {
+  if (!selectEl || !data || !data.fields) return currentValue || '__dose';
+  const names = Object.keys(data.fields);
+  const effective = (currentValue && currentValue !== '__dose' && names.indexOf(currentValue) !== -1) ? currentValue : '__dose';
+  selectEl.innerHTML = '<option value="__dose">Combined NIK dose</option>' + names.map(n => '<option value="' + esc(n) + '">' + esc(n) + '</option>').join('');
+  selectEl.value = effective;
+  return effective;
+}
+function drawFieldHeatmap2D(ctx, data, selection, X, Y, maxAlpha) {
+  if (!ctx || !data || !Array.isArray(data.xs) || !Array.isArray(data.ys)) return;
+  const grid = fieldGridFor(data, selection);
+  if (!grid || !grid.length) return;
+  const xs = data.xs, ys = data.ys, nx = xs.length, ny = ys.length;
+  if (nx < 2 || ny < 2) return;
+  const dx = num(xs[1]) - num(xs[0]), dy = num(ys[1]) - num(ys[0]);
+  if (!(Math.abs(dx) > 0) || !(Math.abs(dy) > 0)) return;
+  ctx.save();
+  for (let iy = 0; iy < ny; iy++) {
+    const row = grid[iy];
+    if (!Array.isArray(row)) continue;
+    const yv = num(ys[iy]);
+    const ya = Y(yv + dy / 2), yb = Y(yv - dy / 2);
+    const y0 = Math.min(ya, yb), hgt = Math.abs(yb - ya);
+    for (let ix = 0; ix < nx; ix++) {
+      const v = num(row[ix], 0);
+      if (!(v > 0.001) || !Number.isFinite(v)) continue;
+      const xv = num(xs[ix]);
+      const xa = X(xv - dx / 2), xb = X(xv + dx / 2);
+      ctx.fillStyle = fieldColorCSS(v, maxAlpha);
+      ctx.fillRect(Math.min(xa, xb), y0, Math.abs(xb - xa) + 1, hgt + 1);
+    }
+  }
+  ctx.restore();
+}
+function drawFieldSlicePlane3D(ctx, data, selection, zPlane, azDeg, elDeg, cx, cy, scale, maxAlpha) {
+  if (!ctx || !data || !Array.isArray(data.xs) || !Array.isArray(data.ys)) return;
+  const grid = fieldGridFor(data, selection);
+  if (!grid || !grid.length) return;
+  const xs = data.xs, ys = data.ys, nx = xs.length, ny = ys.length;
+  if (nx < 2 || ny < 2) return;
+  function downsampleIdx(n) {
+    const a = [];
+    for (let i = 0; i < n; i += 2) a.push(i);
+    if (a.length && a[a.length - 1] !== n - 1) a.push(n - 1);
+    return a;
+  }
+  const xIdx = downsampleIdx(nx), yIdx = downsampleIdx(ny);
+  const zz = num(zPlane, 0);
+  const quads = [];
+  for (let j = 0; j + 1 < yIdx.length; j++) {
+    const iy0 = yIdx[j], iy1 = yIdx[j + 1];
+    const r0 = grid[iy0], r1 = grid[iy1];
+    if (!Array.isArray(r0) || !Array.isArray(r1)) continue;
+    for (let i = 0; i + 1 < xIdx.length; i++) {
+      const ix0 = xIdx[i], ix1 = xIdx[i + 1];
+      const vals = [num(r0[ix0], 0), num(r0[ix1], 0), num(r1[ix0], 0), num(r1[ix1], 0)].filter(Number.isFinite);
+      if (!vals.length) continue;
+      const avg = vals.reduce((s, v) => s + v, 0) / vals.length;
+      if (!(avg > 0.001)) continue;
+      const corners = [[xs[ix0], ys[iy0]], [xs[ix1], ys[iy0]], [xs[ix1], ys[iy1]], [xs[ix0], ys[iy1]]];
+      const pts = corners.map(c => project3DPoint(num(c[0], 0), num(c[1], 0), zz, azDeg, elDeg, cx, cy, scale));
+      const depth = pts.reduce((s, p) => s + (Number.isFinite(p[2]) ? p[2] : 0), 0) / Math.max(1, pts.length);
+      quads.push({ pts, depth, v: avg });
+    }
+  }
+  quads.sort((a, b) => a.depth - b.depth);
+  ctx.save();
+  quads.forEach(q => {
+    ctx.beginPath();
+    q.pts.forEach((p, k) => { if (k === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]); });
+    ctx.closePath();
+    ctx.fillStyle = fieldColorCSS(q.v, maxAlpha);
+    ctx.fill();
+  });
+  ctx.restore();
+}
+let cachedSignals = null, cachedSignalsPromise = null;
+async function loadSignalsOnce() {
+  if (cachedSignals) return cachedSignals;
+  if (!cachedSignalsPromise) {
+    cachedSignalsPromise = fetchJSON('/api/signals').then(d => {
+      cachedSignals = Array.isArray(d) ? d : [];
+      return cachedSignals;
+    }).catch(e => { cachedSignalsPromise = null; throw e; });
+  }
+  return cachedSignalsPromise;
+}
 function project3DPoint(x, y, z, azDeg, elDeg, cx, cy, scale) {
   const az = (azDeg || 0) * Math.PI / 180, el = (elDeg || 0) * Math.PI / 180;
   const cosAz = Math.cos(az), sinAz = Math.sin(az), cosEl = Math.cos(el), sinEl = Math.sin(el);
@@ -527,8 +660,15 @@ async function renderHome(app) {
       '<div class="radio-group" style="margin-bottom:12px">' +
         '<label><input type="radio" name="arrKind" value="preset" checked> Preset arrangement</label>' +
         '<label><input type="radio" name="arrKind" value="custom"> Custom arrangement</label></div>' +
+      '<div class="field-controls">' +
+        '<label class="inline-check"><input type="checkbox" id="showCytokineFields"> Show cytokine fields</label>' +
+        '<label class="field"><span class="lbl">Cytokine field</span><select id="builderFieldSignal"><option value="__dose">Combined NIK dose</option></select></label>' +
+      '</div>' +
       '<div id="arrPresetWrap"><label class="field" style="max-width:520px"><span class="lbl">Arrangement preset</span><select id="arrPreset"><option value="">(loading…)</option></select></label>' +
-        '<p class="muted" id="arrPresetDesc" style="margin-top:8px"></p></div>' +
+        '<p class="muted" id="arrPresetDesc" style="margin-top:8px"></p>' +
+        '<div id="presetFieldWrap" class="spatial-canvas-pane hidden-section" style="margin-top:10px"><div class="preview-title">Cytokine field</div>' +
+          '<canvas id="presetFieldCanvas" class="spatial-canvas" width="440" height="440"></canvas>' +
+          '<span class="muted" style="font-size:12.5px">Arrangement points (top-down) over the selected cytokine field at z = 0 µm.</span></div></div>' +
       '<div id="arrCustomWrap" class="hidden-section">' +
         '<div class="grid-form" style="margin-bottom:12px">' +
           '<div class="field"><span class="lbl">Dimensions</span><div class="radio-group"><label><input type="radio" name="arrDim" value="2" checked> 2D</label><label><input type="radio" name="arrDim" value="3"> 3D</label></div></div>' +
@@ -545,6 +685,12 @@ async function renderHome(app) {
         '</div>' +
         '<h3>Placed points (<span id="pointsCount">0</span>)</h3><ul id="pointsList" class="points-list"></ul>' +
         '<div class="btn-row"><button type="button" id="clearPoints" class="danger-ghost">Clear all points</button></div>' +
+      '</div>' +
+      '<div id="builderFieldLegend" class="field-legend hidden-section">' +
+        '<div class="field-legend-name" id="builderFieldName">Combined NIK dose</div>' +
+        '<div class="field-gradient-bar"></div>' +
+        '<div class="gradient-labels"><span>0</span><span id="builderFieldMax">—</span></div>' +
+        '<div id="builderFieldError" class="error-text field-error hidden-section"></div>' +
       '</div></section>' +
 
     '<section class="card"><h2>Submit</h2><div id="builderStatus" class="status-box" style="display:none"></div>' +
@@ -663,6 +809,7 @@ async function renderHome(app) {
   $$('input[name="mode"]').forEach(r => r.addEventListener('change', () => {
     $('#spatialSection').classList.toggle('hidden-section', currentMode() !== 'spatial');
     drawSpatial();
+    scheduleBuilderFieldFetch();
   }));
   $('#divCVSel').addEventListener('change', e => {
     $('#divCVCustWrap').classList.toggle('hidden-section', e.target.value !== 'custom');
@@ -674,12 +821,14 @@ async function renderHome(app) {
     $('#arrPresetWrap').classList.toggle('hidden-section', custom);
     $('#arrCustomWrap').classList.toggle('hidden-section', !custom);
     drawSpatial();
+    scheduleBuilderFieldFetch();
   }));
   $$('input[name="arrDim"]').forEach(r => r.addEventListener('change', () => {
     $('#zWrap').classList.toggle('hidden-section', currentDim() !== 3);
     drawSpatial();
+    scheduleBuilderFieldFetch();
   }));
-  $('#zSlider').addEventListener('input', e => { $('#zVal').textContent = e.target.value + ' µm'; drawSpatial(); });
+  $('#zSlider').addEventListener('input', e => { $('#zVal').textContent = e.target.value + ' µm'; drawSpatial(); scheduleBuilderFieldFetch(); });
   $('#stromalType').innerHTML = DEFAULT_STROMAL_TYPES.map(t => '<option value="' + esc(t) + '">' + esc(t) + '</option>').join('');
 
   /* --- species storage selector --- */
@@ -723,6 +872,78 @@ async function renderHome(app) {
   renderSpeciesList();
   syncStoreAllToggle();
 
+  /* --- cytokine field preview (builder) --- */
+  let builderFieldData = null, builderFieldTimer = null, builderFieldSeq = 0, builderFieldError = '';
+  function builderFieldEnabled() { const c = $('#showCytokineFields'); return !!(c && c.checked); }
+  function builderFieldSelection() { const s = $('#builderFieldSignal'); return s ? s.value : '__dose'; }
+  function currentPresetArrangement() {
+    const sel = $('#arrPreset');
+    if (!sel) return null;
+    return (cacheArrangements || []).find(x => x && x.name === sel.value) || null;
+  }
+  function updateBuilderFieldLegend() {
+    const legend = $('#builderFieldLegend');
+    if (!legend) return;
+    legend.classList.toggle('hidden-section', !builderFieldEnabled());
+    const sel = builderFieldSelection();
+    const nameEl = $('#builderFieldName'), maxEl = $('#builderFieldMax'), errEl = $('#builderFieldError');
+    if (nameEl) nameEl.textContent = fieldDisplayName(sel);
+    const grid = builderFieldData ? fieldGridFor(builderFieldData, sel) : null;
+    if (maxEl) maxEl.textContent = grid ? fieldGridMax(grid).toFixed(2) : '—';
+    if (errEl) {
+      errEl.classList.toggle('hidden-section', !builderFieldError);
+      errEl.textContent = builderFieldError || '';
+    }
+  }
+  function builderFieldPoints() {
+    let pts = [];
+    if (currentArrKind() === 'custom') pts = customPoints;
+    else { const a = currentPresetArrangement(); pts = (a && Array.isArray(a.points)) ? a.points : []; }
+    return (pts || [])
+      .filter(p => p && String(p[3]).toLowerCase() !== 'tumour' && String(p[3]).toLowerCase() !== 'tumor')
+      .map(p => [num(p[0], 0), num(p[1], 0), num(p[2], 0), String(p[3])]);
+  }
+  function builderFieldDimZ() {
+    if (currentArrKind() === 'custom') {
+      const dim = currentDim();
+      return { dim, z: dim === 3 ? num(($('#zSlider') || {}).value, 0) : 0 };
+    }
+    const a = currentPresetArrangement();
+    return { dim: (a && Number(a.dim) === 3) ? 3 : 2, z: 0 };
+  }
+  function scheduleBuilderFieldFetch() {
+    if (!builderFieldEnabled()) { updateBuilderFieldLegend(); return; }
+    if (builderFieldTimer !== null) clearTimeout(builderFieldTimer);
+    builderFieldTimer = trackTimer(setTimeout(() => { builderFieldTimer = null; fetchBuilderField(); }, 250));
+  }
+  async function fetchBuilderField() {
+    if (!builderFieldEnabled()) return;
+    const seq = ++builderFieldSeq;
+    const dz = builderFieldDimZ();
+    const nfRaw = parseInt(($('#nFounders') || {}).value, 10);
+    const nFounders = (Number.isFinite(nfRaw) && nfRaw >= 1) ? nfRaw : 100;
+    let signals = [];
+    try { signals = await loadSignalsOnce(); }
+    catch (e) { signals = []; builderFieldError = 'Cytokine signals unavailable (' + (e && e.message ? e.message : e) + '); using server defaults.'; }
+    if (seq !== builderFieldSeq) return;
+    try {
+      const data = await fetchJSON('/api/field/preview', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ points: builderFieldPoints(), signals: signals || [], z: dz.z, dim: dz.dim, domain_um: 600, n_founders: nFounders, res: 61 })
+      });
+      if (seq !== builderFieldSeq) return;
+      builderFieldData = data;
+      builderFieldError = '';
+      const sel = $('#builderFieldSignal');
+      if (sel) rebuildFieldOptions(sel, data, sel.value);
+    } catch (e) {
+      if (seq !== builderFieldSeq) return;
+      builderFieldError = 'Cytokine field unavailable: ' + (e && e.message ? e.message : e);
+    }
+    updateBuilderFieldLegend();
+    drawSpatial();
+  }
+
   /* --- spatial canvas --- */
   function drawSpatial() {
     const canvas = $('#spatialCanvas');
@@ -745,6 +966,7 @@ async function renderHome(app) {
     ctx.strokeStyle = '#8a99aa'; ctx.strokeRect(0.5, 0.5, W - 1, H - 1);
     /* well outline: light fill behind points, dashed stroke + centre crosshair after */
     drawWellCircle2D(ctx, X(0), Y(0), X(300) - X(0), Y(0) - Y(300), { fill: true, stroke: false });
+    if (builderFieldEnabled() && builderFieldData) drawFieldHeatmap2D(ctx, builderFieldData, builderFieldSelection(), X, Y, 0.75);
     const planeZ = currentDim() === 3 ? num($('#zSlider').value, 0) : 0;
     customPoints.forEach(p => {
       ctx.save();
@@ -759,7 +981,44 @@ async function renderHome(app) {
       ctx.fillStyle = '#334155'; ctx.textAlign = 'left';
       ctx.fillText('z layer: ' + $('#zSlider').value + ' µm', 10, 18);
     }
+    drawPresetFieldCanvas();
     drawPreview3D();
+  }
+  function drawPresetFieldCanvas() {
+    const wrap = $('#presetFieldWrap'), canvas = $('#presetFieldCanvas');
+    if (!wrap || !canvas) return;
+    const show = builderFieldEnabled() && currentArrKind() === 'preset';
+    wrap.classList.toggle('hidden-section', !show);
+    if (!show) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const W = canvas.width, H = canvas.height;
+    const X = x => ((x + 300) / 600) * W;
+    const Y = y => ((300 - y) / 600) * H;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#fbfcfd'; ctx.fillRect(0, 0, W, H);
+    ctx.font = '11px sans-serif';
+    for (let v = -300; v <= 300; v += 100) {
+      ctx.strokeStyle = v === 0 ? '#b9c4d0' : '#e4e9ef'; ctx.lineWidth = v === 0 ? 1.4 : 1;
+      ctx.beginPath(); ctx.moveTo(X(v), 0); ctx.lineTo(X(v), H); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, Y(v)); ctx.lineTo(W, Y(v)); ctx.stroke();
+      ctx.fillStyle = '#8593a3'; ctx.textAlign = 'center'; ctx.fillText(String(v), X(v), H - 4);
+      ctx.textAlign = 'left'; ctx.fillText(String(v), 4, Y(v) - 3);
+    }
+    ctx.strokeStyle = '#8a99aa'; ctx.strokeRect(0.5, 0.5, W - 1, H - 1);
+    drawWellCircle2D(ctx, X(0), Y(0), X(300) - X(0), Y(0) - Y(300), { fill: true, stroke: false });
+    if (builderFieldData) drawFieldHeatmap2D(ctx, builderFieldData, builderFieldSelection(), X, Y, 0.75);
+    const a = currentPresetArrangement();
+    ((a && Array.isArray(a.points)) ? a.points : []).forEach(p => {
+      const px = num(p[0]), py = num(p[1]);
+      if (!Number.isFinite(px) || !Number.isFinite(py)) return;
+      ctx.beginPath(); ctx.arc(X(px), Y(py), 6, 0, 6.2832);
+      ctx.fillStyle = colorForType(p[3]); ctx.fill();
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.6; ctx.stroke();
+    });
+    drawWellCircle2D(ctx, X(0), Y(0), X(300) - X(0), Y(0) - Y(300), { fill: false, stroke: true });
+    ctx.fillStyle = '#334155'; ctx.textAlign = 'left';
+    ctx.fillText('z = 0 µm', 10, 18);
   }
   function updatePreviewVisibility() {
     const wrap = $('#preview3dWrap');
@@ -780,6 +1039,7 @@ async function renderHome(app) {
     ctx.fillStyle = '#fbfcfd'; ctx.fillRect(0, 0, W, H);
     drawWellSphereWireframe(ctx, R, previewRot.az, previewRot.el, cx, cy, scale);
     const planeZ = num($('#zSlider').value, 0);
+    if (builderFieldEnabled() && builderFieldData) drawFieldSlicePlane3D(ctx, builderFieldData, builderFieldSelection(), planeZ, previewRot.az, previewRot.el, cx, cy, scale, 0.5);
     const projected = customPoints.map(p => {
       const pr = project3DPoint(num(p[0], 0), num(p[1], 0), num(p[2], 0), previewRot.az, previewRot.el, cx, cy, scale);
       return { p, x: pr[0], y: pr[1], depth: pr[2] };
@@ -806,7 +1066,7 @@ async function renderHome(app) {
     ul.innerHTML = customPoints.map((p, i) =>
       '<li><span class="dot" style="background:' + esc(colorForType(p[3])) + '"></span><span>' + esc(p[3]) + ' at (' + p[0] + ', ' + p[1] + (currentDim() === 3 ? ', ' + p[2] : '') + ')</span><span class="spacer"></span>' +
       '<button type="button" class="small danger-ghost" data-del="' + i + '">Delete</button></li>').join('');
-    $$('[data-del]', ul).forEach(b => b.addEventListener('click', () => { customPoints.splice(Number(b.getAttribute('data-del')), 1); renderPointsList(); drawSpatial(); }));
+    $$('[data-del]', ul).forEach(b => b.addEventListener('click', () => { customPoints.splice(Number(b.getAttribute('data-del')), 1); renderPointsList(); drawSpatial(); scheduleBuilderFieldFetch(); }));
   }
   $('#spatialCanvas').addEventListener('click', e => {
     const canvas = e.currentTarget;
@@ -817,13 +1077,28 @@ async function renderHome(app) {
     const y = clamp(Math.round(300 - (py / canvas.height) * 600), -300, 300);
     const z = currentDim() === 3 ? clamp(Number($('#zSlider').value) || 0, -300, 300) : 0;
     customPoints.push([x, y, z, $('#stromalType').value || 'Tfh']);
-    renderPointsList(); drawSpatial();
+    renderPointsList(); drawSpatial(); scheduleBuilderFieldFetch();
   });
-  $('#clearPoints').addEventListener('click', () => { customPoints.length = 0; renderPointsList(); drawSpatial(); });
+  $('#clearPoints').addEventListener('click', () => { customPoints.length = 0; renderPointsList(); drawSpatial(); scheduleBuilderFieldFetch(); });
   $('#arrPreset').addEventListener('change', e => {
     const a = (cacheArrangements || []).find(x => x && x.name === e.target.value);
     $('#arrPresetDesc').textContent = a ? ([a.dim ? a.dim + 'D' : '', a.description || '', Array.isArray(a.points) ? a.points.length + ' points' : ''].filter(Boolean).join(' — ')) : '';
+    drawSpatial();
+    scheduleBuilderFieldFetch();
   });
+  const showFieldsEl = $('#showCytokineFields');
+  if (showFieldsEl) showFieldsEl.addEventListener('change', () => {
+    updateBuilderFieldLegend();
+    if (builderFieldEnabled()) scheduleBuilderFieldFetch();
+    drawSpatial();
+  });
+  const builderFieldSelEl = $('#builderFieldSignal');
+  if (builderFieldSelEl) builderFieldSelEl.addEventListener('change', () => { updateBuilderFieldLegend(); drawSpatial(); });
+  const nFoundersEl = $('#nFounders');
+  if (nFoundersEl) {
+    nFoundersEl.addEventListener('input', scheduleBuilderFieldFetch);
+    nFoundersEl.addEventListener('change', scheduleBuilderFieldFetch);
+  }
   renderPointsList(); drawSpatial();
 
   /* --- submit --- */
@@ -1024,6 +1299,10 @@ async function renderRun(app, slug) {
           '<label class="field"><span class="lbl">Colouring</span><select id="colourMode">' +
             '<option value="type">Cell type</option><option value="generation">Generation</option><option value="concentration">Concentration Z-score</option></select></label>' +
           '<label class="field hidden-section" id="concWrap"><span class="lbl">Concentration</span><select id="concSelect"></select></label>' +
+          '<div id="cytokineControls" class="field-controls" style="margin-bottom:0">' +
+            '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cytokineOverlayToggle" checked> Cytokine overlay</label>' +
+            '<label class="field" style="min-width:180px"><span class="lbl">Cytokine field</span><select id="playerFieldSignal"><option value="__dose">Combined NIK dose</option></select></label>' +
+          '</div>' +
         '</div>' +
         '<div id="typeColors" class="type-colors"></div>' +
         '<div id="genLegend" class="gradient-legend hidden-section"><div class="gradient-bar"></div><div class="gradient-labels"><span id="genMin">generation min</span><span id="genMax">generation max</span></div></div>' +
@@ -1033,6 +1312,13 @@ async function renderRun(app, slug) {
         '<div id="rotateHint3d" class="muted hidden-section" style="font-size:12.5px;margin-bottom:6px">Drag the canvas to rotate the 3D view.</div>' +
         '<div id="note3d" class="note-3d hidden-section">3D run — drag the canvas to rotate; cells away from the focal plane are faded.</div>' +
         '<canvas id="snapCanvas" class="snap-canvas" width="600" height="600"></canvas>' +
+        '<div id="playerFieldLegend" class="field-legend hidden-section" style="max-width:600px">' +
+          '<div class="field-legend-name" id="playerFieldName">Combined NIK dose</div>' +
+          '<div class="field-gradient-bar"></div>' +
+          '<div class="gradient-labels"><span>0</span><span id="playerFieldMax">—</span></div>' +
+          '<div id="playerFieldNote" class="field-note hidden-section"></div>' +
+          '<div id="playerFieldError" class="error-text field-error hidden-section"></div>' +
+        '</div>' +
       '</div><p id="snapNone" class="muted hidden-section">This run has no snapshots.</p></section>' +
     '<section class="card"><h2>Downloads</h2><div id="downloadsWrap"><p class="muted">Loading…</p></div></section>';
 
@@ -1122,6 +1408,10 @@ async function renderRun(app, slug) {
     $('#rotateHint3d').classList.remove('hidden-section');
     $('#snapCanvas').classList.add('drag-3d');
   }
+  if (String(meta.kind || '').toLowerCase() === 'bulk') {
+    const cc = $('#cytokineControls');
+    if (cc) cc.classList.add('hidden-section');
+  }
 
   const typeColorMap = {};
   types.forEach((t, i) => { typeColorMap[t] = colorForType(t, i); });
@@ -1136,6 +1426,89 @@ async function renderRun(app, slug) {
 
   let currentK = 0, currentFrame = null, playing = false, playTimer = null;
   const frameCache = new Map();
+
+  /* --- cytokine field overlay (player) --- */
+  let playerFieldData = null, playerFieldKey = null, playerFieldDesiredKey = null, playerFieldTimer = null, playerFieldError = '';
+  const playerFieldCache = new Map(), playerFieldPending = new Map(), playerFieldFailed = new Set();
+  function cytokineOverlayEnabled() {
+    const c = $('#cytokineOverlayToggle');
+    const wrap = $('#cytokineControls');
+    return !!(c && c.checked && !(wrap && wrap.classList.contains('hidden-section')));
+  }
+  function playerFieldSelection() { const s = $('#playerFieldSignal'); return s ? s.value : '__dose'; }
+  function updatePlayerFieldLegend() {
+    const legend = $('#playerFieldLegend');
+    if (!legend) return;
+    legend.classList.toggle('hidden-section', !cytokineOverlayEnabled());
+    const sel = playerFieldSelection();
+    const nameEl = $('#playerFieldName'), maxEl = $('#playerFieldMax'), noteEl = $('#playerFieldNote'), errEl = $('#playerFieldError');
+    if (nameEl) nameEl.textContent = fieldDisplayName(sel);
+    const grid = playerFieldData ? fieldGridFor(playerFieldData, sel) : null;
+    if (maxEl) maxEl.textContent = grid ? fieldGridMax(grid).toFixed(2) : '—';
+    if (noteEl) {
+      const ns = playerFieldData ? num(playerFieldData.nik_scale, NaN) : NaN;
+      const showNote = sel === '__dose' && Number.isFinite(ns) && ns < 1;
+      noteEl.classList.toggle('hidden-section', !showNote);
+      noteEl.textContent = showNote ? ('pre-treatment dose (NIK scaled ×' + fmt(ns) + ' by treatment)') : '';
+    }
+    if (errEl) {
+      errEl.classList.toggle('hidden-section', !playerFieldError);
+      errEl.textContent = playerFieldError || '';
+    }
+  }
+  function requestPlayerField() {
+    if (!cytokineOverlayEnabled()) { updatePlayerFieldLegend(); return; }
+    const useZ = runIs3D || playerIs3D;
+    const z = useZ ? num(($('#focalSlider') || {}).value, 0) : 0;
+    const key = currentK + '|' + Math.round(z);
+    playerFieldDesiredKey = key;
+    updatePlayerFieldLegend();
+    if (playerFieldCache.has(key)) {
+      if (playerFieldKey !== key) {
+        playerFieldData = playerFieldCache.get(key);
+        playerFieldKey = key;
+        const sel = $('#playerFieldSignal');
+        if (sel) rebuildFieldOptions(sel, playerFieldData, sel.value);
+      }
+      playerFieldError = '';
+      updatePlayerFieldLegend();
+      return;
+    }
+    if (playerFieldFailed.has(key)) return;
+    if (playerFieldTimer !== null) clearTimeout(playerFieldTimer);
+    playerFieldTimer = trackTimer(setTimeout(() => { playerFieldTimer = null; fetchPlayerField(key, z); }, 100));
+  }
+  async function fetchPlayerField(key, z) {
+    if (playerFieldCache.has(key) || playerFieldPending.has(key) || playerFieldFailed.has(key)) return;
+    const k = parseInt(String(key).split('|')[0], 10);
+    const tt = steps[k];
+    const url = '/api/runs/' + enc(slug) + '/field?z=' + enc(z) + '&t=' + enc(tt) + '&res=61';
+    const promise = fetchJSON(url);
+    playerFieldPending.set(key, promise);
+    try {
+      const data = await promise;
+      playerFieldCache.set(key, data);
+      while (playerFieldCache.size > 128) playerFieldCache.delete(playerFieldCache.keys().next().value);
+      if (playerFieldDesiredKey === key) {
+        playerFieldData = data;
+        playerFieldKey = key;
+        playerFieldError = '';
+        const sel = $('#playerFieldSignal');
+        if (sel) rebuildFieldOptions(sel, data, sel.value);
+        updatePlayerFieldLegend();
+        if (currentFrame) drawSnapshot(currentFrame);
+      }
+    } catch (e) {
+      playerFieldFailed.add(key);
+      if (playerFieldFailed.size > 256) playerFieldFailed.clear();
+      if (playerFieldDesiredKey === key) {
+        playerFieldError = 'Cytokine field unavailable: ' + (e && e.message ? e.message : e);
+        updatePlayerFieldLegend();
+      }
+    } finally {
+      playerFieldPending.delete(key);
+    }
+  }
 
   function is3DRun(cells) {
     if (framesMeta.dim3 === true || Number(framesMeta.dim) === 3) return true;
@@ -1206,6 +1579,7 @@ async function renderRun(app, slug) {
       const scale = (Math.min(W, H) / 2 - 26) / (Rwell * 1.08);
       drawWellSphereWireframe(ctx, Rwell, playerRot.az, playerRot.el, cx, cy, scale);
       const focalZ = num($('#focalSlider').value, 0);
+      if (cytokineOverlayEnabled() && playerFieldData) drawFieldSlicePlane3D(ctx, playerFieldData, playerFieldSelection(), focalZ, playerRot.az, playerRot.el, cx, cy, scale, 0.5);
       const projected = [];
       cells.forEach(c => {
         const x = num(c[0]), y = num(c[1]), z = num(c[2], 0);
@@ -1240,6 +1614,7 @@ async function renderRun(app, slug) {
       });
       ctx.strokeStyle = '#8a99aa'; ctx.strokeRect(pad * 0.6, pad * 0.6, W - pad * 1.2, H - pad * 1.2);
       drawWellCircle2D(ctx, X(0), Y(0), Math.abs(X(Rwell) - X(0)), Math.abs(Y(0) - Y(Rwell)), { fill: true, stroke: false });
+      if (cytokineOverlayEnabled() && playerFieldData) drawFieldHeatmap2D(ctx, playerFieldData, playerFieldSelection(), X, Y, 0.6);
       cells.forEach(c => {
         const x = num(c[0]), y = num(c[1]);
         if (!Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -1260,6 +1635,7 @@ async function renderRun(app, slug) {
     currentK = k;
     $('#scrub').value = k;
     $('#frameDisplay').textContent = 'Frame ' + (k + 1) + ' / ' + steps.length + ' · step ' + k + ' · t = ' + fmt(steps[k]) + ' h';
+    requestPlayerField();
     if (frameCache.has(k)) { currentFrame = frameCache.get(k); drawSnapshot(currentFrame); return; }
     try {
       const frame = await fetchJSON('/api/runs/' + enc(slug) + '/frame/' + k);
@@ -1302,6 +1678,19 @@ async function renderRun(app, slug) {
   $('#concSelect').addEventListener('change', () => { if (currentFrame) drawSnapshot(currentFrame); });
   $('#focalSlider').addEventListener('input', e => {
     $('#focalVal').textContent = e.target.value + ' µm';
+    requestPlayerField();
+    if (currentFrame) drawSnapshot(currentFrame);
+  });
+  const cytoToggleEl = $('#cytokineOverlayToggle');
+  if (cytoToggleEl) cytoToggleEl.addEventListener('change', () => {
+    if (cytoToggleEl.checked) playerFieldFailed.clear();
+    updatePlayerFieldLegend();
+    if (cytoToggleEl.checked) requestPlayerField();
+    if (currentFrame) drawSnapshot(currentFrame);
+  });
+  const playerFieldSelEl = $('#playerFieldSignal');
+  if (playerFieldSelEl) playerFieldSelEl.addEventListener('change', () => {
+    updatePlayerFieldLegend();
     if (currentFrame) drawSnapshot(currentFrame);
   });
   attachDragRotate($('#snapCanvas'), playerRot, () => playerIs3D, () => { if (currentFrame) drawSnapshot(currentFrame); });

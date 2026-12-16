@@ -633,6 +633,22 @@ class Handler(BaseHTTPRequestHandler):
                     return self._err(404, "file not found")
                 data = open(p, "rb").read(2 * 1024 * 1024)
                 return self._send(200, data, "text/plain; charset=utf-8")
+            if path == "/api/signals":
+                return self._json(DEFAULT_SIGNALS)
+            m = re.match(r"^/api/runs/([^/]+)/field$", path)
+            if m:
+                slug = m.group(1)
+                qs = urllib.parse.parse_qs(u.query)
+                try:
+                    z = float(qs.get("z", ["0"])[0])
+                    t_h = float(qs.get("t", ["0"])[0])
+                    res = int(float(qs.get("res", ["61"])[0]))
+                except (TypeError, ValueError):
+                    return self._err(400, "bad z/t/res")
+                out = _run_field(slug, z, t_h, res) if slug_ok(slug) else None
+                if not out:
+                    return self._err(404, "no field for run")
+                return self._json(out)
             if path == "/api/curves/presets":
                 return self._json(CURVE_PRESETS)
             if path == "/api/treatments/presets":
@@ -672,6 +688,19 @@ class Handler(BaseHTTPRequestHandler):
                 with open(p, "w") as f:
                     f.write(content)
                 return self._json({"ok": True, "path": f"data/models/{fname}"})
+            if path == "/api/field/preview":
+                body = self._read_json()
+                pts = body.get("points", [])
+                signals = body.get("signals") or DEFAULT_SIGNALS
+                dim = int(body.get("dim", 2))
+                domain_um = float(body.get("domain_um", 600.0))
+                dens = body.get("density")
+                if dens is None and body.get("n_founders") is not None:
+                    vol = (4.0 / 3.0) * 3.141592653589793 * (domain_um / 2) ** 3 if dim == 3 else 3.141592653589793 * (domain_um / 2) ** 2
+                    dens = max(float(body["n_founders"]), 1.0) / vol
+                out = compute_fields(pts, signals, float(body.get("z", 0)), dens if dens is not None else 1.0 / (11.0 ** dim),
+                                     dim=dim, domain_um=domain_um, res=int(body.get("res", 61)))
+                return self._json(out)
             if path == "/api/jobs":
                 body = self._read_json()
                 # disk guard: total jobs area cap
@@ -758,6 +787,151 @@ def model_species():
                 if names:
                     return names
     return ["cMyc", "Bcl2c", "BclxL", "Mcl1", "RelAnp50n", "cRelnp50n", "RelBnp52n", "CPARP", "cCytoC"]
+
+
+DEFAULT_SIGNALS = [
+    {"name": "CD40", "source": "Tfh", "amplitude": 1.0, "lambda_um": 15.0, "weight_nik": 1.0, "contact": True},
+    {"name": "BAFF", "source": "FDC", "amplitude": 0.5, "lambda_um": 200.0, "weight_nik": 0.3, "contact": False},
+]
+
+
+def _field_grid(sources, amp, lam_eff, cutoff, xs, ys, z):
+    """Mirror of spatial.jl nik_level per-signal field on a z-slice grid."""
+    import math as _m
+    nx, ny = len(xs), len(ys)
+    grid = [[0.0] * nx for _ in range(ny)]
+    if nx < 2 or ny < 2:
+        return grid
+    dx = xs[1] - xs[0]
+    dy = ys[1] - ys[0]
+    c2 = cutoff * cutoff
+    for sx, sy, sz in sources:
+        dz2 = (z - sz) ** 2
+        if dz2 > c2:
+            continue
+        r = _m.sqrt(c2 - dz2)
+        ix0 = max(0, int((sx - r - xs[0]) / dx))
+        ix1 = min(nx - 1, int((sx + r - xs[0]) / dx) + 1)
+        iy0 = max(0, int((sy - r - ys[0]) / dy))
+        iy1 = min(ny - 1, int((sy + r - ys[0]) / dy) + 1)
+        for iy in range(iy0, iy1 + 1):
+            ddy = ys[iy] - sy
+            row = grid[iy]
+            base = ddy * ddy + dz2
+            for ix in range(ix0, ix1 + 1):
+                ddx = xs[ix] - sx
+                d2 = ddx * ddx + base
+                if d2 <= c2:
+                    row[ix] += amp * _m.exp(-_m.sqrt(d2) / lam_eff)
+    return grid
+
+
+def compute_fields(points, signals, z, density, dim=2, domain_um=600.0, res=61, pitch=11.0):
+    """points: [[x,y,z,type]...]; returns dict with grids per signal contribution + combined dose."""
+    import math as _m
+    res = max(5, min(int(res), 121))
+    R = domain_um / 2.0
+    xs = [-R + 2 * R * i / (res - 1) for i in range(res)]
+    ys = [-R + 2 * R * i / (res - 1) for i in range(res)]
+    rho_ref = 1.0 / (pitch ** dim)
+    density = max(float(density or 0.0), 1e-12)
+    by_type = {}
+    for p in points:
+        by_type.setdefault(str(p[3]), []).append((float(p[0]), float(p[1]), float(p[2]) if len(p) > 2 else 0.0))
+    fields = {}
+    surv = [[1.0] * res for _ in range(res)]
+    lam_eff_map = {}
+    for sig in signals:
+        lam0 = float(sig["lambda_um"]); amp = float(sig.get("amplitude", 1.0))
+        w = float(sig.get("weight_nik", 0.0))
+        if w == 0:
+            continue
+        contact = bool(sig.get("contact", False))
+        lam_eff = lam0 if contact else lam0 * _m.sqrt(rho_ref / density)
+        cutoff = 2.5 * lam0 if contact else 3.0 * lam_eff
+        lam_eff_map[sig["name"]] = lam_eff
+        raw = _field_grid(by_type.get(str(sig["source"]), []), amp, lam_eff, cutoff, xs, ys, float(z))
+        contrib = [[min(1.0, max(0.0, w * (v / (1.0 + v)))) for v in row] for row in raw]
+        fields[sig["name"]] = [[round(v, 4) for v in row] for row in contrib]
+        for iy in range(res):
+            srow, crow = surv[iy], contrib[iy]
+            for ix in range(res):
+                srow[ix] *= (1.0 - crow[ix])
+    dose = [[round(1.0 - surv[iy][ix], 4) for ix in range(res)] for iy in range(res)]
+    return {"xs": xs, "ys": ys, "z": float(z), "fields": fields, "dose": dose,
+            "lambda_eff": lam_eff_map, "density": density}
+
+
+_field_cache = {}
+
+
+def _run_field(slug, z, t_h, res=61):
+    key = (slug, round(float(z), 1), None if t_h is None else round(float(t_h), 1), int(res))
+    if key in _field_cache:
+        return _field_cache[key]
+    rdir = os.path.join(RESULTS_DIR, slug)
+    tpath = os.path.join(rdir, "template.csv")
+    spath = os.path.join(rdir, "signals.csv")
+    _mp = os.path.join(rdir, "metadata.json")
+    _src = None
+    if os.path.isfile(_mp):
+        try:
+            _src = json.load(open(_mp)).get("source")
+        except Exception:
+            _src = None
+    if _src and not os.path.isfile(tpath):
+        tpath = os.path.join(_src, "template.csv")
+    if _src and not os.path.isfile(spath):
+        spath = os.path.join(_src, "signals.csv")
+    if not (slug_ok(slug) and os.path.isfile(tpath) and os.path.isfile(spath)):
+        return None
+    points = []
+    with open(tpath, newline="") as f:
+        for row in csv.DictReader(f):
+            points.append([float(row["x_um"]), float(row["y_um"]), float(row.get("z_um") or 0), row["type"]])
+    signals = []
+    nik_scale = 1.0
+    with open(spath, newline="") as f:
+        for row in csv.DictReader(f):
+            if row["name"].startswith("TREATMENT_"):
+                if row["name"] == "TREATMENT_NIK_SCALE":
+                    try:
+                        nik_scale = float(row["amplitude"])
+                    except (TypeError, ValueError):
+                        pass
+                continue
+            signals.append({"name": row["name"], "source": row["source"],
+                            "amplitude": float(row["amplitude"]), "lambda_um": float(row["lambda_um"]),
+                            "weight_nik": float(row["weight_nik"]), "contact": row["contact"] in ("true", "True", "1")})
+    meta = {}
+    mp = os.path.join(rdir, "metadata.json")
+    if os.path.isfile(mp):
+        meta = json.load(open(mp))
+    dim = int(meta.get("dim", 3 if any(abs(p[2]) > 1e-9 for p in points) else 2))
+    domain_um = float(meta.get("domain_um", 600.0))
+    # density at time t_h from summary (mirror engine domain volume/area)
+    dens = None
+    summ = os.path.join(rdir, "summary.csv")
+    if t_h is not None and os.path.isfile(summ):
+        vol = (4.0 / 3.0) * 3.141592653589793 * (domain_um / 2) ** 3 if dim == 3 else 3.141592653589793 * (domain_um / 2) ** 2
+        best = None
+        with open(summ, newline="") as f:
+            for row in csv.DictReader(f):
+                if float(row["time_h"]) <= float(t_h):
+                    best = float(row["n_tumour"])
+                else:
+                    break
+        if best is not None:
+            dens = max(best, 1.0) / vol
+    if dens is None:
+        dens = 1.0 / (11.0 ** dim)
+    out = compute_fields(points, signals, z, dens, dim=dim, domain_um=domain_um, res=res)
+    out["nik_scale"] = nik_scale
+    out["dim"] = dim
+    if len(_field_cache) > 64:
+        _field_cache.clear()
+    _field_cache[key] = out
+    return out
 
 
 def arrangements():
