@@ -2812,7 +2812,10 @@ async function renderRun(app, slug) {
       '<div id="snapBody" class="hidden-section">' +
         '<div class="player-controls">' +
           '<button type="button" id="playBtn" class="primary">Play</button>' +
-          '<span id="bufferStatus" class="buffer-status" aria-live="polite"></span>' +
+          '<span id="bufferWrap" class="buffer-wrap" aria-live="polite">' +
+            '<span id="bufferStatus" class="buffer-status"></span>' +
+            '<span class="buffer-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="bufferFill" class="buffer-fill" style="width:0%"></span></span>' +
+          '</span>' +
           '<button type="button" id="prevBtn">Previous</button><button type="button" id="nextBtn">Next</button>' +
           '<span class="scrub"><input type="range" id="scrub" min="0" max="0" value="0" aria-label="Frame scrubber"></span>' +
           '<span class="frame-display" id="frameDisplay">—</span>' +
@@ -3158,19 +3161,80 @@ async function renderRun(app, slug) {
     else if (computing) el.textContent = concLegendBaseText() + ' (computing…)';
     else el.textContent = concLegendBaseText();
   }
-  function updateBufferStatus() {
+  function bufferUIShow(text, frac) {
+    const wrap = $('#bufferWrap');
+    if (!wrap) return;
+    wrap.classList.add('active');
     const el = $('#bufferStatus');
-    if (!el) return;
-    const total = steps.length;
-    if (total <= 1) { el.textContent = ''; return; }
-    const needWanted = Math.min(10, Math.max(1, Math.ceil(total * 0.5)));
-    const need = Math.min(needWanted, total - 1 - currentK);
-    if (need <= 0) { el.textContent = ''; return; }
-    let ahead = 0;
-    for (let i = 1; i <= need; i++) if (frameCache.has(currentK + i)) ahead++;
-    if (ahead >= need) { el.textContent = ''; return; }
-    if (!playing && !awaitingInitialBuffer && !prefetchRunning) { el.textContent = ''; return; }
-    el.textContent = 'Buffering… ' + Math.round((ahead / need) * 100) + '%';
+    if (el) el.textContent = text || '';
+    const pct = Math.round(clamp(frac || 0, 0, 1) * 100);
+    const fill = $('#bufferFill');
+    if (fill) fill.style.width = pct.toFixed(1) + '%';
+    const track = wrap.querySelector('.buffer-track');
+    if (track) track.setAttribute('aria-valuenow', String(pct));
+  }
+  function bufferUIHide() {
+    const wrap = $('#bufferWrap');
+    if (wrap) wrap.classList.remove('active');
+    const el = $('#bufferStatus');
+    if (el) el.textContent = '';
+    const fill = $('#bufferFill');
+    if (fill) fill.style.width = '0%';
+  }
+  /* lookahead prefetch no longer drives the visible buffer state: Play buffers the whole movie. */
+  function updateBufferStatus() { /* no-op: buffer UI is managed by bufferWholeMovie/startPlay */ }
+  function movieFullyBuffered() {
+    const N = steps.length;
+    const overlay = cytokineOverlayEnabled();
+    const useZ = runIs3D || playerIs3D;
+    const z = useZ ? Math.round(num(($('#focalSlider') || {}).value, 0)) : 0;
+    for (let k = 0; k < N; k++) {
+      if (!frameCache.has(k)) return false;
+      if (overlay) {
+        const key = k + '|' + z;
+        if (!playerFieldCache.has(key) && !playerFieldFailed.has(key)) return false;
+      }
+    }
+    return true;
+  }
+  /* Fetch every frame (and every cytokine-field slice when the overlay is on) before
+     playback starts, reporting progress; abort if the user stops / leaves the page. */
+  async function bufferWholeMovie(myStartToken, myGen, onProgress) {
+    const N = steps.length;
+    const overlay = cytokineOverlayEnabled();
+    const useZ = runIs3D || playerIs3D;
+    const z = useZ ? Math.round(num(($('#focalSlider') || {}).value, 0)) : 0;
+    const total = N + (overlay ? N : 0);
+    let done = 0;
+    const aborted = () => myStartToken !== playStartToken || myGen !== playerRenderGeneration;
+    for (let k = 0; k < N; k++) {
+      if (aborted()) return false;
+      if (!frameCache.has(k)) {
+        try {
+          const frame = await fetchJSON('/api/runs/' + enc(slug) + '/frame/' + k);
+          if (aborted()) return false;
+          frameCache.set(k, frame);
+        } catch (e) { /* leave for loadFrame to surface */ }
+      }
+      done++;
+      if (overlay) {
+        const key = k + '|' + z;
+        if (!playerFieldCache.has(key) && !playerFieldFailed.has(key)) {
+          try {
+            const fd = await fetchJSON('/api/runs/' + enc(slug) + '/field?z=' + enc(z) + '&t=' + enc(steps[k]) + '&res=61');
+            if (aborted()) return false;
+            playerFieldCache.set(key, fd);
+            while (playerFieldCache.size > 1024) playerFieldCache.delete(playerFieldCache.keys().next().value);
+          } catch (e) {
+            playerFieldFailed.add(key);
+            if (playerFieldFailed.size > 512) playerFieldFailed.clear();
+          }
+        }
+        done++;
+      }
+      if (onProgress) onProgress(done, total, k + 1, N);
+    }
+    return !aborted();
   }
   function prefetchRange(fromK, toK) {
     const total = steps.length;
@@ -3589,7 +3653,7 @@ async function renderRun(app, slug) {
     if (playTimer !== null) { clearInterval(playTimer); playTimer = null; }
     const b = $('#playBtn');
     if (b) b.textContent = 'Play';
-    updateBufferStatus();
+    bufferUIHide();
   }
   async function startPlay() {
     stopPlay();
@@ -3598,22 +3662,25 @@ async function renderRun(app, slug) {
     playing = true;
     const b = $('#playBtn');
     if (b) b.textContent = 'Pause';
-    awaitingInitialBuffer = true;
-    const chain = kickLookaheadPrefetch();
-    updateBufferStatus();
-    try { await chain; } catch (err) { /* prefetch already swallows fetch errors; interval still starts */ }
-    if (myStartToken !== playStartToken || myGen !== playerRenderGeneration) return;
-    awaitingInitialBuffer = false;
-    if (!playing) return;
+    /* Buffer the ENTIRE movie (frames, plus cytokine field slices when the overlay is
+       on) with a progress bar before playback begins. Playback then runs from memory. */
+    if (!movieFullyBuffered()) {
+      bufferUIShow('Buffering movie… 0%', 0);
+      const ok = await bufferWholeMovie(myStartToken, myGen, (done, total) => {
+        const frac = done / Math.max(1, total);
+        bufferUIShow((done >= total ? 'Buffered — starting…' : 'Buffering movie… ' + Math.round(frac * 100) + '%'), frac);
+      });
+      if (!ok || myStartToken !== playStartToken || myGen !== playerRenderGeneration) { bufferUIHide(); return; }
+    }
+    if (!playing) { bufferUIHide(); return; }
+    bufferUIHide();
     if (playTimer !== null) { clearInterval(playTimer); playTimer = null; }
     const speed = num($('#speedSel').value, 1) || 1;
     const interval = Math.max(30, Math.round(140 / speed));
     playTimer = trackTimer(setInterval(() => {
       const next = currentK >= steps.length - 1 ? 0 : currentK + 1;
       loadFrame(next);
-      kickLookaheadPrefetch();
     }, interval));
-    updateBufferStatus();
   }
   const EXPORT_FORMATS = {
     'webm-vp9': { label: 'WebM (VP9)', ext: 'webm', mimes: ['video/webm;codecs=vp9', 'video/webm'] },
