@@ -461,11 +461,24 @@ function drawChart(canvas, series, opts) {
   const plotW = Math.max(10, cssW - padL - padR), plotH = Math.max(10, cssH - padT - padB);
   const vis = (series || []).filter(s => s && s.visible !== false && Array.isArray(s.points) && s.points.length);
   let xMin = Infinity, xMax = -Infinity, yMin = Infinity, yMax = -Infinity;
-  vis.forEach(s => s.points.forEach(p => {
+  vis.forEach(s => s.points.forEach((p, i) => {
     if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) return;
     xMin = Math.min(xMin, p[0]); xMax = Math.max(xMax, p[0]);
     const yv = opts.logY ? (p[1] > 0 ? Math.log10(p[1]) : null) : p[1];
     if (yv !== null && Number.isFinite(yv)) { yMin = Math.min(yMin, yv); yMax = Math.max(yMax, yv); }
+    /* mean ± SD band bounds participate in the y-range so the ribbon is never clipped */
+    const b = Array.isArray(s.band) ? s.band[i] : null;
+    if (b) {
+      const lo = Number(b[0]), hi = Number(b[1]);
+      if (Number.isFinite(lo) && Number.isFinite(hi)) {
+        if (opts.logY) {
+          if (hi > 0) { const lh = Math.log10(hi); yMin = Math.min(yMin, lh); yMax = Math.max(yMax, lh); }
+          if (lo > 0) { const ll = Math.log10(lo); yMin = Math.min(yMin, ll); yMax = Math.max(yMax, ll); }
+        } else {
+          yMin = Math.min(yMin, lo); yMax = Math.max(yMax, hi);
+        }
+      }
+    }
   }));
   ctx.strokeStyle = '#b9c4d0'; ctx.fillStyle = '#5d6b7a'; ctx.lineWidth = 1;
   if (!Number.isFinite(xMin)) {
@@ -604,7 +617,7 @@ function chartToSVG(seriesArr, opts) {
   let xMin = Infinity, xMax = -Infinity, yMin = Infinity, yMax = -Infinity;
   allSeries.forEach(s => {
     if (!Array.isArray(s.points)) return;
-    s.points.forEach(p => {
+    s.points.forEach((p, i) => {
       if (!p) return;
       const x = Number(p[0]), y = Number(p[1]);
       if (!Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -613,6 +626,19 @@ function chartToSVG(seriesArr, opts) {
         if (y > 0) { const ly = Math.log10(y); yMin = Math.min(yMin, ly); yMax = Math.max(yMax, ly); }
       } else {
         yMin = Math.min(yMin, y); yMax = Math.max(yMax, y);
+      }
+      /* include mean ± SD band bounds so the ribbon is not clipped */
+      const b = Array.isArray(s.band) ? s.band[i] : null;
+      if (b) {
+        const lo = Number(b[0]), hi = Number(b[1]);
+        if (Number.isFinite(lo) && Number.isFinite(hi)) {
+          if (logY) {
+            if (hi > 0) { const lh = Math.log10(hi); yMin = Math.min(yMin, lh); yMax = Math.max(yMax, lh); }
+            if (lo > 0) { const ll = Math.log10(lo); yMin = Math.min(yMin, ll); yMax = Math.max(yMax, ll); }
+          } else {
+            yMin = Math.min(yMin, lo); yMax = Math.max(yMax, hi);
+          }
+        }
       }
     });
   });
