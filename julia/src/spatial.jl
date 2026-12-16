@@ -106,6 +106,13 @@ println("RUNDIR = ", RUNDIR, " (core FileName dir: ", FileName, ")")
 # NOTE: core_setup's prepareForSim writes its model files under FileName (cell-4 name in
 # SPATIAL_OUTDIR). We call it with a single dummy condition to build the combined model,
 # indexes, InitConds and sparse ODE functions; spatial cells then use those directly.
+# APP-COPY PATCH: optional custom callbacks (switch/division/death) from the web app custom-model editor.
+global CBK_HAS_DIVISION = false
+const CBK_CUSTOM = haskey(ENV, "BCELL_CALLBACKS_FILE") && isfile(get(ENV, "BCELL_CALLBACKS_FILE", ""))
+if CBK_CUSTOM
+    include(ENV["BCELL_CALLBACKS_FILE"])
+    println("custom callbacks loaded: ", get(ENV, "BCELL_CALLBACKS_FILE", ""))
+end
 prepareForSim(SimName, ["spatial"], [["k1_MYD88SELFACTIVATION-TLR"]], [[0.0]])
 const TC_ALG = make_strategyA_solver(tcSolverAlg; autodiff = useAutodiff)
 const SS_ALG = make_strategyA_solver(ssSolverAlg; autodiff = useAutodiff)
@@ -421,7 +428,12 @@ function spatial_callbacks(tbirth::Float64, allow_division::Bool)
             terminate!(integrator)
         end
     end
-    cb2 = ContinuousCallback(conditionCdh, affectCdh_sp, nothing, save_positions = (false, false))  # NEW: see cb above
+    # APP-COPY PATCH: custom division callback (if supplied) replaces the internal closure, keeping the 60-min birth guard.
+    affectCdh_use = CBK_HAS_DIVISION ? function (integrator)
+        (integrator.t - tbirth) < 60.0 && return
+        affectCdh!(integrator)
+    end : affectCdh_sp
+    cb2 = ContinuousCallback(conditionCdh, affectCdh_use, nothing, save_positions = (false, false))  # NEW: see cb above
     cb3 = ContinuousCallback(conditionCPARP, affectCPARP!, nothing, save_positions = (false, false))  # NEW: see cb above
     if get(ENV, "SPATIAL_RB_CONTINUOUS", "0") != "1"  # DEFAULT: Rb switch via DiscreteCallbacks (Bool conditions; flat RSS, dynamics match continuous — see rb_continuous_vs_discrete.png). Set SPATIAL_RB_CONTINUOUS=1 for core continuous Rb.
         _rb(u) = (u[indexOfRb] + u[indexOfE2FRb] + u[indexOfpE2FRb]) /

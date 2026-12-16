@@ -146,8 +146,12 @@ def load_frames(slug):
                         concs.append(None if (x is None or x != x or x in (float("inf"), float("-inf"))) else x)
                     except (ValueError, TypeError):
                         concs.append(None)
+                try:
+                    cell_id = int(float(row.get("id") or 0))
+                except (TypeError, ValueError):
+                    cell_id = 0
                 cell = [float(row["x"]), float(row["y"]), float(row.get("z") or 0),
-                        int(float(row["gen"])), types.index(typ)] + concs
+                        int(float(row["gen"])), types.index(typ)] + concs + [cell_id]
                 steps_map.setdefault(th, []).append(cell)
         steps = sorted(steps_map)
         dim3 = any(abs(c[2]) > 1e-9 for fr in steps_map.values() for c in fr)
@@ -331,11 +335,15 @@ def run_job(job_id):
     _model_manifest = None
     _model_dir = None
     if _model_id and _model_id != "tf7-combined":
-        _model_dir, _model_manifest = stage_custom_model(_model_id, jobdir)
+        _model_dir, _model_manifest, _cbk_path = stage_custom_model(_model_id, jobdir)
         if _model_manifest:
             env["BCELL_MODEL_MODULES_DIR"] = _model_dir
             env["BCELL_MODEL_MODULES"] = ",".join(_model_manifest.get("modules", []))
             env["BCELL_MODEL_LINKING"] = _model_manifest.get("linking", "linking2023")
+        if _cbk_path:
+            env["BCELL_CALLBACKS_FILE"] = _cbk_path
+            if "switch" in (_model_manifest.get("callbacks") or {}):
+                env["SPATIAL_RB_CONTINUOUS"] = "1"  # custom Rb switch needs the continuous-callback path
     if spec.get("mode") == "spatial":
         cfg_path = build_spatial_config(spec, jobdir, job_id, outdir)
         cmd = [JULIA_BIN, f"--project={JULIA_DIR}", os.path.join(JULIA_DIR, "src", "spatial.jl"), cfg_path]
@@ -638,7 +646,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not slug_ok(slug) or not os.path.isfile(p):
                     return self._err(404, "file not found")
                 return self._send(200, open(p, "rb").read(), "application/octet-stream", filename=name)
-            if path == "/api/model/parameters":
+            if path in ("/api/model/parameters", "/api/model/parameters/context"):
+                _qs = urllib.parse.parse_qs(u.query)
+                if "context" in _qs or path.endswith("/context"):
+                    return self._json(parameter_context(_qs.get("model_id", ["tf7-combined"])[0] or "tf7-combined"))
                 return self._json(model_parameters())
             if path == "/api/model/species":
                 return self._json(model_species())
@@ -799,6 +810,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._err(400, f"invalid linking module name: {link_name!r}")
                 if not _files_ok(linking):
                     return self._err(400, "linking module: reactions, rate_laws and parameters files are all required")
+                cbks, cbk_err = validate_callbacks(body.get("callbacks"))
+                if cbk_err:
+                    return self._err(400, cbk_err)
                 mid = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "model"
                 base_id, suffix = mid, 2
                 while os.path.isdir(os.path.join(MODELS_DIR, mid)):
@@ -817,6 +831,8 @@ class Handler(BaseHTTPRequestHandler):
                             "modules": [str(m["name"]).strip() for m in modules],
                             "linking": link_name,
                             "created": time.strftime("%Y-%m-%dT%H:%M:%S")}
+                if cbks:
+                    manifest["callbacks"] = cbks
                 with open(os.path.join(mdir, "manifest.json"), "w") as f:
                     json.dump(manifest, f, indent=1)
                 return self._json(manifest)
@@ -891,6 +907,122 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "deleted": mid})
             return self._err(404, "unknown custom model")
         return self._err(404, "not found")
+
+
+_param_context_cache = {}
+
+
+def parameter_context(model_id="tf7-combined"):
+    """All combined-model parameters with the reaction(s) each participates in."""
+    if model_id in _param_context_cache:
+        return _param_context_cache[model_id]
+    if model_id and model_id != "tf7-combined":
+        man = get_model(model_id)
+        if not man:
+            return []
+        base = os.path.join(MODELS_DIR, model_id)
+        modules = [(m, m) for m in man.get("modules", [])]
+        modules.append((man.get("linking", "linking2023"), "linking"))
+    else:
+        base = os.path.join(JULIA_DIR, "multiscaleModel_TF7_fast", "moduleDefinitionFiles")
+        modules = [(m, m) for m in ["TLR", "BCR", "NFkB-new", "cellCycle", "apoptosis-new", "differentiation"]]
+        modules.append(("linking2023", "linking"))
+    params = {}
+    for mod, suffix in modules:
+        pfile = os.path.join(base, mod, "parameters.csv")
+        if os.path.isfile(pfile):
+            with open(pfile, newline="", encoding="utf-8-sig") as f:
+                for row in csv.DictReader(f):
+                    pname = (row.get("parameter") or "").strip()
+                    if not pname:
+                        continue
+                    try:
+                        val = float(row.get("value", "nan"))
+                    except (TypeError, ValueError):
+                        val = row.get("value")
+                    try:
+                        dist = int(float(row.get("distribute", 0) or 0))
+                    except (TypeError, ValueError):
+                        dist = 0
+                    params[f"{pname}-{suffix}"] = {"name": f"{pname}-{suffix}", "value": val,
+                                                    "distribute": dist, "module": mod, "reactions": []}
+        rfile = os.path.join(base, mod, "reactions.csv")
+        if os.path.isfile(rfile):
+            with open(rfile, newline="", encoding="utf-8-sig") as f:
+                for row in csv.DictReader(f):
+                    plist = (row.get("Parameters") or "").strip()
+                    if not plist:
+                        continue
+                    rx = {"module": mod, "substrate": (row.get("Substrate") or "").strip(),
+                          "products": (row.get("Products") or "").strip(),
+                          "kinetic_law": (row.get("Kinetic Law") or "").strip(),
+                          "modifiers": (row.get("Modifiers") or "").strip()}
+                    for tok in plist.split():
+                        cname = f"{tok}-{suffix}"
+                        if cname in params:
+                            params[cname]["reactions"].append(rx)
+    out = sorted(params.values(), key=lambda r: r["name"])
+    _param_context_cache[model_id] = out
+    return out
+
+
+CALLBACK_ROLES = {
+    "switch": (("condition", "affect_up", "affect_down"), ("condition", "affect!", "affectNeg!")),
+    "division": (("condition", "affect"), ("conditionCdh", "affectCdh!")),
+    "death": (("condition", "affect"), ("conditionCPARP", "affectCPARP!")),
+}
+_CALLBACK_BANNED = ("include(", "eval(", "run(", "download(", "open(", "rm(", "mv(", "cp(", "mkpath(", "`", "parse(")
+
+
+def validate_callbacks(cb):
+    if cb is None:
+        return None, None
+    if not isinstance(cb, dict):
+        return None, "callbacks must be an object"
+    out = {}
+    for role, (fields, _fns) in CALLBACK_ROLES.items():
+        if role not in cb or cb.get(role) is None:
+            continue
+        spec = cb[role]
+        if not isinstance(spec, dict):
+            return None, f"callbacks.{role} must be an object"
+        clean = {}
+        for fld in fields:
+            v = spec.get(fld)
+            if not isinstance(v, str) or not v.strip():
+                return None, f"callbacks.{role}.{fld} is required and must be non-empty Julia code"
+            if len(v) > 8000:
+                return None, f"callbacks.{role}.{fld} is too long (max 8000 chars)"
+            low = v.lower()
+            if any(b in low for b in _CALLBACK_BANNED):
+                return None, f"callbacks.{role}.{fld} contains a disallowed construct"
+            clean[fld] = v
+        out[role] = clean
+    return out, None
+
+
+def make_callbacks_file(callbacks, path):
+    lines = ["# Generated from custom model definition (web app). Roles present override core defaults.",
+             "# Condition scope: u (state vector), t, integrator. Affect scope: integrator (use integrator.u / integrator.uprev).",
+             "# Species index globals from the core model are available (indexOfRb, indexOfCdh1, indexOfCPARP, indexOfMass, ...).",
+             "cbk_idx(name) = findfirst(==(String(name)), syms)"]
+    if "switch" in callbacks:
+        s = callbacks["switch"]
+        lines += ["", "function condition(u, t, integrator)", s["condition"], "end",
+                  "function affect!(integrator)", s["affect_up"], "end",
+                  "function affectNeg!(integrator)", s["affect_down"], "end"]
+    if "division" in callbacks:
+        s = callbacks["division"]
+        lines += ["", "global CBK_HAS_DIVISION = true",
+                  "function conditionCdh(u, t, integrator)", s["condition"], "end",
+                  "function affectCdh!(integrator)", s["affect"], "end"]
+    if "death" in callbacks:
+        s = callbacks["death"]
+        lines += ["", "function conditionCPARP(u, t, integrator)", s["condition"], "end",
+                  "function affectCPARP!(integrator)", s["affect"], "end"]
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return path
 
 
 def model_parameters():
@@ -1128,7 +1260,7 @@ def stage_custom_model(model_id, jobdir):
     mdir = os.path.join(MODELS_DIR, str(model_id))
     mp = os.path.join(mdir, "manifest.json")
     if not os.path.isfile(mp):
-        return None, None
+        return None, None, None
     manifest = json.load(open(mp))
     dst = os.path.join(jobdir, "moduleDefinitionFiles")
     os.makedirs(dst, exist_ok=True)
@@ -1136,7 +1268,10 @@ def stage_custom_model(model_id, jobdir):
         src = os.path.join(mdir, mod)
         if os.path.isdir(src):
             shutil.copytree(src, os.path.join(dst, mod), dirs_exist_ok=True)
-    return dst, manifest
+    cbk_path = None
+    if manifest.get("callbacks"):
+        cbk_path = make_callbacks_file(manifest["callbacks"], os.path.join(jobdir, "custom_callbacks.jl"))
+    return dst, manifest, cbk_path
 
 
 def arrangements():

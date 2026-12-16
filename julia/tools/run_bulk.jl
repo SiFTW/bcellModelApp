@@ -237,6 +237,14 @@ include(joinpath(@__DIR__, "..", "core_setup.jl"))
 global maxGens = CFG_MAX_GENS          # spatial override pattern
 global maxTimeTC = CFG_DURATION_H * 60.0
 global divCV = CFG_DIVCV
+# APP-COPY PATCH: optional custom callbacks (switch/division/death) from the web app custom-model editor.
+global CBK_HAS_DIVISION = false
+const CBK_CUSTOM = haskey(ENV, "BCELL_CALLBACKS_FILE") && isfile(get(ENV, "BCELL_CALLBACKS_FILE", ""))
+if CBK_CUSTOM
+    include(ENV["BCELL_CALLBACKS_FILE"])
+    println("custom callbacks loaded: ", get(ENV, "BCELL_CALLBACKS_FILE", ""))
+    flush(stdout)
+end
 prepareForSim(SimName, ["bulk"], [["k1_MYD88SELFACTIVATION-TLR"]], [[0.0]])
 const TC_ALG = make_strategyA_solver(tcSolverAlg; autodiff = useAutodiff)
 
@@ -302,7 +310,12 @@ function bulk_callbacks(tbirth::Float64, allow_division::Bool)
             terminate!(integrator)
         end
     end
-    cbCdh = ContinuousCallback(conditionCdh, affectCdh_bulk, nothing, save_positions = (false, false))
+    # APP-COPY PATCH: custom division callback (if supplied) replaces the internal closure, keeping the 60-min birth guard.
+    affectCdh_use = CBK_HAS_DIVISION ? function (integrator)
+        (integrator.t - tbirth) < 60.0 && return
+        affectCdh!(integrator)
+    end : affectCdh_bulk
+    cbCdh = ContinuousCallback(conditionCdh, affectCdh_use, nothing, save_positions = (false, false))
     cbCPARP = ContinuousCallback(conditionCPARP, affectCPARP!, nothing, save_positions = (false, false))
     return CallbackSet(cbRb, cbCdh, cbCPARP)
 end

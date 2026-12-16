@@ -93,6 +93,25 @@ function modelInfoText(model) {
   const linking = modelLinkingName(model);
   return 'Modules: ' + (mods.length ? mods.join(', ') : '—') + ' · Linking: ' + (linking || '—');
 }
+function callbackRoleList(callbacks) {
+  if (!callbacks) return [];
+  let roles = [];
+  if (Array.isArray(callbacks)) {
+    callbacks.forEach(c => {
+      if (typeof c === 'string') roles.push(c);
+      else if (c && typeof c === 'object') roles.push(c.role || c.name || c.id || '');
+    });
+  } else if (typeof callbacks === 'string') {
+    roles = callbacks.split(',').map(s => s.trim()).filter(Boolean);
+  } else if (typeof callbacks === 'object') {
+    Object.keys(callbacks).forEach(k => {
+      const v = callbacks[k];
+      if (v !== false && v !== null && v !== undefined) roles.push(k);
+    });
+  }
+  roles = roles.filter(Boolean);
+  return roles.filter((r, i) => roles.indexOf(r) === i);
+}
 function modelOptionId(model) {
   if (!model) return '';
   if (model.id !== undefined && model.id !== null && model.id !== '') return String(model.id);
@@ -618,6 +637,7 @@ async function router() {
 
 /* ---------- 1. Home / run builder ---------- */
 let cacheParams = null, cacheCurves = null, cacheTreatments = [], cacheArrangements = [], cacheSpeciesNames = null;
+let paramContextCache = {}, paramContextPromises = {};
 const DEFAULT_STORED_SPECIES = ['cMyc', 'Bcl2c', 'BclxL', 'Mcl1', 'RelAnp50n', 'cRelnp50n', 'RelBnp52n', 'CPARP'];
 const FALLBACK_CURVES = {
   TLR: { none: { SS: [[0, 0]], TC: [[0, 0]] } },
@@ -660,6 +680,27 @@ async function renderHome(app) {
   const customPoints = [];
   const editors = {};
   const previewRot = { az: -35, el: 25 };
+  const presetPreviewRot = { az: -35, el: 25 };
+  const CALLBACK_DEFAULTS = {
+    switch: {
+      condition: 'num = u[indexOfRb] + u[indexOfE2FRb] + u[indexOfpE2FRb]\nnum / (num + u[indexOfHypoPRb]) - 0.8',
+      affect_up: 'integrator.u[indexOfSwitch] = 0',
+      affect_down: 'integrator.u[indexOfSwitch] = 1'
+    },
+    division: {
+      condition: 'u[indexOfCdh1] - 0.2',
+      affect: 'if integrator.u[indexOfMass] < 1.0\n  integrator.uprev[indexOfNewSwitch] = 0\n  integrator.u[indexOfNewSwitch] = 0\n  auto_dt_reset!(integrator)\nelse\n  integrator.uprev[indexOfNewSwitch] = 1\n  integrator.u[indexOfNewSwitch] = 1\n  integrator.uprev[indexOfFateSwitch] = 1\n  integrator.u[indexOfFateSwitch] = 1\n  terminate!(integrator)\nend'
+    },
+    death: {
+      condition: 'u[indexOfCPARP] - 2500',
+      affect: 'integrator.uprev[indexOfFateSwitch] = 2\nintegrator.u[indexOfFateSwitch] = 2\nterminate!(integrator)'
+    }
+  };
+  const CALLBACK_ROLES = [
+    { role: 'switch', label: 'Rb / ribosome switch', onId: 'cbSwitchOn', fieldIds: ['cbSwitchCond', 'cbSwitchUp', 'cbSwitchDown'], fieldLabels: ['Condition', 'On up-crossing', 'On down-crossing'], defaults: [CALLBACK_DEFAULTS.switch.condition, CALLBACK_DEFAULTS.switch.affect_up, CALLBACK_DEFAULTS.switch.affect_down] },
+    { role: 'division', label: 'Cell division', onId: 'cbDivOn', fieldIds: ['cbDivCond', 'cbDivAffect'], fieldLabels: ['Condition', 'Affect'], defaults: [CALLBACK_DEFAULTS.division.condition, CALLBACK_DEFAULTS.division.affect] },
+    { role: 'death', label: 'Cell death', onId: 'cbDeathOn', fieldIds: ['cbDeathCond', 'cbDeathAffect'], fieldLabels: ['Condition', 'Affect'], defaults: [CALLBACK_DEFAULTS.death.condition, CALLBACK_DEFAULTS.death.affect] }
+  ];
   let allSpecies = cacheSpeciesNames ? cacheSpeciesNames.slice() : [];
   let speciesLoaded = !!cacheSpeciesNames;
   const selectedSpecies = new Set(DEFAULT_STORED_SPECIES);
@@ -691,6 +732,32 @@ async function renderHome(app) {
         '<h3>Modules</h3>' +
         '<div id="customModulesList"></div>' +
         '<div class="btn-row"><button type="button" id="addCustomModule">+ Add module</button></div>' +
+        '<div class="callbacks-editor">' +
+          '<h3>Callbacks (optional)</h3>' +
+          '<p class="muted callback-help">Override the cell decision callbacks. Condition = Julia expression over u (state), t, integrator returning a number that crosses zero. Affect = Julia statements using integrator.u / integrator.uprev. Available indexes: indexOfRb, indexOfE2FRb, indexOfpE2FRb, indexOfHypoPRb, indexOfSwitch, indexOfCdh1, indexOfMass, indexOfGM, indexOfFateSwitch, indexOfNewSwitch, indexOfCPARP, indexOfBcl2t, indexOfBclxLt, indexOfMcl1t. Helper: cbk_idx("SpeciesName"). Division: set fateSwitch=1 and terminate!(integrator). Death: fateSwitch=2 and terminate!(integrator). The 60-minute newborn guard is added by the engine for division.</p>' +
+          '<div class="linking-module-card callback-card" data-callback-role="switch">' +
+            '<div class="callback-card-head"><h3>Rb / ribosome switch</h3>' +
+              '<label class="inline-check"><input type="checkbox" id="cbSwitchOn"> Enable</label>' +
+              '<button type="button" class="small callback-reset" data-callback-reset="switch">Reset</button></div>' +
+            '<label class="field"><span class="lbl">Condition</span><textarea id="cbSwitchCond" class="callback-textarea" rows="3" disabled>' + esc(CALLBACK_DEFAULTS.switch.condition) + '</textarea></label>' +
+            '<label class="field" style="margin-top:10px"><span class="lbl">On up-crossing</span><textarea id="cbSwitchUp" class="callback-textarea" rows="2" disabled>' + esc(CALLBACK_DEFAULTS.switch.affect_up) + '</textarea></label>' +
+            '<label class="field" style="margin-top:10px"><span class="lbl">On down-crossing</span><textarea id="cbSwitchDown" class="callback-textarea" rows="2" disabled>' + esc(CALLBACK_DEFAULTS.switch.affect_down) + '</textarea></label>' +
+          '</div>' +
+          '<div class="linking-module-card callback-card" data-callback-role="division">' +
+            '<div class="callback-card-head"><h3>Cell division</h3>' +
+              '<label class="inline-check"><input type="checkbox" id="cbDivOn"> Enable</label>' +
+              '<button type="button" class="small callback-reset" data-callback-reset="division">Reset</button></div>' +
+            '<label class="field"><span class="lbl">Condition</span><textarea id="cbDivCond" class="callback-textarea" rows="2" disabled>' + esc(CALLBACK_DEFAULTS.division.condition) + '</textarea></label>' +
+            '<label class="field" style="margin-top:10px"><span class="lbl">Affect</span><textarea id="cbDivAffect" class="callback-textarea" rows="11" disabled>' + esc(CALLBACK_DEFAULTS.division.affect) + '</textarea></label>' +
+          '</div>' +
+          '<div class="linking-module-card callback-card" data-callback-role="death">' +
+            '<div class="callback-card-head"><h3>Cell death</h3>' +
+              '<label class="inline-check"><input type="checkbox" id="cbDeathOn"> Enable</label>' +
+              '<button type="button" class="small callback-reset" data-callback-reset="death">Reset</button></div>' +
+            '<label class="field"><span class="lbl">Condition</span><textarea id="cbDeathCond" class="callback-textarea" rows="2" disabled>' + esc(CALLBACK_DEFAULTS.death.condition) + '</textarea></label>' +
+            '<label class="field" style="margin-top:10px"><span class="lbl">Affect</span><textarea id="cbDeathAffect" class="callback-textarea" rows="4" disabled>' + esc(CALLBACK_DEFAULTS.death.affect) + '</textarea></label>' +
+          '</div>' +
+        '</div>' +
         '<div id="customModelError" class="error-text custom-model-error" role="alert"></div>' +
         '<div class="btn-row"><button type="button" id="saveCustomModel" class="primary">Save model</button></div>' +
       '</div></section>' +
@@ -746,9 +813,17 @@ async function renderHome(app) {
       '</div>' +
       '<div id="arrPresetWrap"><label class="field" style="max-width:520px"><span class="lbl">Arrangement preset</span><select id="arrPreset"><option value="">(loading…)</option></select></label>' +
         '<p class="muted" id="arrPresetDesc" style="margin-top:8px"></p>' +
-        '<div id="presetFieldWrap" class="spatial-canvas-pane hidden-section" style="margin-top:10px"><div class="preview-title">Cytokine field</div>' +
-          '<canvas id="presetFieldCanvas" class="spatial-canvas" width="440" height="440"></canvas>' +
-          '<span class="muted" style="font-size:12.5px">Arrangement points (top-down) over the selected cytokine field at z = 0 µm.</span></div></div>' +
+        '<div id="presetPreviewWrap" class="preset-preview-wrap" style="margin-top:10px">' +
+          '<div id="presetFieldWrap" class="spatial-canvas-pane preset-preview-pane"><div class="preview-title">Preset arrangement</div>' +
+            '<canvas id="presetFieldCanvas" class="spatial-canvas" width="440" height="440"></canvas>' +
+            '<div id="presetPreviewLegend" class="type-colors preset-preview-legend"></div>' +
+            '<span class="muted" style="font-size:12.5px">All arrangement points (top-down, −300…300 µm), coloured by type. When cytokine fields are enabled the selected field is drawn beneath the points.</span></div>' +
+          '<div id="presetPreview3dWrap" class="spatial-canvas-pane preset-preview-pane hidden-section"><div class="preview-title">3D preview</div>' +
+            '<canvas id="presetPreview3dCanvas" class="preview3d-canvas" width="440" height="440"></canvas>' +
+            '<div id="presetZWrap" class="z-slider-row"><label for="presetZSlider" style="font-weight:600;font-size:13px">z layer</label>' +
+              '<input type="range" id="presetZSlider" min="-300" max="300" value="0" step="5"><span id="presetZVal" class="frame-display">0 µm</span></div>' +
+            '<span class="muted" style="font-size:12.5px">Drag to rotate. Shows all preset points inside the well sphere, faded away from the z plane.</span></div>' +
+        '</div></div>' +
       '<div id="arrCustomWrap" class="hidden-section">' +
         '<div class="grid-form" style="margin-bottom:12px">' +
           '<div class="field"><span class="lbl">Dimensions</span><div class="radio-group"><label><input type="radio" name="arrDim" value="2" checked> 2D</label><label><input type="radio" name="arrDim" value="3"> 3D</label></div></div>' +
@@ -846,29 +921,294 @@ async function renderHome(app) {
   }
   populateCurvePresets();
 
-  /* --- treatment targets --- */
-  function paramOptionsHTML(selected) {
-    let html = '<option value="">Select parameter…</option>';
-    const names = (cacheParams || []).map(p => typeof p === 'string' ? p : (p && p.name ? p.name : (p && p.id ? String(p.id) : ''))).filter(Boolean);
-    names.forEach(n => { html += '<option value="' + esc(n) + '"' + (n === selected ? ' selected' : '') + '>' + esc(n) + '</option>'; });
-    if (selected && names.indexOf(selected) === -1) html += '<option value="' + esc(selected) + '" selected>' + esc(selected) + '</option>';
-    return html;
+  /* --- parameter autocomplete (treatment targets & mutations) --- */
+  function formatParamField(v) {
+    if (v === null || v === undefined) return '';
+    if (Array.isArray(v)) return v.map(x => formatParamField(x)).filter(Boolean).join(', ');
+    if (typeof v === 'object') { try { return JSON.stringify(v); } catch (e) { return String(v); } }
+    return String(v);
   }
+  function reactionLine(r) {
+    if (!r || typeof r !== 'object') return formatParamField(r);
+    const mod = formatParamField(r.module);
+    const substrate = formatParamField(r.substrate) || '∅';
+    const products = formatParamField(r.products) || '∅';
+    const kinetic = formatParamField(r.kinetic_law);
+    const modifiers = formatParamField(r.modifiers);
+    let inside = kinetic;
+    if (modifiers) inside = inside ? (inside + '; modifiers: ' + modifiers) : ('modifiers: ' + modifiers);
+    return (mod ? mod + ': ' : '') + substrate + ' → ' + products + ' (' + inside + ')';
+  }
+  function paramReactions(p) { return p && Array.isArray(p.reactions) ? p.reactions : []; }
+  function paramSuggestionLine(p) {
+    const reactions = paramReactions(p);
+    if (!reactions.length) return '(no reaction — used elsewhere)';
+    const first = reactionLine(reactions[0]);
+    return reactions.length > 1 ? (first + ' +' + (reactions.length - 1) + ' more') : first;
+  }
+  function normalizeParamList(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    list.forEach(p => {
+      let name = '', reactions = [];
+      if (typeof p === 'string') name = p;
+      else if (p && typeof p === 'object') {
+        name = p.name ? String(p.name) : (p.id ? String(p.id) : '');
+        reactions = Array.isArray(p.reactions) ? p.reactions.slice() : [];
+      }
+      if (!name) return;
+      const parts = [name];
+      if (p && typeof p === 'object' && p.module) parts.push(formatParamField(p.module));
+      reactions.forEach(r => {
+        if (r && typeof r === 'object') parts.push(formatParamField(r.module), formatParamField(r.substrate), formatParamField(r.products), formatParamField(r.kinetic_law), formatParamField(r.modifiers));
+        else if (r) parts.push(String(r));
+      });
+      out.push({ name, reactions, _search: parts.join(' ').toLowerCase() });
+    });
+    return out;
+  }
+  let currentParamList = [];
+  (function initCurrentParamList() {
+    const sel0 = $('#modelSelect');
+    const mid0 = sel0 && sel0.value ? String(sel0.value) : 'tf7-combined';
+    if (paramContextCache[mid0]) currentParamList = paramContextCache[mid0];
+    else if (cacheParams) currentParamList = normalizeParamList(cacheParams);
+  })();
+  function findParamByName(name) {
+    const target = String(name || '').trim();
+    if (!target) return null;
+    const list = currentParamList || [];
+    const exact = list.find(p => p.name === target);
+    if (exact) return exact;
+    const lower = target.toLowerCase();
+    return list.find(p => p.name.toLowerCase() === lower) || null;
+  }
+  function paramMatchesForQuery(query) {
+    const q = String(query || '').trim().toLowerCase();
+    const list = currentParamList || [];
+    if (!q) return list.slice(0, 8);
+    const prefix = [], substring = [], other = [];
+    list.forEach(p => {
+      const nameLower = p.name.toLowerCase();
+      if (nameLower.indexOf(q) === 0) prefix.push(p);
+      else if (nameLower.indexOf(q) !== -1) substring.push(p);
+      else if ((p._search || nameLower).indexOf(q) !== -1) other.push(p);
+    });
+    return prefix.concat(substring, other).slice(0, 100);
+  }
+  function updateParamContext(contextEl, name) {
+    if (!contextEl) return;
+    const p = findParamByName(name);
+    if (!p) { contextEl.textContent = ''; contextEl.style.display = 'none'; return; }
+    const reactions = paramReactions(p);
+    contextEl.style.display = '';
+    if (!reactions.length) { contextEl.textContent = '(no reaction context)'; return; }
+    contextEl.innerHTML = '';
+    reactions.forEach(r => {
+      const line = document.createElement('div');
+      line.className = 'param-context-line';
+      line.textContent = reactionLine(r);
+      contextEl.appendChild(line);
+    });
+  }
+  async function loadParamContextForModel(modelId, plainList) {
+    const mid = modelId ? String(modelId) : 'tf7-combined';
+    const applyList = list => {
+      const ms = $('#modelSelect');
+      if (!ms || !ms.value || String(ms.value) === mid) currentParamList = list;
+      return list;
+    };
+    if (Object.prototype.hasOwnProperty.call(paramContextCache, mid) && paramContextCache[mid]) {
+      return applyList(paramContextCache[mid]);
+    }
+    if (paramContextPromises[mid]) {
+      try {
+        const existing = await paramContextPromises[mid];
+        if (existing && existing.length) return applyList(existing);
+      } catch (e) { /* fall through to a fresh attempt below */ }
+      if (paramContextCache[mid]) return applyList(paramContextCache[mid]);
+    }
+    const promise = (async () => {
+      try {
+        const data = await fetchJSON('/api/model/parameters/context?model_id=' + enc(mid));
+        const effective = Array.isArray(data) ? normalizeParamList(data) : normalizeParamList(plainList !== undefined ? plainList : cacheParams);
+        paramContextCache[mid] = effective;
+        return effective;
+      } catch (e) {
+        const source = plainList !== undefined ? plainList : cacheParams;
+        const fallback = normalizeParamList(source || []);
+        if (plainList !== undefined || cacheParams) paramContextCache[mid] = fallback;
+        return fallback;
+      } finally {
+        delete paramContextPromises[mid];
+      }
+    })();
+    paramContextPromises[mid] = promise;
+    try { return applyList(await promise); } catch (e) { return applyList(normalizeParamList(cacheParams)); }
+  }
+  function createParamAutocomplete(initialValue, extraClass) {
+    const wrap = document.createElement('div');
+    wrap.className = 'param-autocomplete';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'param-input' + (extraClass ? ' ' + extraClass : '');
+    input.placeholder = 'Type to search parameters…';
+    input.setAttribute('autocomplete', 'off');
+    input.setAttribute('aria-label', 'Parameter');
+    input.value = initialValue || '';
+    const suggest = document.createElement('div');
+    suggest.className = 'param-suggest';
+    suggest.setAttribute('role', 'listbox');
+    suggest.style.display = 'none';
+    wrap.appendChild(input);
+    wrap.appendChild(suggest);
+    const context = document.createElement('div');
+    context.className = 'param-context';
+    context.style.display = 'none';
+    let activeIndex = -1;
+    let matches = [];
+    function setActive(idx) {
+      if (!matches.length) { activeIndex = -1; return; }
+      activeIndex = ((idx % matches.length) + matches.length) % matches.length;
+      $$('.param-suggest-row', suggest).forEach((el, i) => {
+        el.classList.toggle('active', i === activeIndex);
+        el.setAttribute('aria-selected', i === activeIndex ? 'true' : 'false');
+        if (i === activeIndex && el.scrollIntoView) { try { el.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ } }
+      });
+    }
+    function closeSuggest() {
+      suggest.style.display = 'none';
+      activeIndex = -1;
+      $$('.param-suggest-row', suggest).forEach(el => { el.classList.remove('active'); el.setAttribute('aria-selected', 'false'); });
+    }
+    function selectParam(name) {
+      input.value = name || '';
+      closeSuggest();
+      updateParamContext(context, input.value);
+    }
+    function renderSuggest(list) {
+      matches = list || [];
+      activeIndex = -1;
+      suggest.innerHTML = '';
+      if (!matches.length) { suggest.style.display = 'none'; return; }
+      matches.forEach(p => {
+        const rowEl = document.createElement('div');
+        rowEl.className = 'param-suggest-row';
+        rowEl.setAttribute('role', 'option');
+        rowEl.setAttribute('aria-selected', 'false');
+        rowEl.setAttribute('data-name', p.name);
+        const nameEl = document.createElement('strong');
+        nameEl.className = 'param-suggest-name';
+        nameEl.textContent = p.name;
+        rowEl.appendChild(nameEl);
+        const ctxEl = document.createElement('span');
+        ctxEl.className = 'param-suggest-context';
+        ctxEl.textContent = paramSuggestionLine(p);
+        rowEl.appendChild(ctxEl);
+        rowEl.addEventListener('mousedown', e => { e.preventDefault(); });
+        rowEl.addEventListener('click', () => selectParam(p.name));
+        suggest.appendChild(rowEl);
+      });
+      suggest.style.display = 'block';
+    }
+    function openSuggest() {
+      const q = String(input.value || '').trim();
+      if (q.length < 2) renderSuggest((currentParamList || []).slice(0, 8));
+      else renderSuggest(paramMatchesForQuery(q));
+    }
+    input.addEventListener('focus', () => openSuggest());
+    input.addEventListener('input', () => {
+      const v = String(input.value || '').trim();
+      if (!v) { context.textContent = ''; context.style.display = 'none'; }
+      else {
+        const p = findParamByName(v);
+        if (p && p.name === v) updateParamContext(context, v);
+        else if (!p) { context.textContent = ''; context.style.display = 'none'; }
+      }
+      if (v.length >= 2) openSuggest();
+      else closeSuggest();
+    });
+    input.addEventListener('blur', () => closeSuggest());
+    input.addEventListener('keydown', e => {
+      const open = suggest.style.display === 'block';
+      if (e.key === 'Escape' || e.key === 'Esc') {
+        if (open) { e.preventDefault(); closeSuggest(); }
+        return;
+      }
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (!open) { openSuggest(); if (matches.length) setActive(0); }
+        else setActive(activeIndex + 1);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!open) { openSuggest(); if (matches.length) setActive(matches.length - 1); }
+        else if (activeIndex < 0) setActive(matches.length - 1);
+        else setActive(activeIndex - 1);
+        return;
+      }
+      if (e.key === 'Enter') {
+        if (open && matches.length) {
+          e.preventDefault();
+          const idx = activeIndex >= 0 ? activeIndex : 0;
+          selectParam(matches[idx].name);
+        }
+      }
+    });
+    const api = {
+      wrap, input, suggest, context,
+      selectParam,
+      open: openSuggest,
+      close: closeSuggest,
+      isOpen: () => suggest.style.display === 'block',
+      getMatches: () => matches.slice(),
+      setValue: name => { input.value = name || ''; updateParamContext(context, input.value); },
+      refreshContext: () => updateParamContext(context, input.value)
+    };
+    if (initialValue) updateParamContext(context, initialValue);
+    return api;
+  }
+  function refreshParamAutocompleteContexts() {
+    $$('.target-row, .mutation-row').forEach(row => {
+      const ac = row._paramAutocomplete;
+      if (ac && ac.refreshContext) ac.refreshContext();
+      else {
+        const inp = $('.param-input', row), ctx = $('.param-context', row);
+        if (inp && ctx) updateParamContext(ctx, inp.value);
+      }
+    });
+  }
+  function populateTreatmentParamSelects() { refreshParamAutocompleteContexts(); }
+  /* --- treatment targets --- */
   function addTreatmentRow(param, mult) {
     const host = $('#treatmentTargets');
+    if (!host) return null;
     const row = document.createElement('div');
     row.className = 'target-row';
-    row.innerHTML = '<select class="param-select" aria-label="Parameter">' + paramOptionsHTML(param || '') + '</select>' +
-      '<input type="number" step="any" class="param-mult" value="' + esc(mult === undefined ? 1 : mult) + '" aria-label="Multiplier">' +
-      '<button type="button" class="small danger-ghost del-target">Remove</button>';
-    $('.del-target', row).addEventListener('click', () => {
+    const ac = createParamAutocomplete(param || '', '');
+    row.appendChild(ac.wrap);
+    const multInput = document.createElement('input');
+    multInput.type = 'number';
+    multInput.step = 'any';
+    multInput.className = 'param-mult';
+    multInput.value = mult === undefined ? 1 : mult;
+    multInput.setAttribute('aria-label', 'Multiplier');
+    row.appendChild(multInput);
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'small danger-ghost del-target';
+    removeBtn.textContent = 'Remove';
+    removeBtn.addEventListener('click', () => {
       row.remove();
       if (!$$('.target-row', host).length) addTreatmentRow('', 1);
     });
+    row.appendChild(removeBtn);
+    row.appendChild(ac.context);
+    row._paramAutocomplete = ac;
     host.appendChild(row);
-  }
-  function populateTreatmentParamSelects() {
-    $$('.target-row .param-select').forEach(sel => { const cur = sel.value; sel.innerHTML = paramOptionsHTML(cur); sel.value = cur; });
+    ac.refreshContext();
+    return row;
   }
   addTreatmentRow('', 1);
   $('#addTargetBtn').addEventListener('click', () => addTreatmentRow('', 1));
@@ -927,15 +1267,24 @@ async function renderHome(app) {
         name: (manifest && manifest.name) || preferredName || wantId,
         modules: manifest ? modelModuleNames(manifest) : [],
         linking: manifest ? modelLinkingName(manifest) : '',
-        created: (manifest && manifest.created) || ''
+        created: (manifest && manifest.created) || '',
+        callbacks: manifest ? manifest.callbacks : undefined
       };
       fetched.custom = (fetched.custom || []).concat([synth]);
       cacheModelsData = fetched;
     }
     rebuildModelOptions(wantId || undefined);
+    const selAfter = $('#modelSelect');
+    const midAfter = selAfter && selAfter.value ? String(selAfter.value) : 'tf7-combined';
+    await loadParamContextForModel(midAfter, cacheParams || undefined);
+    refreshParamAutocompleteContexts();
   }
   const modelSelectEl = $('#modelSelect');
-  if (modelSelectEl) modelSelectEl.addEventListener('change', updateModelInfo);
+  if (modelSelectEl) modelSelectEl.addEventListener('change', () => {
+    updateModelInfo();
+    const mid = modelSelectEl.value ? String(modelSelectEl.value) : 'tf7-combined';
+    loadParamContextForModel(mid, cacheParams || undefined).then(() => refreshParamAutocompleteContexts());
+  });
   rebuildModelOptions();
   const defineToggle = $('#defineModelToggle');
   const customPanel = $('#customModelPanel');
@@ -967,8 +1316,49 @@ async function renderHome(app) {
   addCustomModuleCard();
   const addCustomModuleBtn = $('#addCustomModule');
   if (addCustomModuleBtn) addCustomModuleBtn.addEventListener('click', () => addCustomModuleCard());
+  /* --- custom model callbacks editor --- */
+  function callbackFieldValue(id) { const el = $('#' + id); return el ? String(el.value || '') : ''; }
+  function syncCallbackDisabled(cfg) {
+    const onEl = $('#' + cfg.onId);
+    const enabled = !!(onEl && onEl.checked);
+    cfg.fieldIds.forEach(id => { const el = $('#' + id); if (el) el.disabled = !enabled; });
+  }
+  function collectCustomCallbacks() {
+    const out = {};
+    CALLBACK_ROLES.forEach(cfg => {
+      const onEl = $('#' + cfg.onId);
+      if (!onEl || !onEl.checked) return;
+      if (cfg.role === 'switch') {
+        out.switch = { condition: callbackFieldValue('cbSwitchCond').trim(), affect_up: callbackFieldValue('cbSwitchUp').trim(), affect_down: callbackFieldValue('cbSwitchDown').trim() };
+      } else if (cfg.role === 'division') {
+        out.division = { condition: callbackFieldValue('cbDivCond').trim(), affect: callbackFieldValue('cbDivAffect').trim() };
+      } else if (cfg.role === 'death') {
+        out.death = { condition: callbackFieldValue('cbDeathCond').trim(), affect: callbackFieldValue('cbDeathAffect').trim() };
+      }
+    });
+    return out;
+  }
+  CALLBACK_ROLES.forEach(cfg => {
+    const onEl = $('#' + cfg.onId);
+    if (onEl) onEl.addEventListener('change', () => syncCallbackDisabled(cfg));
+    syncCallbackDisabled(cfg);
+  });
+  $$('[data-callback-reset]').forEach(btn => btn.addEventListener('click', () => {
+    const role = btn.getAttribute('data-callback-reset');
+    const cfg = CALLBACK_ROLES.find(c => c.role === role);
+    if (!cfg) return;
+    cfg.fieldIds.forEach((id, i) => { const el = $('#' + id); if (el) el.value = cfg.defaults[i]; });
+  }));
   function fileChosen(input) { return !!(input && input.files && input.files[0]); }
   function customModelValidationError() {
+    for (let c = 0; c < CALLBACK_ROLES.length; c++) {
+      const cfg0 = CALLBACK_ROLES[c];
+      const onEl0 = $('#' + cfg0.onId);
+      if (!onEl0 || !onEl0.checked) continue;
+      for (let f = 0; f < cfg0.fieldIds.length; f++) {
+        if (!callbackFieldValue(cfg0.fieldIds[f]).trim()) return 'Callbacks: ' + cfg0.label + ' - ' + cfg0.fieldLabels[f] + ' is required when enabled.';
+      }
+    }
     const nameInput = $('#customModelName');
     const modelName = nameInput ? String(nameInput.value || '').trim() : '';
     if (!modelName) return 'Model name is required.';
@@ -1031,6 +1421,8 @@ async function renderHome(app) {
           ));
         }
         const payload = { name: modelName, modules, linking };
+        const callbacksPayload = collectCustomCallbacks();
+        if (callbacksPayload && Object.keys(callbacksPayload).length) payload.callbacks = callbacksPayload;
         const res = await fetch('/api/models', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
         let data = null;
         try { data = await res.json(); } catch (e) { data = null; }
@@ -1059,18 +1451,31 @@ async function renderHome(app) {
   /* --- mutations --- */
   function addMutationRow(param, mult) {
     const host = $('#mutationRows');
-    if (!host) return;
+    if (!host) return null;
     const row = document.createElement('div');
     row.className = 'mutation-row';
-    row.innerHTML = '<select class="mutation-param param-select" aria-label="Parameter">' + paramOptionsHTML(param || '') + '</select>' +
-      '<input type="number" step="any" class="mutation-mult param-mult" value="' + esc(mult === undefined ? 1 : mult) + '" aria-label="Multiplier">' +
-      '<button type="button" class="small danger-ghost mutation-remove">Remove</button>';
-    $('.mutation-remove', row).addEventListener('click', () => row.remove());
+    const ac = createParamAutocomplete(param || '', 'mutation-param');
+    row.appendChild(ac.wrap);
+    const multInput = document.createElement('input');
+    multInput.type = 'number';
+    multInput.step = 'any';
+    multInput.className = 'mutation-mult param-mult';
+    multInput.value = mult === undefined ? 1 : mult;
+    multInput.setAttribute('aria-label', 'Multiplier');
+    row.appendChild(multInput);
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'small danger-ghost mutation-remove';
+    removeBtn.textContent = 'Remove';
+    removeBtn.addEventListener('click', () => row.remove());
+    row.appendChild(removeBtn);
+    row.appendChild(ac.context);
+    row._paramAutocomplete = ac;
     host.appendChild(row);
+    ac.refreshContext();
+    return row;
   }
-  function populateMutationParamSelects() {
-    $$('.mutation-row .mutation-param').forEach(sel => { const cur = sel.value; sel.innerHTML = paramOptionsHTML(cur); sel.value = cur; });
-  }
+  function populateMutationParamSelects() { refreshParamAutocompleteContexts(); }
   const addMutationBtn = $('#addMutation');
   if (addMutationBtn) addMutationBtn.addEventListener('click', () => addMutationRow('', 1));
 
@@ -1099,6 +1504,13 @@ async function renderHome(app) {
     scheduleBuilderFieldFetch();
   }));
   $('#zSlider').addEventListener('input', e => { $('#zVal').textContent = e.target.value + ' µm'; drawSpatial(); scheduleBuilderFieldFetch(); });
+  const presetZSliderEl = $('#presetZSlider');
+  if (presetZSliderEl) presetZSliderEl.addEventListener('input', e => {
+    const zv = $('#presetZVal');
+    if (zv) zv.textContent = e.target.value + ' µm';
+    drawSpatial();
+    scheduleBuilderFieldFetch();
+  });
   $('#stromalType').innerHTML = DEFAULT_STROMAL_TYPES.map(t => '<option value="' + esc(t) + '">' + esc(t) + '</option>').join('');
 
   /* --- species storage selector --- */
@@ -1179,7 +1591,8 @@ async function renderHome(app) {
       return { dim, z: dim === 3 ? num(($('#zSlider') || {}).value, 0) : 0 };
     }
     const a = currentPresetArrangement();
-    return { dim: (a && Number(a.dim) === 3) ? 3 : 2, z: 0 };
+    const is3d = !!(a && Number(a.dim) === 3);
+    return { dim: is3d ? 3 : 2, z: is3d ? num(($('#presetZSlider') || {}).value, 0) : 0 };
   }
   function scheduleBuilderFieldFetch() {
     if (!builderFieldEnabled()) { updateBuilderFieldLegend(); return; }
@@ -1252,13 +1665,41 @@ async function renderHome(app) {
       ctx.fillText('z layer: ' + $('#zSlider').value + ' µm', 10, 18);
     }
     drawPresetFieldCanvas();
+    drawPresetPreview3D();
     drawPreview3D();
   }
+  function presetPreviewPoints() {
+    const a = currentPresetArrangement();
+    return (a && Array.isArray(a.points)) ? a.points : [];
+  }
+  function currentPresetIs3D() {
+    const a = currentPresetArrangement();
+    return !!(a && Number(a.dim) === 3);
+  }
+  function isTumourType(t) {
+    const s = String(t || '').toLowerCase();
+    return s === 'tumour' || s === 'tumor' || s.indexOf('tumour') !== -1 || s.indexOf('tumor') !== -1;
+  }
+  function updatePresetPreviewLegend() {
+    const host = $('#presetPreviewLegend');
+    if (!host) return;
+    const pts = presetPreviewPoints();
+    const order = [], counts = {};
+    pts.forEach(p => {
+      const type = p && p[3] ? String(p[3]) : 'Unknown';
+      if (!Object.prototype.hasOwnProperty.call(counts, type)) { counts[type] = 0; order.push(type); }
+      counts[type]++;
+    });
+    if (!order.length) { host.innerHTML = '<span class="muted">No points in this preset.</span>'; return; }
+    host.innerHTML = order.map(type =>
+      '<span class="type-color-item preset-legend-item"><span class="preset-legend-dot" style="background:' + esc(colorForType(type)) + '"></span><span>' + esc(type) + ' (' + counts[type] + ')</span></span>').join('');
+  }
   function drawPresetFieldCanvas() {
-    const wrap = $('#presetFieldWrap'), canvas = $('#presetFieldCanvas');
+    const wrap = $('#presetPreviewWrap'), canvas = $('#presetFieldCanvas');
     if (!wrap || !canvas) return;
-    const show = builderFieldEnabled() && currentArrKind() === 'preset';
+    const show = currentArrKind() === 'preset';
     wrap.classList.toggle('hidden-section', !show);
+    updatePresetPreviewLegend();
     if (!show) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -1277,18 +1718,49 @@ async function renderHome(app) {
     }
     ctx.strokeStyle = '#8a99aa'; ctx.strokeRect(0.5, 0.5, W - 1, H - 1);
     drawWellCircle2D(ctx, X(0), Y(0), X(300) - X(0), Y(0) - Y(300), { fill: true, stroke: false });
-    if (builderFieldData) drawFieldHeatmap2D(ctx, builderFieldData, builderFieldSelection(), X, Y, 0.75);
-    const a = currentPresetArrangement();
-    ((a && Array.isArray(a.points)) ? a.points : []).forEach(p => {
+    if (builderFieldEnabled() && builderFieldData) drawFieldHeatmap2D(ctx, builderFieldData, builderFieldSelection(), X, Y, 0.75);
+    presetPreviewPoints().forEach(p => {
       const px = num(p[0]), py = num(p[1]);
       if (!Number.isFinite(px) || !Number.isFinite(py)) return;
-      ctx.beginPath(); ctx.arc(X(px), Y(py), 6, 0, 6.2832);
+      ctx.beginPath(); ctx.arc(X(px), Y(py), isTumourType(p[3]) ? 2 : 3, 0, 6.2832);
       ctx.fillStyle = colorForType(p[3]); ctx.fill();
-      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.6; ctx.stroke();
     });
     drawWellCircle2D(ctx, X(0), Y(0), X(300) - X(0), Y(0) - Y(300), { fill: false, stroke: true });
     ctx.fillStyle = '#334155'; ctx.textAlign = 'left';
-    ctx.fillText('z = 0 µm', 10, 18);
+    ctx.fillText(currentPresetIs3D() ? ('z = ' + num(($('#presetZSlider') || {}).value, 0) + ' µm') : 'z = 0 µm', 10, 18);
+  }
+  function drawPresetPreview3D() {
+    const wrapEl = $('#presetPreview3dWrap'), canvas = $('#presetPreview3dCanvas'), zWrap = $('#presetZWrap');
+    const show = currentArrKind() === 'preset' && currentPresetIs3D();
+    if (wrapEl) wrapEl.classList.toggle('hidden-section', !show);
+    if (zWrap) zWrap.classList.toggle('hidden-section', !show);
+    if (!canvas || !wrapEl || !show) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const W = canvas.width, H = canvas.height;
+    const cx = W / 2, cy = H / 2, R = 300;
+    const scale = (Math.min(W, H) / 2 - 26) / (R * 1.08);
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#fbfcfd'; ctx.fillRect(0, 0, W, H);
+    drawWellSphereWireframe(ctx, R, presetPreviewRot.az, presetPreviewRot.el, cx, cy, scale);
+    const planeZ = num(($('#presetZSlider') || {}).value, 0);
+    if (builderFieldEnabled() && builderFieldData) drawFieldSlicePlane3D(ctx, builderFieldData, builderFieldSelection(), planeZ, presetPreviewRot.az, presetPreviewRot.el, cx, cy, scale, 0.5);
+    const projected = presetPreviewPoints().map(p => {
+      const pr = project3DPoint(num(p[0], 0), num(p[1], 0), num(p[2], 0), presetPreviewRot.az, presetPreviewRot.el, cx, cy, scale);
+      return { p, x: pr[0], y: pr[1], depth: pr[2] };
+    }).filter(o => Number.isFinite(o.x) && Number.isFinite(o.y)).sort((a, b) => a.depth - b.depth);
+    projected.forEach(o => {
+      const depthScale = clamp(1 + 0.3 * clamp(o.depth / R, -1, 1), 0.7, 1.3);
+      const baseRadius = isTumourType(o.p[3]) ? 2 : 3;
+      ctx.save();
+      ctx.globalAlpha = zPlaneAlpha(o.p[2], planeZ);
+      ctx.beginPath(); ctx.arc(o.x, o.y, Math.max(1, baseRadius * depthScale), 0, 6.2832);
+      ctx.fillStyle = colorForType(o.p[3]); ctx.fill();
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.restore();
+    });
+    ctx.fillStyle = '#334155'; ctx.textAlign = 'left'; ctx.font = '12px sans-serif';
+    ctx.fillText('Drag to rotate · az ' + Math.round(presetPreviewRot.az) + '° el ' + Math.round(presetPreviewRot.el) + '° · ' + presetPreviewPoints().length + ' points', 10, 18);
   }
   function updatePreviewVisibility() {
     const wrap = $('#preview3dWrap');
@@ -1329,6 +1801,9 @@ async function renderHome(app) {
   attachDragRotate($('#preview3dCanvas'), previewRot,
     () => currentArrKind() === 'custom' && currentDim() === 3,
     () => drawPreview3D());
+  attachDragRotate($('#presetPreview3dCanvas'), presetPreviewRot,
+    () => currentArrKind() === 'preset' && currentPresetIs3D(),
+    () => drawPresetPreview3D());
   function renderPointsList() {
     const ul = $('#pointsList');
     $('#pointsCount').textContent = String(customPoints.length);
@@ -1392,13 +1867,15 @@ async function renderHome(app) {
       ['TLR', 'BCR', 'NIK'].forEach(c => { curves[c] = { SS: cleanPoints(editors[c + ':SS'].points), TC: cleanPoints(editors[c + ':TC'].points) }; });
 
       const targets = $$('.target-row').map(row => {
-        const p = $('.param-select', row).value;
-        return p ? [p, num($('.param-mult', row).value, 1)] : null;
+        const inp = $('.param-input', row);
+        const p = inp ? String(inp.value || '').trim() : '';
+        const multEl = $('.param-mult', row);
+        return p ? [p, num(multEl ? multEl.value : 1, 1)] : null;
       }).filter(Boolean);
 
       const mutations = $$('.mutation-row').map(row => {
-        const sel = $('.mutation-param', row) || $('select', row);
-        const p = sel ? sel.value : '';
+        const inp = $('.param-input', row) || $('.mutation-param', row);
+        const p = inp ? String(inp.value || '').trim() : '';
         const multEl = $('.mutation-mult', row) || $('input[type="number"]', row);
         return p ? [p, num(multEl ? multEl.value : 1, 1)] : null;
       }).filter(Boolean);
@@ -1451,7 +1928,11 @@ async function renderHome(app) {
     fetchJSON('/api/models')
   ]);
   const errors = [];
-  if (results[0].status === 'fulfilled') { cacheParams = Array.isArray(results[0].value) ? results[0].value : []; populateTreatmentParamSelects(); populateMutationParamSelects(); }
+  if (results[0].status === 'fulfilled') {
+    cacheParams = Array.isArray(results[0].value) ? results[0].value : [];
+    if (!currentParamList.length) currentParamList = normalizeParamList(cacheParams);
+    refreshParamAutocompleteContexts();
+  }
   else { cacheParams = []; errors.push('parameters: ' + results[0].reason.message); }
   if (results[1].status === 'fulfilled') { cacheCurves = normalizeCurvePresets(results[1].value); populateCurvePresets(); }
   else errors.push('curve presets: ' + results[1].reason.message);
@@ -1484,6 +1965,13 @@ async function renderHome(app) {
   } else {
     rebuildModelOptions();
   }
+
+  try {
+    const selForParams = $('#modelSelect');
+    const midForParams = selForParams && selForParams.value ? String(selForParams.value) : 'tf7-combined';
+    await loadParamContextForModel(midForParams, cacheParams || []);
+    refreshParamAutocompleteContexts();
+  } catch (e) { /* plain parameter list is already the fallback */ }
 
   Object.keys(editors).forEach(k => drawPreview(editors[k]));
   drawSpatial();
@@ -2743,8 +3231,10 @@ async function renderModel(app) {
       const mods = modelModuleNames(m).join(', ');
       const linking = modelLinkingName(m);
       const created = m.created || m.created_at || m.createdAt || '';
+      const cbRoles = callbackRoleList(m.callbacks || (m.manifest && m.manifest.callbacks));
+      const cbBadge = cbRoles.length ? ' <span class="badge callbacks-badge callback-badge">callbacks: ' + esc(cbRoles.join(', ')) + '</span>' : '';
       html += '<div class="custom-model-entry model-entry" data-model-id="' + esc(id) + '">' +
-        '<span class="custom-model-name">' + esc(name) + '</span>' +
+        '<span class="custom-model-name">' + esc(name) + '</span>' + cbBadge +
         '<span class="muted"> Modules: ' + esc(mods || '—') + '</span>' +
         '<span class="muted"> · Linking: ' + esc(linking || '—') + '</span>' +
         '<span class="muted"> · Created: ' + esc(created || '—') + '</span>' +
