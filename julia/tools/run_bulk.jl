@@ -193,6 +193,7 @@ const CFG_STORE_ALL = _bcfg_b(cfgget("store_all_species", false), false)
 const CFG_STORE_SPECIES = cfgget("store_species", nothing)  # vector of species names or nothing
 const CFG_MAX_GENS = _bcfg_i(cfgget("max_gens", cfgget("maxGens", 12)), 12)
 const CFG_CURVES = cfgget("curves", Dict{String,Any}())
+const CFG_SIGNAL_PARAMS = cfgget("signal_parameters", Dict{String,Any}())
 const TREAT_RAW = cfgget("treatment", nothing)
 const CFG_TREAT_NAME = (TREAT_RAW isa AbstractDict && haskey(TREAT_RAW, "name")) ? String(string(TREAT_RAW["name"])) : "none"
 const CFG_TREAT_START_H = (TREAT_RAW isa AbstractDict) ? _bcfg_f(get(TREAT_RAW, "start_h", 0.0), 0.0) : 0.0
@@ -234,6 +235,11 @@ CFG_MODEL_LINKING !== nothing && (ENV["BCELL_MODEL_LINKING"] = String(CFG_MODEL_
 ENV["SPATIAL_OUTDIR"] = OUTDIR
 cd(OUTDIR)
 include(joinpath(@__DIR__, "..", "core_setup.jl"))
+if CFG_SIGNAL_PARAMS isa AbstractDict
+    for (sig, pname) in CFG_SIGNAL_PARAMS
+        tdParamDict[String(sig)] = String(pname)
+    end
+end
 global maxGens = CFG_MAX_GENS          # spatial override pattern
 global maxTimeTC = CFG_DURATION_H * 60.0
 global divCV = CFG_DIVCV
@@ -272,19 +278,38 @@ const IDX_SMAC_BULK = findfirst(==("cSmac"), syms)
 InitConds[indexOfBcl2t] = 277.0
 indexOfLigand !== nothing && (InitConds[indexOfLigand] = 0.0)
 
-# ---------------- input curves ----------------
-const SS_TLR = bulk_make_curve(bulk_curve_points(CFG_CURVES, "TLR", "SS"))
-const SS_BCR = bulk_make_curve(bulk_curve_points(CFG_CURVES, "BCR", "SS"))
-const SS_NIK = bulk_make_curve(bulk_curve_points(CFG_CURVES, "NIK", "SS"))
-const TC_TLR = bulk_make_curve(bulk_curve_points(CFG_CURVES, "TLR", "TC"))
-const TC_BCR = bulk_make_curve(bulk_curve_points(CFG_CURVES, "BCR", "TC"))
-const TC_NIK = bulk_make_curve(bulk_curve_points(CFG_CURVES, "NIK", "TC"))
-const TC_DICT = Dict("TLR" => TC_TLR, "BCR" => TC_BCR, "NIK" => TC_NIK)
+# ---------------- input curves (TLR/BCR/NIK + any imported extra signals) ----------------
+const SS_SIG = Dict{String,Any}()
+const TC_SIG = Dict{String,Any}()
+for sig in ("TLR", "BCR", "NIK")
+    SS_SIG[sig] = bulk_make_curve(bulk_curve_points(CFG_CURVES, sig, "SS"))
+    TC_SIG[sig] = bulk_make_curve(bulk_curve_points(CFG_CURVES, sig, "TC"))
+end
+if CFG_CURVES isa AbstractDict
+    for sig in keys(CFG_CURVES)
+        sname = String(sig)
+        haskey(SS_SIG, sname) && continue
+        SS_SIG[sname] = bulk_make_curve(bulk_curve_points(CFG_CURVES, sname, "SS"))
+        TC_SIG[sname] = bulk_make_curve(bulk_curve_points(CFG_CURVES, sname, "TC"))
+    end
+end
+for sig in keys(tdParamDict)
+    sname = String(sig)
+    haskey(SS_SIG, sname) || (SS_SIG[sname] = (t -> 0.0))
+    haskey(TC_SIG, sname) || (TC_SIG[sname] = (t -> 0.0))
+end
+const SS_TLR = SS_SIG["TLR"]
+const SS_BCR = SS_SIG["BCR"]
+const SS_NIK = SS_SIG["NIK"]
+const TC_TLR = TC_SIG["TLR"]
+const TC_BCR = TC_SIG["BCR"]
+const TC_NIK = TC_SIG["NIK"]
+const TC_DICT = TC_SIG
 # SS phase uses SS curves via inputFuncDict (findSSOfCell packs from it);
 # restored to TC closures after all founder SS solves below.
-inputFuncDict["TLR"] = SS_TLR
-inputFuncDict["BCR"] = SS_BCR
-inputFuncDict["NIK"] = SS_NIK
+for (sig, fn) in SS_SIG
+    inputFuncDict[sig] = fn
+end
 
 # ---------------- callbacks ----------------
 # Continuous core callbacks. NOTE (deviation forced by macro-stepping, same
@@ -413,6 +438,10 @@ function bulk_autonomous_draw(pv_base, i::Int)
     y0 = findSSOfCell(InitConds, false, preSimTime, distributeDict, pv_base, parameterNameList, i)
     y0 = reset_birth_apoptosis!(y0)
     local_dict = Dict("TLR" => zeroFunc, "BCR" => zeroFunc, "NIK" => nikOffFunc)
+    for sig in keys(tdParamDict)
+        sname = String(sig)
+        haskey(local_dict, sname) || (local_dict[sname] = zeroFunc)
+    end
     typed = pack_typed_params(pv_base, parameterNameList, odeMetaTC.td_indices, tdParamDict, local_dict)
     lin = BulkScreenCell[BulkScreenCell(Float64.(vec(y0)), 0.0, 1, bulk_callbacks(0.0, 1 < CFG_MAX_GENS), 1_000_000 + i)]
     ndiv = 0; maxgen = 1; nextid = 1_000_000 + i
@@ -496,9 +525,9 @@ end
 
 # Restore TC curves in the global dict after founder SS (main loop also
 # packs TC_DICT explicitly per cell).
-inputFuncDict["TLR"] = TC_TLR
-inputFuncDict["BCR"] = TC_BCR
-inputFuncDict["NIK"] = TC_NIK
+for (sig, fn) in TC_SIG
+    inputFuncDict[sig] = fn
+end
 
 const NEXT_ID = Threads.Atomic{Int}(CFG_NFOUNDERS + 1)
 

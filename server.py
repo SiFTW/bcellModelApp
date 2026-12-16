@@ -228,11 +228,11 @@ def julia_literal(v):
     return json.dumps(str(v))
 
 
-def build_spatial_config(spec, jobdir, job_id, outdir):
+def build_spatial_config(spec, jobdir, job_id, outdir, signal_parameters=None):
     """Write a spatial.jl config file for this job; return its path."""
     curves = spec.get("curves", {})
     def pts(sig, phase):
-        return curves.get(sig, {}).get(phase)
+        return (curves.get(sig) or {}).get(phase)
     dim = int(spec.get("arrangement", {}).get("dim", 2)) if spec.get("mode") == "spatial" else 2
     arr = spec.get("arrangement", {})
     cfg = {
@@ -248,6 +248,28 @@ def build_spatial_config(spec, jobdir, job_id, outdir):
         "screen_autonomous": True,
         "tlr_curve": "none", "bcr_curve": "none", "c3d_bcr_boost": 0.0,
     }
+    sig_curves = {}
+    if isinstance(curves, dict):
+        for sig_name, phases in curves.items():
+            if not isinstance(phases, dict):
+                continue
+            def _clean_pts(raw_pts):
+                out_pts = []
+                if isinstance(raw_pts, list):
+                    for p in raw_pts:
+                        try:
+                            out_pts.append([float(p[0]), float(p[1])])
+                        except (TypeError, ValueError, IndexError):
+                            pass
+                return out_pts
+            ss_pts = _clean_pts(phases.get("SS"))
+            tc_pts = _clean_pts(phases.get("TC"))
+            if ss_pts or tc_pts:
+                sig_curves[str(sig_name)] = {"SS": ss_pts, "TC": tc_pts}
+    if sig_curves:
+        cfg["signal_curves"] = sig_curves
+    if signal_parameters:
+        cfg["signal_parameters"] = {str(k): str(v) for k, v in signal_parameters.items()}
     if spec.get("store_all_species"):
         cfg["store_all_species"] = True
     elif spec.get("store_species"):
@@ -341,18 +363,22 @@ def run_job(job_id):
     _model_id = spec.get("model_id", "tf7-combined")
     _model_manifest = None
     _model_dir = None
+    _signal_parameters = {}
     if _model_id and _model_id != "tf7-combined":
         _model_dir, _model_manifest, _cbk_path = stage_custom_model(_model_id, jobdir)
         if _model_manifest:
             env["BCELL_MODEL_MODULES_DIR"] = _model_dir
             env["BCELL_MODEL_MODULES"] = ",".join(_model_manifest.get("modules", []))
             env["BCELL_MODEL_LINKING"] = _model_manifest.get("linking", "linking2023")
+            _signal_parameters = _model_manifest.get("signal_parameters") or {}
+            if _signal_parameters:
+                env["BCELL_SIGNAL_PARAMETERS"] = json.dumps(_signal_parameters)
         if _cbk_path:
             env["BCELL_CALLBACKS_FILE"] = _cbk_path
             if "switch" in (_model_manifest.get("callbacks") or {}):
                 env["SPATIAL_RB_CONTINUOUS"] = "1"  # custom Rb switch needs the continuous-callback path
     if spec.get("mode") == "spatial":
-        cfg_path = build_spatial_config(spec, jobdir, job_id, outdir)
+        cfg_path = build_spatial_config(spec, jobdir, job_id, outdir, signal_parameters=_signal_parameters)
         cmd = [JULIA_BIN, f"--project={JULIA_DIR}", os.path.join(JULIA_DIR, "src", "spatial.jl"), cfg_path]
         expected_steps = float(spec.get("duration_h", 72))
     else:
@@ -372,6 +398,8 @@ def run_job(job_id):
             bulk_cfg["model_modules_dir"] = _model_dir
             bulk_cfg["model_modules"] = list(_model_manifest.get("modules", []))
             bulk_cfg["model_linking"] = _model_manifest.get("linking", "linking2023")
+            if _signal_parameters:
+                bulk_cfg["signal_parameters"] = _signal_parameters
         cfg_path = os.path.join(jobdir, "bulk_config.json")
         with open(cfg_path, "w") as f:
             json.dump(bulk_cfg, f, indent=1)
@@ -825,13 +853,24 @@ class Handler(BaseHTTPRequestHandler):
                     return self._err(400, "notebook content is required")
                 res = analyze_sheet(content, str(body.get("filename", "uploaded.ipynb")))
                 return self._json(res, 200 if res.get("ok") else 400)
+            if path == "/api/models/import/uncombine":
+                body = self._read_json(cap=50 * 1024 * 1024)
+                res = uncombine_model_files(
+                    body.get("reactions", ""),
+                    body.get("rate_laws", body.get("rateLaws", "")),
+                    body.get("parameters", ""),
+                    modules=body.get("modules") or [],
+                    linking_name=body.get("linking") or body.get("linking_name") or "linking2023")
+                if res.get("error"):
+                    return self._err(400, res["error"])
+                return self._json(res)
             if path == "/api/models/import/resolve":
                 body = self._read_json(cap=50 * 1024 * 1024)
                 res = resolve_imported_model(
                     body.get("modules") or [], body.get("linking") or {},
                     name=body.get("name"), notebook_content=body.get("notebook_content"),
                     analysis=body.get("analysis"), notebook_name=str(body.get("notebook_name", "")),
-                    callbacks=body.get("callbacks"))
+                    callbacks=body.get("callbacks"), signal_parameters=body.get("signal_parameters"))
                 if "error" in res:
                     return self._err(400, res["error"])
                 return self._json({**res, "ok": True})
@@ -1316,10 +1355,25 @@ def _bulk_repro_spec(slug, meta):
         curv = {"tlr_ss": _cp("TLR", "SS", zero), "tlr_tc": _cp("TLR", "TC", zero),
                 "bcr_ss": _cp("BCR", "SS", zero), "bcr_tc": _cp("BCR", "TC", zero),
                 "nik_ss": _cp("NIK", "SS", nikbase), "nik_tc": _cp("NIK", "TC", nikbase)}
+        all_curves = {}
+        for sig_name, phases in curves.items():
+            if not isinstance(phases, dict):
+                continue
+            dflt = nikbase if str(sig_name).upper() == "NIK" else zero
+            all_curves[str(sig_name)] = {
+                "SS": _cp(str(sig_name), "SS", dflt),
+                "TC": _cp(str(sig_name), "TC", dflt),
+            }
+        for sig_name, dflt in (("TLR", zero), ("BCR", zero), ("NIK", nikbase)):
+            if sig_name not in all_curves:
+                all_curves[sig_name] = {"SS": _norm_pts(None, dflt), "TC": _norm_pts(None, dflt)}
+        extra_signals = {k: v for k, v in all_curves.items() if k.upper() not in ("TLR", "BCR", "NIK")}
         muts = []
+        driver_muts = []
         for m in spec.get("mutations") or []:
             try:
-                muts.append([str(m[0]), float(m[1])])
+                entry = [str(m[0]), float(m[1])]
+                muts.append(entry); driver_muts.append(entry)
             except (TypeError, IndexError, ValueError):
                 pass
         trt = spec.get("treatment") or {}
@@ -1334,14 +1388,27 @@ def _bulk_repro_spec(slug, meta):
         duration = float(spec.get("duration_h", duration))
         max_gens = int(spec.get("max_gens", max_gens))
         name = str(spec.get("name") or name)
-        return {"curves": curv, "mutations": muts, "n_founders": int(n_founders or 100),
-                "divCV": divcv, "duration_h": duration, "preCV": pre_cv, "max_gens": max_gens,
-                "condition_name": name, "model_id": spec.get("model_id", "tf7-combined")}
+        res = {"curves": curv, "mutations": muts, "n_founders": int(n_founders or 100),
+               "divCV": divcv, "duration_h": duration, "preCV": pre_cv, "max_gens": max_gens,
+               "condition_name": name, "model_id": spec.get("model_id", "tf7-combined"),
+               "all_curves": all_curves, "extra_signals": extra_signals,
+               "seed": int(spec.get("seed", 123)),
+               "driver_mutations": driver_muts, "driver_treatment": trt}
+        if spec.get("store_all_species"):
+            res["store_all_species"] = True
+        elif spec.get("store_species"):
+            res["store_species"] = spec["store_species"]
+        return res
     cm = _bulk_sheet_curves_mutations_from_condition(meta.get("condition"))
-    return {"curves": {k: cm[k] for k in ("tlr_ss", "tlr_tc", "bcr_ss", "bcr_tc", "nik_ss", "nik_tc")},
-            "mutations": cm["mutations"], "n_founders": int(n_founders or 100), "divCV": divcv,
+    curv_std = {k: cm[k] for k in ("tlr_ss", "tlr_tc", "bcr_ss", "bcr_tc", "nik_ss", "nik_tc")}
+    all_curves = {"TLR": {"SS": curv_std["tlr_ss"], "TC": curv_std["tlr_tc"]},
+                  "BCR": {"SS": curv_std["bcr_ss"], "TC": curv_std["bcr_tc"]},
+                  "NIK": {"SS": curv_std["nik_ss"], "TC": curv_std["nik_tc"]}}
+    return {"curves": curv_std, "mutations": cm["mutations"], "n_founders": int(n_founders or 100), "divCV": divcv,
             "duration_h": duration, "preCV": pre_cv, "max_gens": max_gens,
-            "condition_name": str(meta.get("condition") or slug), "model_id": "tf7-combined"}
+            "condition_name": str(meta.get("condition") or slug), "model_id": "tf7-combined",
+            "all_curves": all_curves, "extra_signals": {}, "seed": 123,
+            "driver_mutations": cm["mutations"], "driver_treatment": {}}
 
 
 def _jl_vec(pairs):
@@ -1357,7 +1424,7 @@ def _safe_cond_name(name):
     return s[:80] or "run"
 
 
-def _sheet_conditions_cell_text(name, curves, mutations):
+def _sheet_conditions_cell_text(name, curves, mutations, extra_signals=None):
     zero = [[0.0, 0.0], [100000.0, 0.0]]
     nikbase = [[0.0, 0.75], [100000.0, 0.75]]
     tlr_ss = _norm_pts(curves.get("tlr_ss"), zero)
@@ -1369,21 +1436,50 @@ def _sheet_conditions_cell_text(name, curves, mutations):
     pnames = []
     pvals = []
     # Match the app engines: MYD88 self-activation is always forced to 0
-    seen = set()
-    pnames.append("k1_MYD88SELFACTIVATION-TLR"); pvals.append(0.0); seen.add("k1_MYD88SELFACTIVATION-TLR")
+    pnames.append("k1_MYD88SELFACTIVATION-TLR"); pvals.append(0.0)
     for m in mutations:
         try:
             pn, val = str(m[0]), float(m[1])
         except (TypeError, IndexError, ValueError):
             continue
-        if pn in seen:
-            # duplicate modifiers multiply: represent via sequential entries? sheet modifies sequentially too
-            pnames.append(pn); pvals.append(val)
-        else:
-            pnames.append(pn); pvals.append(val); seen.add(pn)
+        pnames.append(pn); pvals.append(val)
     cond_name = _safe_cond_name(name)
     plist = "[" + ", ".join(_jl_str(p) for p in pnames) + "]"
     vlist = "[" + ", ".join(repr(float(v)) for v in pvals) + "]"
+    # additional imported input curves (e.g. TNF, GR) in the same SS/TC sheet style
+    extra_points_lines = []
+    extra_signal_lines = []
+    extra_array_names = []
+    extra_push_lines = []
+    seen_extra = set()
+    for sig_name, phases in (extra_signals or {}).items():
+        sname = str(sig_name or "").strip()
+        if not sname or sname.upper() in ("TLR", "BCR", "NIK", "NIKBASE"):
+            continue
+        prefix = re.sub(r"[^a-z0-9_]", "_", sname.lower())
+        if not prefix or not prefix[0].isalpha():
+            prefix = "sig_" + prefix
+        arrpref = re.sub(r"[^A-Za-z0-9_]", "_", sname.upper())
+        if not arrpref or not arrpref[0].isalpha():
+            arrpref = "SIG_" + arrpref
+        if arrpref in seen_extra:
+            continue
+        seen_extra.add(arrpref)
+        ph = phases if isinstance(phases, dict) else {}
+        pss = _norm_pts(ph.get("SS"), zero)
+        ptc = _norm_pts(ph.get("TC"), zero)
+        extra_points_lines.append(f"{prefix}PointsSS = {_jl_vec(pss)}")
+        extra_points_lines.append(f"{prefix}PointsTC = {_jl_vec(ptc)}")
+        extra_signal_lines.append(f"{prefix}SignalSS = _interpCurve({prefix}PointsSS)")
+        extra_signal_lines.append(f"{prefix}SignalTC = _interpCurve({prefix}PointsTC)")
+        extra_array_names.append(f"{arrpref}SSArray=[]")
+        extra_array_names.append(f"{arrpref}TCArray=[]")
+        extra_push_lines.append(f"push!({arrpref}SSArray, {prefix}SignalSS)")
+        extra_push_lines.append(f"push!({arrpref}TCArray, {prefix}SignalTC)")
+    extra_points_text = ("\n" + "\n".join(extra_points_lines)) if extra_points_lines else ""
+    extra_signals_text = ("\n" + "\n".join(extra_signal_lines)) if extra_signal_lines else ""
+    extra_arrays_text = ("\n" + "\n".join(extra_array_names)) if extra_array_names else ""
+    extra_pushes_text = ("\n" + "\n".join(extra_push_lines)) if extra_push_lines else ""
     return f'''########################################################################
 ### Conditions for this reproduction (generated from Multiscale Modelling Tool result) ###
 ### Follows the sheet convention: input curves are defined for SS and TC phases   ###
@@ -1411,14 +1507,14 @@ tlrPointsTC = {_jl_vec(tlr_tc)}
 bcrPointsSS = {_jl_vec(bcr_ss)}
 bcrPointsTC = {_jl_vec(bcr_tc)}
 nikPointsSS = {_jl_vec(nik_ss)}
-nikPointsTC = {_jl_vec(nik_tc)}
+nikPointsTC = {_jl_vec(nik_tc)}{extra_points_text}
 
 tlrSignalSS = _interpCurve(tlrPointsSS)
 tlrSignalTC = _interpCurve(tlrPointsTC)
 bcrSignalSS = _interpCurve(bcrPointsSS)
 bcrSignalTC = _interpCurve(bcrPointsTC)
 nikSignalSS = _interpCurve(nikPointsSS)
-nikSignalTC = _interpCurve(nikPointsTC)
+nikSignalTC = _interpCurve(nikPointsTC){extra_signals_text}
 
 # Parameters that are mutated / modified in this run; these are NOT distributed
 _MUTATED_PARAMS = Set{{String}}({json.dumps(pnames)})
@@ -1431,7 +1527,7 @@ BCRTCArray=[]
 TLRSSArray=[]
 TLRTCArray=[]
 NIKSSArray=[]
-NIKTCArray=[]
+NIKTCArray=[]{extra_arrays_text}
 
 push!(conditions, {_jl_str(cond_name)})
 push!(paramsToChange, {plist})
@@ -1441,7 +1537,7 @@ push!(BCRTCArray, bcrSignalTC)
 push!(TLRSSArray, tlrSignalSS)
 push!(TLRTCArray, tlrSignalTC)
 push!(NIKSSArray, nikSignalSS)
-push!(NIKTCArray, nikSignalTC)
+push!(NIKTCArray, nikSignalTC){extra_pushes_text}
 '''
 
 
@@ -1506,6 +1602,92 @@ def _bundle_model_into_zip(zf, manifest, include_project=True):
             p = os.path.join(JULIA_DIR, fn)
             if os.path.isfile(p):
                 zf.write(p, arcname=fn)
+
+
+def _generate_bulk_driver_notebook(slug, meta, spec, manifest):
+    """Self-contained bulk reproduction notebook for models/results with additional imported
+    time-dependent input signals (the sheet template only wires TLR/BCR/NIK). It keeps the
+    sheet-style parameter/conditions/input-curve cells and runs the bundled bulk driver with
+    the exact configuration (including imported signal->parameter mappings)."""
+    extra = dict(spec.get("extra_signals") or {})
+    all_curves = dict(spec.get("all_curves") or {})
+    zero = [[0.0, 0.0], [100000.0, 0.0]]
+    for sig_name in (manifest.get("signal_parameters") or {}) if manifest else {}:
+        if str(sig_name).upper() not in ("TLR", "BCR", "NIK") and sig_name not in extra:
+            extra[sig_name] = {"SS": zero, "TC": zero}
+        if str(sig_name).upper() not in ("TLR", "BCR", "NIK") and sig_name not in all_curves:
+            all_curves[sig_name] = {"SS": zero, "TC": zero}
+    params = {
+        "SimName": "reproduce_" + _safe_cond_name(slug),
+        "numCells": int(spec.get("n_founders", 100)),
+        "maxTimeTC_min": float(spec.get("duration_h", 144.0)) * 60.0,
+        "maxGens": int(spec.get("max_gens", 12)),
+        "preCV": float(spec.get("preCV", 0.11)),
+        "divCV": float(spec.get("divCV", 0.072)),
+        "seed": int(spec.get("seed", 123)),
+    }
+    param_lines = ["# Simulation parameters (bulk multiscale run)", "SimName = " + _jl_str(params["SimName"]),
+                   f"numCells = {params['numCells']}",
+                   f"maxTimeTC = float(60*{params['maxTimeTC_min'] / 60.0})",
+                   f"maxGens = {params['maxGens']}",
+                   f"preCV = {repr(params['preCV'])}",
+                   f"divCV = {repr(params['divCV'])}",
+                   f"seed = {params['seed']}"]
+    if manifest and manifest.get("signal_parameters"):
+        mapping = {str(k): str(v) for k, v in manifest["signal_parameters"].items()}
+        param_lines.append("# Imported time-dependent signal -> parameter mappings")
+        param_lines.append("signalParameters = " + julia_literal(mapping))
+    cell_params = "\n".join(param_lines)
+    cell_cond = _sheet_conditions_cell_text(spec.get("condition_name") or slug, spec.get("curves") or {},
+                                            spec.get("mutations") or [], extra_signals=extra)
+    driver_cfg = {
+        "name": str(spec.get("condition_name") or slug),
+        "n_founders": int(spec.get("n_founders", 100)),
+        "divCV": float(spec.get("divCV", 0.072)),
+        "duration_h": float(spec.get("duration_h", 144.0)),
+        "seed": int(spec.get("seed", 123)),
+        "screen": True,
+        "max_gens": int(spec.get("max_gens", 12)),
+        "curves": all_curves,
+        "treatment": spec.get("driver_treatment") or {},
+        "mutations": spec.get("driver_mutations") or [],
+    }
+    if manifest and manifest.get("signal_parameters"):
+        driver_cfg["signal_parameters"] = {str(k): str(v) for k, v in manifest["signal_parameters"].items()}
+    if spec.get("store_all_species"):
+        driver_cfg["store_all_species"] = True
+    elif spec.get("store_species"):
+        driver_cfg["store_species"] = spec["store_species"]
+    env_lines = []
+    if manifest:
+        env_lines += [
+            'ENV["BCELL_MODEL_MODULES_DIR"] = joinpath(@__DIR__, "multiscaleModel_TF7_fast", "moduleDefinitionFiles")',
+            'ENV["BCELL_MODEL_MODULES"] = ' + _jl_str(",".join(manifest.get("modules", []))),
+            'ENV["BCELL_MODEL_LINKING"] = ' + _jl_str(manifest.get("linking", "linking2023")),
+        ]
+        if manifest.get("callbacks"):
+            env_lines.append('isfile(joinpath(@__DIR__, "custom_callbacks.jl")) && (ENV["BCELL_CALLBACKS_FILE"] = joinpath(@__DIR__, "custom_callbacks.jl"))')
+    cfg_json = json.dumps(driver_cfg, indent=1)
+    cell_run = "\n".join(env_lines) + ("\n" if env_lines else "") + '''# Build the exact bulk-driver config (including imported extra input signals) and run the bundled driver.
+bulk_config_json = raw"""''' + cfg_json + '''"""
+open(joinpath(@__DIR__, "bulk_config.json"), "w") do io
+    write(io, bulk_config_json)
+end
+juliabin = joinpath(Sys.BINDIR, "julia")
+run(`$juliabin --project=. --threads=auto tools/run_bulk.jl bulk_config.json outputs`)
+'''
+    nb = {
+        "cells": [
+            {"cell_type": "markdown", "metadata": {}, "source": [f"# Reproduce bulk run: {slug}\n",
+                "\n", "Generated by the Multiscale Modelling Tool. Unzip this bundle into a folder and open this notebook in JupyterHub with a Julia kernel. The cells follow the sheet convention for simulation parameters, conditions, mutations and SS/TC input curves (including additional imported signals), then run the bundled bulk engine with the exact original configuration.\n"]},
+            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell_params.splitlines(keepends=True)},
+            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell_cond.splitlines(keepends=True)},
+            {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": cell_run.splitlines(keepends=True)},
+        ],
+        "metadata": {"kernelspec": {"display_name": "Julia", "language": "julia", "name": "julia"}, "language_info": {"name": "julia"}},
+        "nbformat": 4, "nbformat_minor": 5,
+    }
+    return json.dumps(nb, indent=1).encode()
 
 
 def _generate_bulk_sheet_notebook(slug, meta, spec, manifest):
@@ -1709,9 +1891,18 @@ def _generate_spatial_notebook(slug, meta, cfg_text, manifest):
             sv = repr(v)
         param_lines.append(f"{k} = {sv}")
     cell_params = "# Simulation parameters (spatial multiscale run)\nSimName = " + _jl_str(params["SimName"]) + "\n" + "\n".join(param_lines)
+    extra_curves_sheet = {}
+    if spec and spec.get("mode") == "spatial":
+        for sig_name, phases in (spec.get("curves") or {}).items():
+            if str(sig_name).upper() in ("TLR", "BCR", "NIK") or not isinstance(phases, dict):
+                continue
+            extra_curves_sheet[str(sig_name)] = {
+                "SS": _norm_pts(phases.get("SS"), zero),
+                "TC": _norm_pts(phases.get("TC"), zero),
+            }
     cell_cond = _sheet_conditions_cell_text(condition_name,
         {"tlr_ss": tlr_ss, "tlr_tc": tlr_tc, "bcr_ss": bcr_ss, "bcr_tc": bcr_tc,
-         "nik_ss": nik_ss, "nik_tc": nik_tc}, muts)
+         "nik_ss": nik_ss, "nik_tc": nik_tc}, muts, extra_signals=extra_curves_sheet)
     # Build the spatial cfg from the original config literal (preserves all fields/signals/curves)
     env_lines = []
     if manifest and not manifest.get("predefined"):
@@ -1833,12 +2024,28 @@ def generate_repro_zip(slug):
         m = get_model(bspec["model_id"])
         if m:
             manifest = dict(m); manifest["predefined"] = bool(manifest.get("predefined", False))
-    nb_bytes = _generate_bulk_sheet_notebook(slug, meta, bspec, manifest)
+    extra_signals = dict(bspec.get("extra_signals") or {})
+    if manifest and manifest.get("signal_parameters"):
+        zero_sig = {"SS": [[0.0, 0.0], [100000.0, 0.0]], "TC": [[0.0, 0.0], [100000.0, 0.0]]}
+        for sig_name in manifest["signal_parameters"]:
+            if str(sig_name).upper() not in ("TLR", "BCR", "NIK") and sig_name not in extra_signals:
+                extra_signals[sig_name] = zero_sig
+    use_driver_notebook = bool(extra_signals)
+    if use_driver_notebook:
+        bspec["extra_signals"] = extra_signals
+        nb_bytes = _generate_bulk_driver_notebook(slug, meta, bspec, manifest)
+    else:
+        nb_bytes = _generate_bulk_sheet_notebook(slug, meta, bspec, manifest)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("reproduce.ipynb", nb_bytes)
         zf.writestr("README.txt", _repro_readme(slug, meta, "bulk"))
         _bundle_model_into_zip(zf, manifest)
+        if use_driver_notebook:
+            for fn, arc in [("core_setup.jl", "core_setup.jl"), ("tools/run_bulk.jl", "tools/run_bulk.jl")]:
+                srcp = os.path.join(JULIA_DIR, fn)
+                if os.path.isfile(srcp):
+                    zf.write(srcp, arcname=arc)
         if manifest and manifest.get("callbacks"):
             tmpdir = tempfile.mkdtemp(prefix="cbk-", dir=os.path.join(DATA_DIR, "tmp")) if os.path.isdir(os.path.join(DATA_DIR, "tmp")) else tempfile.mkdtemp(prefix="cbk-")
             try:
@@ -2809,6 +3016,78 @@ def _callback_summary(cb):
     return out
 
 
+def _extract_julia_string_dict(code, varname):
+    """Extract `varname = Dict("key" => "value", ...)` from comment-stripped Julia code."""
+    m = re.search(r"(?<![A-Za-z0-9_])" + re.escape(varname) + r"\s*=\s*Dict\s*\(", code)
+    if not m:
+        return {}
+    i = m.end() - 1  # at '('
+    depth = 0
+    in_str = False
+    j = i
+    n = len(code)
+    while j < n:
+        ch = code[j]
+        if in_str:
+            if ch == "\\" and j + 1 < n:
+                j += 2; continue
+            if ch == '"':
+                in_str = False
+            j += 1; continue
+        if ch == '"':
+            in_str = True; j += 1; continue
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+            if depth == 0:
+                inner = code[i + 1:j]
+                out = {}
+                for km in re.finditer(r'"([^"]+)"\s*=>\s*"([^"]*)"', inner):
+                    out[km.group(1)] = km.group(2)
+                return out
+        j += 1
+    return {}
+
+
+_DEFAULT_SIGNAL_PARAMETERS = {
+    "TLR": "k2_LPSmod-TLR",
+    "BCR": "k3_signal-BCR",
+    "NIK": "nik_deg_mod-NFkB-new",
+}
+
+
+def _signal_parameters_identity(sp):
+    """Identity for model matching: None means the default core TLR/BCR/NIK mapping."""
+    if not isinstance(sp, dict):
+        return None
+    merged = dict(_DEFAULT_SIGNAL_PARAMETERS)
+    for k, v in sp.items():
+        if str(k).strip() and str(v).strip():
+            merged[str(k).strip()] = str(v).strip()
+    if merged == _DEFAULT_SIGNAL_PARAMETERS:
+        return None
+    return json.dumps(merged, sort_keys=True, separators=(",", ":"))
+
+
+def validate_signal_parameters(sp):
+    if sp is None:
+        return {}, None
+    if not isinstance(sp, dict):
+        return None, "signal_parameters must be an object"
+    out = {}
+    for k, v in sp.items():
+        ks, vs = str(k or "").strip(), str(v or "").strip()
+        if not ks or not vs:
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_.+-]+", ks):
+            return None, f"invalid signal name: {k!r}"
+        if not re.fullmatch(r"[A-Za-z0-9_.+-]+", vs):
+            return None, f"invalid signal parameter name: {v!r}"
+        out[ks] = vs
+    return out, None
+
+
 def analyze_sheet(notebook_content, filename=""):
     try:
         nb = json.loads(notebook_content)
@@ -2940,6 +3219,9 @@ def analyze_sheet(notebook_content, filename=""):
         conditions.append({"name": cname, "mutations": muts, "signals": csig})
 
     callbacks = _extract_callbacks_from_code(raw_code)
+    td_params = _extract_julia_string_dict(clean, "tdParamDict")
+    signal_parameters = dict(_DEFAULT_SIGNAL_PARAMETERS)
+    signal_parameters.update({str(k): str(v) for k, v in td_params.items() if str(k).strip() and str(v).strip()})
 
     # sheet_parameters convenience
     def _minutes_to_h(v):
@@ -2970,6 +3252,272 @@ def analyze_sheet(notebook_content, filename=""):
         "callbacks": callbacks,
         "callback_summary": _callback_summary(callbacks),
         "has_callbacks": bool(callbacks),
+        "signal_parameters": signal_parameters,
+    }
+
+
+def _csv_rows(text):
+    """Parse CSV text into a list of rows of stripped-ish string fields (BOM/blank lines removed)."""
+    txt = str(text or "")
+    if txt.startswith("\ufeff"):
+        txt = txt[1:]
+    rows = []
+    try:
+        for row in csv.reader(io.StringIO(txt)):
+            if any((c or "").strip() for c in row):
+                rows.append(row)
+    except Exception:
+        return None
+    return rows
+
+
+def _csv_text(header, rows):
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(header)
+    for r in rows:
+        w.writerow(r)
+    return buf.getvalue()
+
+
+def uncombine_model_files(reactions_text, rate_laws_text, parameters_text, modules=None, linking_name="linking2023"):
+    """Reverse the sheet's combineModels step: split combined reactions/rateLaws/parameters CSV
+    text back into per-module files using the -<module> suffix appended to parameter names
+    (linking module parameters use the literal suffix -linking). Returns reconstructed module
+    and linking payloads ready for the import/model-creation workflow."""
+    p_rows = _csv_rows(parameters_text)
+    r_rows = _csv_rows(reactions_text)
+    l_rows = _csv_rows(rate_laws_text)
+    if p_rows is None or r_rows is None or l_rows is None:
+        return {"error": "could not parse one of the combined CSV files"}
+    if len(p_rows) < 1 or len(r_rows) < 1 or len(l_rows) < 1:
+        return {"error": "combined reactions, rateLaws and parameters files are all required"}
+
+    def col_map(header, names):
+        out = {}
+        norm = [str(h or "").strip().lstrip("\ufeff") for h in header]
+        for key, aliases in names.items():
+            found = None
+            for i, h in enumerate(norm):
+                if h.lower() in [a.lower() for a in aliases]:
+                    found = i; break
+            if found is None:
+                return None
+            out[key] = found
+        return out
+
+    p_cols = col_map(p_rows[0], {"parameter": ["parameter"], "value": ["value"], "distribute": ["distribute"]})
+    r_cols = col_map(r_rows[0], {"substrate": ["substrate"], "products": ["products"],
+                                  "kinetic": ["kinetic law", "kineticlaw", "kinetic_law"],
+                                  "modifiers": ["modifiers"], "parameters": ["parameters"]})
+    l_cols = col_map(l_rows[0], {"name": ["name"], "definition": ["definition"]})
+    if not p_cols or not r_cols or not l_cols:
+        return {"error": "unexpected combined CSV headers (expected parameter,value,distribute; Substrate,Products,Kinetic Law,Modifiers,Parameters; Name,Definition)"}
+
+    link_name = str(linking_name or "linking2023").strip() or "linking2023"
+    mods_in = []
+    seen_m = set()
+    for m in (modules or []):
+        mn = str(m or "").strip()
+        if mn and mn not in seen_m and mn != "linking":
+            mods_in.append(mn); seen_m.add(mn)
+
+    # parameter rows: (module, unsuffixed_name, value, distribute)
+    param_entries = []
+    for row in p_rows[1:]:
+        if len(row) <= max(p_cols["parameter"], p_cols["value"]):
+            continue
+        pname = str(row[p_cols["parameter"]]).strip()
+        if not pname:
+            continue
+        val = str(row[p_cols["value"]]).strip()
+        dist = str(row[p_cols["distribute"]]).strip() if len(row) > p_cols["distribute"] else ""
+        param_entries.append((pname, val, dist))
+
+    # map suffix -> module name (known notebook modules first, then inferred from parameter suffixes)
+    suffix_to_module = {}
+    for m in mods_in:
+        suffix_to_module[m] = m
+    suffix_to_module["linking"] = link_name
+    if link_name not in suffix_to_module:
+        suffix_to_module[link_name] = link_name
+
+    param_names = [p[0] for p in param_entries]
+    # helper: map a parameter/suffix token to (module, stripped_name)
+    def split_suffix(name, extra_inferred=None):
+        cands = dict(suffix_to_module)
+        if extra_inferred:
+            for k in extra_inferred:
+                cands.setdefault(k, extra_inferred[k])
+        for suf in sorted(cands.keys(), key=len, reverse=True):
+            if suf and name.endswith("-" + suf):
+                return cands[suf], name[:-(len(suf) + 1)]
+        return None, name
+
+    unresolved = [n for n in param_names if split_suffix(n)[0] is None]
+    if unresolved:
+        # infer repeated trailing suffixes (longest first) from the combined parameter names
+        suffix_counts = {}
+        for nm in param_names:
+            parts = nm.split("-")
+            for k in range(1, len(parts)):
+                suf = "-".join(parts[k:])
+                if suf:
+                    suffix_counts[suf] = suffix_counts.get(suf, 0) + 1
+        # candidate suffixes appearing at least twice; prefer longest so NFkB-new beats new
+        inferred = {}
+        uncovered = set(unresolved)
+        for suf in sorted(suffix_counts.keys(), key=lambda x: (-len(x), -suffix_counts[x])):
+            if suffix_counts[suf] < 2:
+                continue
+            matched = [nm for nm in uncovered if nm.endswith("-" + suf)]
+            if matched:
+                mod = suf if suf != "linking" else link_name
+                inferred[suf] = mod
+                # assign newly inferred module names to order
+                if mod != link_name and mod not in mods_in and mod not in seen_m:
+                    mods_in.append(mod); seen_m.add(mod)
+                uncovered -= set(matched)
+        already_unknown = []
+        for nm in unresolved:
+            if split_suffix(nm, inferred)[0] is None:
+                # last-resort: use final hyphen component as a module suffix
+                tail = nm.rsplit("-", 1)[-1] if "-" in nm else "misc"
+                inferred.setdefault(tail, tail)
+                already_unknown.append(nm)
+        # record inferred suffixes in suffix_to_module for later reaction token stripping
+        for k, v in inferred.items():
+            suffix_to_module.setdefault(k, v)
+
+    def split_token(tok):
+        for suf in sorted(suffix_to_module.keys(), key=len, reverse=True):
+            if suf and tok.endswith("-" + suf):
+                return suffix_to_module[suf], tok[:-(len(suf) + 1)], suf
+        return None, tok, None
+
+    warnings = []
+    params_by_mod = {}
+    param_order = []
+    for pname, val, dist in param_entries:
+        mod, base = split_suffix(pname)
+        if mod is None:
+            warnings.append("parameter %s has no recognised module suffix; assigned to %s" % (pname, link_name))
+            mod, base = link_name, pname
+        if mod not in params_by_mod:
+            params_by_mod[mod] = []
+            if mod not in mods_in and mod != link_name:
+                mods_in.append(mod)
+        params_by_mod[mod].append([base, val, dist])
+
+    # reactions: each reaction's Parameters tokens carry module suffixes
+    reactions_by_mod = {}
+    def add_reaction(mod, row):
+        reactions_by_mod.setdefault(mod, []).append(row)
+
+    for row in r_rows[1:]:
+        def _cell(key):
+            i = r_cols[key]
+            return str(row[i]).strip() if len(row) > i else ""
+        sub, prod, kin, modif, pars = _cell("substrate"), _cell("products"), _cell("kinetic"), _cell("modifiers"), _cell("parameters")
+        toks = [t for t in pars.split() if t]
+        stripped_toks = []
+        mods_seen = []
+        for tok in toks:
+            m, base, suf = split_token(tok)
+            if m is None:
+                stripped_toks.append(tok)
+            else:
+                stripped_toks.append(base)
+                if m not in mods_seen:
+                    mods_seen.append(m)
+        if not toks:
+            mod = link_name  # sheet linking reactions include parameter-less control/remove rows
+        elif len(mods_seen) == 1:
+            mod = mods_seen[0]
+        elif not mods_seen:
+            warnings.append("reaction %s -> %s has no recognised parameter suffix; assigned to %s" % (sub, prod, link_name))
+            mod = link_name
+        else:
+            # mixed module parameters in one reaction: keep it with the first module (rare)
+            mod = mods_seen[0]
+            warnings.append("reaction %s -> %s references parameters from multiple modules (%s)" % (sub, prod, ", ".join(mods_seen)))
+        add_reaction(mod, [sub, prod, kin, modif, " ".join(stripped_toks)])
+        if mod not in mods_in and mod != link_name:
+            mods_in.append(mod)
+
+    # rate laws: combined file is concatenated linking + modules; csv2model uses the last
+    # definition for duplicate names. Assign each module the definitions its reactions use.
+    rl_names_order = []
+    last_defs = {}
+    for row in l_rows[1:]:
+        if len(row) <= max(l_cols["name"], l_cols["definition"]):
+            continue
+        nm = str(row[l_cols["name"]]).strip()
+        df = str(row[l_cols["definition"]]).strip()
+        if not nm:
+            continue
+        if nm not in last_defs:
+            rl_names_order.append(nm)
+        last_defs[nm] = df  # later definitions override earlier ones, as in csv2model
+    # order of first appearance of each name in combined file
+    def rate_laws_for(mod):
+        rows = []
+        used = []
+        seen_u = set()
+        for rx in reactions_by_mod.get(mod, []):
+            law = rx[2].strip()
+            if law and law not in seen_u:
+                seen_u.add(law); used.append(law)
+        # preserve combined rateLaws order; include only definitions present in combined file
+        for nm in rl_names_order:
+            if nm in seen_u and nm in last_defs:
+                rows.append([nm, last_defs[nm]])
+        for nm in used:
+            if nm not in last_defs:
+                warnings.append("module %s uses kinetic law %r not present in combined rateLaws file" % (mod, nm))
+        return rows
+
+    # module ordering: notebook order first, then first appearance order for extra modules
+    mod_order = []
+    for m in mods_in:
+        if m != link_name and m not in mod_order:
+            mod_order.append(m)
+    # include any modules found only in reactions/parameters
+    for m in list(params_by_mod.keys()) + list(reactions_by_mod.keys()):
+        if m != link_name and m not in mod_order:
+            mod_order.append(m)
+    # drop empty modules only if they have neither reactions nor parameters
+    mod_order = [m for m in mod_order if params_by_mod.get(m) or reactions_by_mod.get(m)]
+
+    out_mods = []
+    for m in mod_order:
+        prows = params_by_mod.get(m, [])
+        rrows = reactions_by_mod.get(m, [])
+        lrows = rate_laws_for(m)
+        out_mods.append({
+            "name": m,
+            "reactions": _csv_text(["Substrate", "Products", "Kinetic Law", "Modifiers", "Parameters"], rrows),
+            "rate_laws": _csv_text(["Name", "Definition"], lrows),
+            "parameters": _csv_text(["parameter", "value", "distribute"], prows),
+            "rows": {"reactions": len(rrows), "rate_laws": len(lrows), "parameters": len(prows)},
+        })
+    link_prows = params_by_mod.get(link_name, [])
+    link_rrows = reactions_by_mod.get(link_name, [])
+    link_lrows = rate_laws_for(link_name)
+    linking_out = {
+        "name": link_name,
+        "reactions": _csv_text(["Substrate", "Products", "Kinetic Law", "Modifiers", "Parameters"], link_rrows),
+        "rate_laws": _csv_text(["Name", "Definition"], link_lrows),
+        "parameters": _csv_text(["parameter", "value", "distribute"], link_prows),
+        "rows": {"reactions": len(link_rrows), "rate_laws": len(link_lrows), "parameters": len(link_prows)},
+    }
+    return {
+        "ok": True,
+        "modules": out_mods,
+        "linking": linking_out,
+        "detected_modules": mod_order,
+        "linking_name": link_name,
+        "warnings": warnings[:20],
     }
 
 
@@ -3012,7 +3560,122 @@ def _all_models():
     return out
 
 
-def resolve_imported_model(modules_payload, linking_payload, name=None, notebook_content=None, analysis=None, notebook_name="", callbacks=None):
+_PARAM_OVERRIDE_MATCH = {
+    "linking2023": {"k1_bclxlExp": 39.0, "k1_mcl1Exp": 39.0, "k5_bclxlExp": 0.3},
+    "differentiation": {"k3_x_IRF4": 0.125, "k1_IRF4Deg": 0.0166667, "k3_x_Blimp1": 0.125,
+                        "k1_Blimp1Deg": 0.0166667, "k6_e_Blimp1": 0.0166667, "k1_e_pax5": 0.0333333,
+                        "k1_Pax5Deg": 0.0166667, "k2_kx_bcl6": 0.125, "k6_kx_Bcl6": 0.125,
+                        "k1_Bcl6Deg": 0.0166667, "k2_kx1_AID": 0.00625, "k1_AIDDeg": 0.0016667},
+}
+
+
+def _semantic_csv_rows(txt):
+    t = str(txt or "")
+    if t.startswith("\ufeff"):
+        t = t[1:]
+    try:
+        rows = [r for r in csv.reader(io.StringIO(t)) if any((c or "").strip() for c in r)]
+    except Exception:
+        return None
+    return rows
+
+
+def _sem_norm_val(mod, pname, val):
+    ov = _PARAM_OVERRIDE_MATCH.get(mod) or {}
+    v = ov.get(pname, val)
+    try:
+        return format(float(str(v).strip()), ".12g")
+    except (TypeError, ValueError):
+        return str(v or "").strip()
+
+
+def _sem_model_signature(mod_map):
+    """Semantic signature of a module/linking file map so combined-import reconstructions
+    (linking override rows removed, rate-law subsets/duplicate-last definitions) match."""
+    try:
+        modules = mod_map.get("modules") or {}
+        order = list(mod_map.get("modules_order") or [])
+        link = mod_map.get("linking") or {}
+        link_name = str(link.get("name") or "")
+        link_files = link.get("files") or {}
+    except Exception:
+        return None
+    if not order:
+        return None
+    def parse_files(files):
+        if not files:
+            return None
+        pr = _semantic_csv_rows(files.get("parameters"))
+        rr = _semantic_csv_rows(files.get("reactions"))
+        lr = _semantic_csv_rows(files.get("rate_laws"))
+        if pr is None or rr is None or lr is None:
+            return None
+        return pr, rr, lr
+    # parameters
+    params = {}
+    reactions = {}
+    rate_laws_by_mod = {}
+    for m in order + [link_name]:
+        files = link_files if m == link_name else (modules.get(m) or {})
+        parsed = parse_files(files)
+        if parsed is None:
+            return None
+        pr, rr, lr = parsed
+        prows = {}
+        for row in pr[1:]:
+            if len(row) >= 2 and str(row[0]).strip():
+                nm = str(row[0]).strip()
+                v = str(row[1]).strip()
+                if "p[" in v:
+                    continue  # combineModels removes p[...] parameter rows from the combined file
+                dist = str(row[2]).strip() if len(row) > 2 else ""
+                prows[nm] = (_sem_norm_val(m, nm, v), dist)
+        params[m] = prows
+        rrows = []
+        for row in rr[1:]:
+            cells = [str(c).strip() for c in (list(row) + [""] * 5)[:5]]
+            toks = tuple(sorted(t for t in cells[4].split() if t))
+            rrows.append((cells[0], cells[1], cells[2], cells[3], toks))
+        reactions[m] = rrows
+        lrows = []
+        for row in lr[1:]:
+            if len(row) >= 2 and str(row[0]).strip():
+                lrows.append((str(row[0]).strip(), re.sub(r"\s+", "", str(row[1])).lower()))
+        rate_laws_by_mod[m] = lrows
+    # linking overrides remove module reaction rows in combineModels
+    linking_pairs = set((r[0], r[1]) for r in reactions.get(link_name, []))
+    for m in order:
+        reactions[m] = sorted([r for r in reactions.get(m, []) if (r[0], r[1]) not in linking_pairs])
+    reactions[link_name] = sorted(reactions.get(link_name, []))
+    # effective rate laws: concatenated linking then modules; csv2model uses last definition
+    eff_rate_laws = {}
+    for m in [link_name] + order:
+        for nm, df in rate_laws_by_mod.get(m, []):
+            eff_rate_laws[nm] = df
+    used = set()
+    for m in [link_name] + order:
+        for r in reactions.get(m, []):
+            if r[2]:
+                used.add(r[2])
+    used_rate_laws = {nm: eff_rate_laws.get(nm) for nm in sorted(used) if eff_rate_laws.get(nm) is not None}
+    return {
+        "linking_name": link_name,
+        "modules": sorted(order),
+        "params": params,
+        "reactions": reactions,
+        "used_rate_laws": used_rate_laws,
+    }
+
+
+def _semantic_files_equal(cand_map, uploaded_map):
+    a = _sem_model_signature(cand_map)
+    b = _sem_model_signature(uploaded_map)
+    if not a or not b:
+        return False
+    return a == b
+
+
+def resolve_imported_model(modules_payload, linking_payload, name=None, notebook_content=None, analysis=None, notebook_name="", callbacks=None, signal_parameters=None):
     """Modules payload: [{name, reactions, rate_laws, parameters}], linking: {name, reactions, rate_laws, parameters}.
     Returns {'matched': manifest} | {'needs_name': True} | {'created': manifest} | {'error': msg}."""
     raw_cb = callbacks
@@ -3022,6 +3685,13 @@ def resolve_imported_model(modules_payload, linking_payload, name=None, notebook
     if cbk_err:
         return {"error": "callbacks: " + cbk_err}
     req_cb_identity = _callbacks_identity(cbks)
+    raw_sp = signal_parameters
+    if raw_sp is None and isinstance(analysis, dict):
+        raw_sp = analysis.get("signal_parameters")
+    sig_params, sig_err = validate_signal_parameters(raw_sp)
+    if sig_err:
+        return {"error": sig_err}
+    req_sig_identity = _signal_parameters_identity(sig_params)
     mods = []
     seen = set()
     for mod in modules_payload or []:
@@ -3052,6 +3722,9 @@ def resolve_imported_model(modules_payload, linking_payload, name=None, notebook
         cand_identity = None if cand.get("predefined") else _callbacks_identity(cand.get("callbacks") or {})
         if cand_identity != req_cb_identity:
             continue
+        cand_sig_identity = None if cand.get("predefined") else _signal_parameters_identity(cand.get("signal_parameters") or {})
+        if cand_sig_identity != req_sig_identity:
+            continue
         try:
             cmap = _model_file_map_from_manifest({**cand, "predefined": bool(cand.get("predefined"))})
         except Exception:
@@ -3062,14 +3735,20 @@ def resolve_imported_model(modules_payload, linking_payload, name=None, notebook
             continue
         if cmap["linking"]["name"] != uploaded["linking"]["name"]:
             continue
-        if cmap["linking"]["files"] != uploaded["linking"]["files"]:
-            continue
-        ok = True
-        for mn in uploaded["modules_order"]:
-            if cmap["modules"].get(mn) != uploaded["modules"].get(mn):
-                ok = False; break
+        ok = cmap["linking"]["files"] == uploaded["linking"]["files"]
         if ok:
-            matched = {k: cand.get(k) for k in ("id", "name", "modules", "linking", "predefined", "callbacks")}
+            for mn in uploaded["modules_order"]:
+                if cmap["modules"].get(mn) != uploaded["modules"].get(mn):
+                    ok = False; break
+        if not ok:
+            # semantic fallback (e.g. combined-model files reconstructed by uncombine)
+            try:
+                if _semantic_files_equal(cmap, uploaded):
+                    ok = True
+            except Exception:
+                ok = False
+        if ok:
+            matched = {k: cand.get(k) for k in ("id", "name", "modules", "linking", "predefined", "callbacks", "signal_parameters")}
             return {"matched": matched, "matched_id": cand.get("id")}
     if not name or not str(name).strip():
         return {"needs_name": True}
@@ -3091,6 +3770,8 @@ def resolve_imported_model(modules_payload, linking_payload, name=None, notebook
                 "linking": link_name, "created": time.strftime("%Y-%m-%dT%H:%M:%S")}
     if cbks:
         manifest["callbacks"] = cbks
+    if sig_params:
+        manifest["signal_parameters"] = sig_params
     if analysis:
         summary = {
             "parameters": analysis.get("parameters"),

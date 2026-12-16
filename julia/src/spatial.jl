@@ -128,6 +128,12 @@ if !isdefined(@__MODULE__, :CBK_EXTRA_DEATHS)
 end
 const CBK_EXTRA_DEATH_CBS = Tuple(ContinuousCallback(c, a, nothing, save_positions = (false, false)) for (c, a) in CBK_EXTRA_DEATHS)
 _cbset(parts...) = CallbackSet(parts..., CBK_EXTRA_DEATH_CBS...)
+_sig_params_cfg = getc("signal_parameters", nothing)
+if _sig_params_cfg isa AbstractDict
+    for (sig, pname) in _sig_params_cfg
+        tdParamDict[String(sig)] = String(pname)
+    end
+end
 prepareForSim(SimName, ["spatial"], [["k1_MYD88SELFACTIVATION-TLR"]], [[0.0]])
 const TC_ALG = make_strategyA_solver(tcSolverAlg; autodiff = useAutodiff)
 const SS_ALG = make_strategyA_solver(ssSolverAlg; autodiff = useAutodiff)
@@ -515,6 +521,21 @@ _tlrSSpts = getc("tlr_ss_points", nothing); _bcrSSpts = getc("bcr_ss_points", no
 inputFuncDict["TLR"] = _tlrSSpts === nothing ? tlrSignalSS : _appCurve(_tlrSSpts)
 inputFuncDict["BCR"] = _bcrSSpts === nothing ? bcrSignalSS : _appCurve(_bcrSSpts)
 inputFuncDict["NIK"] = _nikSSpts === nothing ? nikSignalSS : _appCurve(_nikSSpts)
+# APP-COPY PATCH: arbitrary imported signals (e.g. TNF, GR) from cfg["signal_curves"].
+const _SIG_CURVES_CFG = getc("signal_curves", nothing)
+for sig in keys(tdParamDict)
+    sname = String(sig)
+    haskey(inputFuncDict, sname) || (inputFuncDict[sname] = zeroFunc)
+end
+if _SIG_CURVES_CFG isa AbstractDict
+    for (sig, phs) in _SIG_CURVES_CFG
+        phs isa AbstractDict || continue
+        pts = get(phs, "SS", nothing)
+        if pts isa AbstractVector && !isempty(pts)
+            inputFuncDict[String(sig)] = _appCurve(pts)
+        end
+    end
+end
 
 # per-founder distributed parameters (same construction as initialiseFirstCells)
 thisDist = truncated(Normal(1.0, preCV); lower = 0.0)
@@ -564,6 +585,10 @@ function autonomous_draw(pv_base, i)
     y0 = findSSOfCell(InitConds, false, preSimTime, distributeDict, pv_base, parameterNameList, i)
     y0 = reset_birth_apoptosis!(y0)
     local_dict = Dict("TLR" => zeroFunc, "BCR" => zeroFunc, "NIK" => (tau -> 0.75))
+    for sig in keys(tdParamDict)
+        sname = String(sig)
+        haskey(local_dict, sname) || (local_dict[sname] = (tau -> 0.0))
+    end
     typed = pack_typed_params(pv_base, parameterNameList, odeMetaTC.td_indices, tdParamDict, local_dict)
     # lineage cells: (y, tbirth, gen, cb, tempid)
     lin = [(y = Float64.(vec(y0)), tb = 0.0, gen = 1, cb = spatial_callbacks(0.0, true), id = 1_000_000 + i)]
@@ -683,6 +708,17 @@ _tlrTCpts = getc("tlr_tc_points", nothing); _tlrTCpts !== nothing && (tlr_global
 _bcrTCpts = getc("bcr_tc_points", nothing); _bcrTCpts !== nothing && (bcr_global = _appCurve(_bcrTCpts))
 _nikTCpts = getc("nik_tc_points", nothing)
 nik_tc_global = _nikTCpts === nothing ? (tau -> 0.75) : _appCurve(_nikTCpts)
+# extra imported signal TC curves
+const SIGNAL_TC_FUNCS = Dict{String,Any}()
+if _SIG_CURVES_CFG isa AbstractDict
+    for (sig, phs) in _SIG_CURVES_CFG
+        phs isa AbstractDict || continue
+        pts = get(phs, "TC", nothing)
+        if pts isa AbstractVector && !isempty(pts)
+            SIGNAL_TC_FUNCS[String(sig)] = _appCurve(pts)
+        end
+    end
+end
 
 # ---------------- recording setup ----------------
 _rec_append = START_H > 0 && isfile(joinpath(RUNDIR, "snapshots.csv"))
@@ -746,9 +782,15 @@ for step in (step0 + 1):nsteps
         if C3D_BOOST > 0 && !isempty(FDC_LIST)
             bcr_mult = 1.0 + C3D_BOOST * fdc_contact(ci.pos, FDC_LIST)
         end
-        local_dict = Dict("TLR" => tlr_global,
+        local_dict = Dict{String,Any}("TLR" => tlr_global,
                           "BCR" => (tau -> bcr_global(tau) * bcr_mult * BCR_SCALE * (treat_on ? TREAT_BCR_SCALE : 1.0)),
                           "NIK" => (tau -> niklev))
+        for sig in keys(tdParamDict)
+            sname = String(sig)
+            if !haskey(local_dict, sname)
+                local_dict[sname] = get(SIGNAL_TC_FUNCS, sname, zeroFunc)
+            end
+        end
         typed = pack_typed_params(ci.params, parameterNameList, odeMetaTC.td_indices, tdParamDict, local_dict)
         prob = ODEProblem(odeFuncTC, ci.y, (t, t + DT_MIN), typed)
         sol = try

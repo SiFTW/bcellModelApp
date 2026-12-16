@@ -22,9 +22,19 @@ the detected n×3 module definition files plus the linking module's three
 files, reuses an identical existing model automatically, or asks for a name
 and saves the uploaded model under `data/models/<id>/` (including its
 callbacks, which are linked into the bulk and spatial engines for division
-and death). Imported parameters,
-input curves, the selected condition and its mutations are loaded into the
-run builder. Every result also has a **downloadable reproduction package**
+and death). Imported parameters, the selected condition and its mutations
+are loaded into the run builder; additional time-dependent signals such as
+TNF/GR are added as new SS/TC input-curve editors with the shapes defined in
+the notebook, and their signal→parameter mappings (`tdParamDict`) are stored
+and passed to the bulk/spatial engines.
+
+Module definition files can be supplied either per module (n×3 files plus
+linking×3) or as the three combined CSV files (`combinedModelDefinitionFiles`:
+reactions.csv, rateLaws.csv, parameters.csv). In combined mode the server
+reverses the sheet's `combineModels` step using the parameter-name module
+suffixes (e.g. `-TLR`, `-GR`, `-NFkB-new`; linking uses `-linking`) and
+rebuilds the `moduleName/reactions.csv`, `moduleName/rateLaws.csv` and
+`moduleName/parameters.csv` folder structure for the import interface. Every result also has a **downloadable reproduction package**
 (`/api/results/<slug>/repro.zip` / Repro `.zip` link on Results and run
 detail): a self-contained JupyterHub bundle containing a Julia notebook in
 the sheet format (parameters, `conditions`, `paramsToChange`,

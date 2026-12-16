@@ -2029,19 +2029,41 @@ async function renderHome(app) {
         '<div id="importNotebookStatus" class="status-box" style="display:none"></div>' +
         '<div id="importNotebookSummary" class="import-summary hidden-section"></div>' +
         '<div id="importFilesArea" class="hidden-section">' +
-          '<h3>Linking module files</h3>' +
-          '<div class="linking-module-card">' +
-            '<div class="grid-form">' +
-              '<label class="field"><span class="lbl">Linking module name</span><input type="text" id="importLinkName" value="linking2023"></label>' +
+          '<div class="linking-module-card" style="margin-top:10px">' +
+            '<h3>Module definition file source</h3>' +
+            '<div class="radio-group">' +
+              '<label><input type="radio" name="importFileMode" value="modules" checked> Per-module files (each module × 3 + linking × 3)</label>' +
+              '<label><input type="radio" name="importFileMode" value="combined"> Combined model files (3 combined CSVs → uncombine into modules)</label>' +
             '</div>' +
-            '<div class="grid-form" style="margin-top:10px">' +
-              '<label class="field"><span class="lbl">Reactions</span><input type="file" id="importLinkReactions"></label>' +
-              '<label class="field"><span class="lbl">Rate laws</span><input type="file" id="importLinkRateLaws"></label>' +
-              '<label class="field"><span class="lbl">Parameters</span><input type="file" id="importLinkParameters"></label>' +
+          '</div>' +
+          '<div id="importPerModuleArea">' +
+            '<h3>Linking module files</h3>' +
+            '<div class="linking-module-card">' +
+              '<div class="grid-form">' +
+                '<label class="field"><span class="lbl">Linking module name</span><input type="text" id="importLinkName" value="linking2023"></label>' +
+              '</div>' +
+              '<div class="grid-form" style="margin-top:10px">' +
+                '<label class="field"><span class="lbl">Reactions</span><input type="file" id="importLinkReactions"></label>' +
+                '<label class="field"><span class="lbl">Rate laws</span><input type="file" id="importLinkRateLaws"></label>' +
+                '<label class="field"><span class="lbl">Parameters</span><input type="file" id="importLinkParameters"></label>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div id="importCombinedArea" class="hidden-section">' +
+            '<h3>Combined model definition files</h3>' +
+            '<p class="muted" style="font-size:12.5px">Upload the three combined CSVs (combinedModelDefinitionFiles/reactions.csv, rateLaws.csv, parameters.csv). Module names are identified from the appended parameter-name suffixes (for example -TLR, -GR, -NFkB-new; linking parameters end in -linking) and the files are split back into moduleName/reactions.csv, moduleName/rateLaws.csv and moduleName/parameters.csv.</p>' +
+            '<div class="linking-module-card">' +
+              '<div class="grid-form">' +
+                '<label class="field"><span class="lbl">Combined reactions.csv</span><input type="file" id="importCombinedReactions" accept=".csv,text/csv"></label>' +
+                '<label class="field"><span class="lbl">Combined rateLaws.csv</span><input type="file" id="importCombinedRateLaws" accept=".csv,text/csv"></label>' +
+                '<label class="field"><span class="lbl">Combined parameters.csv</span><input type="file" id="importCombinedParameters" accept=".csv,text/csv"></label>' +
+              '</div>' +
+              '<div class="btn-row"><button type="button" id="uncombineCombinedBtn" class="primary">Uncombine into module files</button></div>' +
+              '<div id="importCombinedStatus" class="status-box" style="display:none"></div>' +
             '</div>' +
           '</div>' +
           '<h3>Module files <span id="importModuleCount" class="muted"></span></h3>' +
-          '<p class="muted" style="font-size:12.5px">Choose reactions, rate laws and parameters CSVs for every module detected in the notebook.</p>' +
+          '<p id="importModulesHint" class="muted" style="font-size:12.5px">Choose reactions, rate laws and parameters CSVs for every module detected in the notebook.</p>' +
           '<div id="importModulesList"></div>' +
           '<div id="importModelError" class="error-text custom-model-error" role="alert"></div>' +
           '<div class="btn-row"><button type="button" id="resolveImportModel" class="primary">Import model</button></div>' +
@@ -2169,8 +2191,11 @@ async function renderHome(app) {
   }
   function setEditorPoints(editor, pts) { editor.points = cleanPoints(pts).length ? deepCopyPoints(pts) : [[0, 0]]; renderEditorRows(editor); drawPreview(editor); }
   function applyCurvePreset(editor, presetName) {
+    if (presetName === '__imported') return;
     const map = cacheCurves && cacheCurves[editor.curve];
+    editor._importedPointsSet = false;
     if (map && map[presetName]) setEditorPoints(editor, map[presetName][editor.sub]);
+    else if (presetName === 'none') setEditorPoints(editor, [[0, 0], [100000, 0]]);
   }
   function createCurveEditor(curve, sub) {
     const wrap = document.createElement('div');
@@ -2192,26 +2217,60 @@ async function renderHome(app) {
     return wrap;
   }
   const curveHost = $('#curveEditors');
-  ['TLR', 'BCR', 'NIK'].forEach(curve => {
-    const card = document.createElement('div');
-    card.className = 'curve-card';
-    card.innerHTML = '<h3><span class="curve-code">' + curve + '</span> curve</h3><div class="curve-subs"></div>';
-    const subs = $('.curve-subs', card);
-    subs.appendChild(createCurveEditor(curve, 'SS'));
-    subs.appendChild(createCurveEditor(curve, 'TC'));
-    curveHost.appendChild(card);
-  });
-  function populateCurvePresets() {
-    Object.keys(editors).forEach(key => {
-      const editor = editors[key];
-      const map = cacheCurves[editor.curve] || {};
+  const builderCurveOrder = [];
+  const builderCurveCards = {};
+  function populateCurvePresetsForCurve(curve) {
+    ['SS', 'TC'].forEach(sub => {
+      const editor = editors[curve + ':' + sub];
+      if (!editor) return;
+      const map = (cacheCurves && cacheCurves[curve]) || {};
       const names = Object.keys(map);
-      editor.presetSel.innerHTML = names.map(n => '<option value="' + esc(n) + '">' + esc(n) + '</option>').join('');
-      let desired = editor.curve === 'NIK' ? 'baseline' : 'none';
-      if (names.indexOf(desired) === -1) desired = names[0] || '';
-      if (desired) { editor.presetSel.value = desired; applyCurvePreset(editor, desired); }
+      if (names.length) {
+        editor.presetSel.innerHTML = names.map(n => '<option value="' + esc(n) + '">' + esc(n) + '</option>').join('');
+        let desired = curve === 'NIK' ? 'baseline' : 'none';
+        if (names.indexOf(desired) === -1) desired = names[0] || '';
+        if (desired) { editor.presetSel.value = desired; applyCurvePreset(editor, desired); }
+      } else {
+        editor.presetSel.innerHTML = '<option value="none">none (zero)</option><option value="__imported">Imported from notebook</option>';
+        editor.presetSel.value = editor._importedPointsSet ? '__imported' : 'none';
+        if (!editor._importedPointsSet) setEditorPoints(editor, [[0, 0], [100000, 0]]);
+      }
     });
   }
+  function addBuilderCurve(curve) {
+    const name = String(curve || '').trim();
+    if (!name || builderCurveCards[name]) return;
+    const card = document.createElement('div');
+    card.className = 'curve-card';
+    card.setAttribute('data-curve', name);
+    card.innerHTML = '<h3><span class="curve-code">' + esc(name) + '</span> curve</h3><div class="curve-subs"></div>';
+    const subs = $('.curve-subs', card);
+    subs.appendChild(createCurveEditor(name, 'SS'));
+    subs.appendChild(createCurveEditor(name, 'TC'));
+    curveHost.appendChild(card);
+    builderCurveCards[name] = card;
+    builderCurveOrder.push(name);
+    if (cacheCurves) populateCurvePresetsForCurve(name);
+  }
+  function removeBuilderCurve(curve) {
+    const card = builderCurveCards[curve];
+    if (!card) return;
+    card.remove();
+    delete builderCurveCards[curve];
+    delete editors[curve + ':SS'];
+    delete editors[curve + ':TC'];
+    const i = builderCurveOrder.indexOf(curve);
+    if (i !== -1) builderCurveOrder.splice(i, 1);
+  }
+  function resetExtraBuilderCurves(keepSet) {
+    builderCurveOrder.slice().forEach(c => {
+      if (['TLR', 'BCR', 'NIK'].indexOf(c) === -1 && !(keepSet && keepSet.has(c))) removeBuilderCurve(c);
+    });
+  }
+  function populateCurvePresets() {
+    Object.keys(builderCurveCards).forEach(populateCurvePresetsForCurve);
+  }
+  ['TLR', 'BCR', 'NIK'].forEach(addBuilderCurve);
   populateCurvePresets();
 
   /* --- parameter autocomplete (treatment targets & mutations) --- */
@@ -2773,7 +2832,7 @@ async function renderHome(app) {
   if (addMutationBtn) addMutationBtn.addEventListener('click', () => addMutationRow('', 1));
 
   /* --- notebook-sheet model import --- */
-  const importState = { analysis: null, content: '', notebookName: '', resolvedModelId: null, applied: false, busy: false, autoJobName: '' };
+  const importState = { analysis: null, content: '', notebookName: '', resolvedModelId: null, applied: false, busy: false, autoJobName: '', uncombined: null, fileMode: 'modules' };
   const importPanel = $('#importModelPanel');
   const importToggle = $('#importModelToggle');
   if (importToggle && importPanel) {
@@ -2843,7 +2902,13 @@ async function renderHome(app) {
     }
     const extra = Object.keys(a.signals || {}).filter(k => ['tlr', 'bcr', 'nik'].indexOf(k) === -1);
     if (extra.length) {
-      html += '<p class="muted" style="font-size:12.5px;margin-top:6px">Additional signals detected: <strong>' + esc(extra.map(s => s.toUpperCase()).join(', ')) + '</strong>. The run builder has curve editors for TLR, BCR and NIK; extra signals are reported here and preserved in the model notebook.</p>';
+      const sp = a.signal_parameters || {};
+      const extraInfo = extra.map(sv => {
+        const canon = Object.keys(sp).find(k => k.toLowerCase() === sv.toLowerCase()) || sv.toUpperCase();
+        const target = sp[canon];
+        return canon + (target ? ' → ' + target : '');
+      }).join(', ');
+      html += '<p class="muted" style="font-size:12.5px;margin-top:6px">Additional time-dependent input curves detected: <strong>' + esc(extraInfo) + '</strong>. Importing adds matching SS/TC curve editors to the Signalling curves section with the imported shapes.</p>';
     }
     if (a.curve_error) html += '<p class="error-text" style="font-size:12.5px">Curve evaluation warning: ' + esc(a.curve_error) + '</p>';
     html += '</div>';
@@ -2868,6 +2933,7 @@ async function renderHome(app) {
       editor.presetSel.appendChild(opt);
     }
     editor.presetSel.value = '__imported';
+    editor._importedPointsSet = true;
     setEditorPoints(editor, pts);
   }
   function applyImportedSheet(condIdx) {
@@ -2894,14 +2960,40 @@ async function renderHome(app) {
         importState.autoJobName = cond.name;
       }
     }
-    ['TLR', 'BCR', 'NIK'].forEach(kind => {
-      const key = kind.toLowerCase();
-      const sig = (cond && cond.signals && cond.signals[key]) || (a.signals && a.signals[key]) || null;
-      if (!sig) return;
+    const sp = a.signal_parameters || {};
+    function canonicalSignalKey(kind) {
+      const lower = String(kind || '').toLowerCase();
+      const found = Object.keys(sp).find(k => k.toLowerCase() === lower);
+      return found || String(kind || '').toUpperCase();
+    }
+    const signalKinds = new Map();
+    function addSignalKind(kind) {
+      if (!kind) return;
+      const canon = canonicalSignalKey(kind);
+      if (!signalKinds.has(canon)) signalKinds.set(canon, String(kind).toLowerCase());
+    }
+    ['tlr', 'bcr', 'nik'].forEach(addSignalKind);
+    Object.keys(a.signals || {}).forEach(addSignalKind);
+    if (cond && cond.signals) Object.keys(cond.signals).forEach(addSignalKind);
+    const keepSignals = new Set(signalKinds.keys());
+    resetExtraBuilderCurves(keepSignals);
+    signalKinds.forEach((lowerKey, curveName) => addBuilderCurve(curveName));
+    function hasNonZeroCurve(entry) {
+      return !!(entry && Array.isArray(entry.points) && entry.points.some(p => Math.abs(Number(p[1])) > 1e-12));
+    }
+    signalKinds.forEach((lowerKey, curveName) => {
+      const cs = (cond && cond.signals) ? (cond.signals[lowerKey] || cond.signals[curveName]) : null;
+      const as = a.signals ? (a.signals[lowerKey] || a.signals[curveName]) : null;
+      const isExtra = ['TLR', 'BCR', 'NIK'].indexOf(curveName) === -1;
       ['SS', 'TC'].forEach(ph => {
-        const entry = sig[ph];
+        let entry = (cs && cs[ph]) || (as && as[ph]);
+        if (isExtra && cs && cs[ph] && as && as[ph] && !hasNonZeroCurve(cs[ph]) && hasNonZeroCurve(as[ph])) {
+          // For additional imported signals keep the shape defined by the notebook signal
+          // function when the condition only uses a zero placeholder array.
+          entry = as[ph];
+        }
         if (entry && Array.isArray(entry.points) && entry.points.length) {
-          setImportedEditorPoints(editors[kind + ':' + ph], entry.points);
+          setImportedEditorPoints(editors[curveName + ':' + ph], entry.points);
         }
       });
     });
@@ -2930,6 +3022,63 @@ async function renderHome(app) {
     applyImportedSheet(Number.isFinite(idx) ? idx : 0);
     setStatus($('#importModelStatus'), 'Model "' + (modelName || modelId) + '" selected. Applied notebook parameters, input curves and condition mutations to the run builder.', 'success');
   }
+  function currentImportFileMode() {
+    const r = $('input[name="importFileMode"]:checked');
+    return r ? r.value : 'modules';
+  }
+  function renderReconstructedModules(data) {
+    const host = $('#importModulesList');
+    if (!host) return;
+    host.innerHTML = '';
+    function mkCard(obj, isLink) {
+      const card = document.createElement('div');
+      card.className = 'custom-module-card import-module-card reconstructed' + (isLink ? ' linking-module-card' : '');
+      card.setAttribute('data-module', obj.name || '');
+      const rows = obj.rows || {};
+      const stats = (rows.reactions !== undefined ? rows.reactions : '') + ' reactions · ' +
+        (rows.rate_laws !== undefined ? rows.rate_laws : '') + ' rate laws · ' +
+        (rows.parameters !== undefined ? rows.parameters : '') + ' parameters';
+      card.innerHTML =
+        '<div class="grid-form">' +
+          '<label class="field"><span class="lbl">' + (isLink ? 'Linking module' : 'Module') + '</span><input type="text" value="' + esc(obj.name || '') + '" readonly></label>' +
+          '<div class="field"><span class="lbl">Rebuilt files</span><div class="muted" style="font-size:12.5px;padding-top:6px">' + esc(stats) + '</div></div>' +
+        '</div>' +
+        '<details class="reconstructed-files" style="margin-top:8px"><summary style="cursor:pointer;font-size:13px">Show reconstructed ' + esc(obj.name || '') + '/{reactions,rateLaws,parameters}.csv</summary>' +
+          '<div class="grid-form" style="margin-top:8px">' +
+            '<label class="field"><span class="lbl">reactions.csv</span><textarea readonly rows="8" class="callback-textarea" style="min-height:150px;font-family:monospace;font-size:12px">' + esc(obj.reactions || '') + '</textarea></label>' +
+            '<label class="field"><span class="lbl">rateLaws.csv</span><textarea readonly rows="8" class="callback-textarea" style="min-height:150px;font-family:monospace;font-size:12px">' + esc(obj.rate_laws || '') + '</textarea></label>' +
+            '<label class="field"><span class="lbl">parameters.csv</span><textarea readonly rows="8" class="callback-textarea" style="min-height:150px;font-family:monospace;font-size:12px">' + esc(obj.parameters || '') + '</textarea></label>' +
+          '</div>' +
+        '</details>';
+      return card;
+    }
+    (data.modules || []).forEach(m => host.appendChild(mkCard(m, false)));
+    if (data.linking) host.appendChild(mkCard(data.linking, true));
+    const cnt = $('#importModuleCount');
+    if (cnt) cnt.textContent = '(reconstructed from combined files: ' + (data.modules || []).length + ' module' + ((data.modules || []).length === 1 ? '' : 's') + ' + linking)';
+    const hint = $('#importModulesHint');
+    if (hint) hint.textContent = 'Rebuilt folder structure ready: ' + (data.detected_modules || []).join(', ') + (data.linking ? ' + ' + data.linking.name : '') + '. Press “Import model” to reuse an identical model or name and save these files.';
+  }
+  function applyImportFileModeUI() {
+    const mode = currentImportFileMode();
+    importState.fileMode = mode;
+    const per = $('#importPerModuleArea'), comb = $('#importCombinedArea');
+    if (per) per.classList.toggle('hidden-section', mode !== 'modules');
+    if (comb) comb.classList.toggle('hidden-section', mode !== 'combined');
+    if (!importState.analysis) return;
+    if (mode === 'combined') {
+      if (importState.uncombined) {
+        renderReconstructedModules(importState.uncombined);
+      } else {
+        const host = $('#importModulesList');
+        if (host) host.innerHTML = '';
+        const cnt = $('#importModuleCount');
+        if (cnt) cnt.textContent = '';
+        const hint = $('#importModulesHint');
+        if (hint) hint.textContent = 'Upload the three combined CSVs and press “Uncombine into module files” to rebuild the per-module files.';
+      }
+    }
+  }
   function renderImportFileInputs(a) {
     const host = $('#importModulesList');
     if (!host) return;
@@ -2949,6 +3098,8 @@ async function renderHome(app) {
     });
     const cnt = $('#importModuleCount');
     if (cnt) cnt.textContent = '(' + (a.modules || []).length + ' module' + ((a.modules || []).length === 1 ? '' : 's') + ' × 3 files + linking × 3 files)';
+    const hint = $('#importModulesHint');
+    if (hint) hint.textContent = 'Choose reactions, rate laws and parameters CSVs for every module detected in the notebook.';
     ['#importLinkReactions', '#importLinkRateLaws', '#importLinkParameters'].forEach(id => { const el = $(id); if (el) el.value = ''; });
     const linkInput = $('#importLinkName');
     if (linkInput) linkInput.value = a.linking || 'linking2023';
@@ -2957,6 +3108,35 @@ async function renderHome(app) {
     if (nameInput) nameInput.value = '';
     const filesArea = $('#importFilesArea');
     if (filesArea) filesArea.classList.remove('hidden-section');
+  }
+  async function runUncombineCombined() {
+    const statusEl = $('#importCombinedStatus');
+    const errEl = $('#importModelError');
+    if (errEl) errEl.textContent = '';
+    if (!importState.analysis) { setStatus(statusEl, 'Analyze a notebook first.', 'error'); return; }
+    try {
+      const rx = await readFileText(importFileInput($('#importCombinedReactions'), 'Combined reactions.csv'));
+      const rl = await readFileText(importFileInput($('#importCombinedRateLaws'), 'Combined rateLaws.csv'));
+      const par = await readFileText(importFileInput($('#importCombinedParameters'), 'Combined parameters.csv'));
+      const linkName = String(($('#importLinkName') || {}).value || importState.analysis.linking || 'linking2023').trim() || 'linking2023';
+      setStatus(statusEl, 'Uncombining model files into per-module reactions, rate laws and parameters…', 'info');
+      const res = await fetchJSON('/api/models/import/uncombine', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reactions: rx, rate_laws: rl, parameters: par, modules: importState.analysis.modules || [], linking: linkName })
+      });
+      if (!res || res.ok === false) throw new Error((res && res.error) || 'Uncombine failed.');
+      importState.uncombined = res;
+      renderReconstructedModules(res);
+      const det = (res.detected_modules || []).map(n => n).join(', ');
+      let msg = 'Identified modules from parameter suffixes: ' + det + '. Reconstructed ' + (res.modules || []).length + ' module' + ((res.modules || []).length === 1 ? '' : 's') + ' × 3 files + linking × 3 files.';
+      if (Array.isArray(res.warnings) && res.warnings.length) msg += ' Warnings: ' + res.warnings.join('; ');
+      setStatus(statusEl, msg, 'success');
+      $('#importNameWrap').classList.add('hidden-section');
+      const mStatus = $('#importModelStatus');
+      if (mStatus) { mStatus.style.display = 'none'; mStatus.textContent = ''; }
+    } catch (err) {
+      setStatus(statusEl, 'Could not uncombine model files: ' + (err && err.message ? err.message : err), 'error');
+    }
   }
   async function analyzeImportNotebook() {
     const input = $('#importNotebookFile');
@@ -2985,8 +3165,15 @@ async function renderHome(app) {
       importState.notebookName = file.name;
       importState.resolvedModelId = null;
       importState.applied = false;
+      importState.uncombined = null;
+      ['#importCombinedReactions', '#importCombinedRateLaws', '#importCombinedParameters'].forEach(id => { const el = $(id); if (el) el.value = ''; });
+      const cStatus = $('#importCombinedStatus');
+      if (cStatus) { cStatus.style.display = 'none'; cStatus.textContent = ''; }
+      const modRadio = $('input[name="importFileMode"][value="modules"]');
+      if (modRadio) modRadio.checked = true;
       renderImportSummary(data);
       renderImportFileInputs(data);
+      applyImportFileModeUI();
       setStatus(statusEl, 'Detected ' + (data.modules || []).length + ' module' + ((data.modules || []).length === 1 ? '' : 's') + ' and linking module "' + (data.linking || 'linking2023') + '". Choose the matching module definition files below.', 'success');
       const mStatus = $('#importModelStatus');
       if (mStatus) { mStatus.style.display = 'none'; mStatus.textContent = ''; }
@@ -3007,6 +3194,23 @@ async function renderHome(app) {
     return input.files[0];
   }
   async function collectImportPayload() {
+    if (currentImportFileMode() === 'combined') {
+      const u = importState.uncombined;
+      if (!u || !Array.isArray(u.modules) || !u.modules.length) {
+        throw new Error('Upload the three combined model files and press “Uncombine into module files” first.');
+      }
+      const lk = u.linking || {};
+      if (!lk.name) throw new Error('Combined import did not produce a linking module.');
+      const modules = u.modules.map(m => ({ name: m.name, reactions: m.reactions, rate_laws: m.rate_laws, parameters: m.parameters }));
+      return {
+        modules,
+        linking: { name: lk.name, reactions: lk.reactions, rate_laws: lk.rate_laws, parameters: lk.parameters },
+        reconstructed: true,
+        notebook_content: importState.content,
+        notebook_name: importState.notebookName,
+        analysis: importState.analysis
+      };
+    }
     const linkName = String(($('#importLinkName') || {}).value || '').trim();
     if (!linkName) throw new Error('Linking module name is required.');
     const linking = {
@@ -3045,6 +3249,26 @@ async function renderHome(app) {
   }
   const analyzeNotebookBtn = $('#analyzeNotebookBtn');
   if (analyzeNotebookBtn) analyzeNotebookBtn.addEventListener('click', analyzeImportNotebook);
+  $$('input[name="importFileMode"]').forEach(r => r.addEventListener('change', () => {
+    if (currentImportFileMode() === 'modules' && importState.analysis) {
+      importState.uncombined = null;
+      renderImportFileInputs(importState.analysis);
+      $('#importNameWrap').classList.add('hidden-section');
+    }
+    applyImportFileModeUI();
+  }));
+  const uncombineCombinedBtn = $('#uncombineCombinedBtn');
+  if (uncombineCombinedBtn) uncombineCombinedBtn.addEventListener('click', runUncombineCombined);
+  ['#importCombinedReactions', '#importCombinedRateLaws', '#importCombinedParameters'].forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener('change', () => {
+      const allChosen = ['#importCombinedReactions', '#importCombinedRateLaws', '#importCombinedParameters'].every(sid => {
+        const inp = $(sid); return !!(inp && inp.files && inp.files[0]);
+      });
+      if (allChosen && importState.analysis) runUncombineCombined();
+    });
+  });
   const importNotebookFile = $('#importNotebookFile');
   if (importNotebookFile) importNotebookFile.addEventListener('change', () => {
     const s = $('#importNotebookStatus');
@@ -3491,7 +3715,11 @@ async function renderHome(app) {
       else divCV = num($('#divCVSel').value, 0);
 
       const curves = {};
-      ['TLR', 'BCR', 'NIK'].forEach(c => { curves[c] = { SS: cleanPoints(editors[c + ':SS'].points), TC: cleanPoints(editors[c + ':TC'].points) }; });
+      builderCurveOrder.forEach(c => {
+        if (editors[c + ':SS'] && editors[c + ':TC']) {
+          curves[c] = { SS: cleanPoints(editors[c + ':SS'].points), TC: cleanPoints(editors[c + ':TC'].points) };
+        }
+      });
 
       const targets = $$('.target-row').map(row => {
         const inp = $('.param-input', row);
