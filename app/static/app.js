@@ -495,6 +495,236 @@ function drawChart(canvas, series, opts) {
   return geom;
 }
 
+/* ---------- chart/data export helpers ---------- */
+function downloadBlob(blob, filename) {
+  if (!blob) return;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename || 'download';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ } }, 1000);
+}
+function csvEscape(v) {
+  if (v === null || v === undefined) return '';
+  const s = String(v);
+  return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function xmlEscape(v) { return esc(v); }
+function truncateLabel(text, maxLen) {
+  const s = String(text === null || text === undefined ? '' : text);
+  const max = maxLen || 28;
+  return s.length > max ? s.slice(0, Math.max(0, max - 1)) + '…' : s;
+}
+function sanitizeExportBase(v) {
+  const s = String(v || 'chart').trim().replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+  return s || 'chart';
+}
+/* seriesArr: [{label,color,points:[[x,y]...]}] visible only; opts: {title,xLabel,yLabel,logY,width,height,legend} */
+function chartToSVG(seriesArr, opts) {
+  opts = opts || {};
+  const width = Math.round(Number(opts.width) || 1100);
+  const height = Math.round(Number(opts.height) || 520);
+  const title = opts.title ? String(opts.title) : '';
+  const xLabel = opts.xLabel ? String(opts.xLabel) : '';
+  const yLabel = opts.yLabel ? String(opts.yLabel) : '';
+  const logY = !!opts.logY;
+  const allSeries = (Array.isArray(seriesArr) ? seriesArr : []).filter(s => s && s.visible !== false);
+  const showLegend = opts.legend !== false && allSeries.length > 1;
+  const marginL = 70, marginB = 45, marginT = 40;
+  const marginR = showLegend ? 210 : 16;
+  const plotW = Math.max(10, width - marginL - marginR);
+  const plotH = Math.max(10, height - marginT - marginB);
+  let xMin = Infinity, xMax = -Infinity, yMin = Infinity, yMax = -Infinity;
+  allSeries.forEach(s => {
+    if (!Array.isArray(s.points)) return;
+    s.points.forEach(p => {
+      if (!p) return;
+      const x = Number(p[0]), y = Number(p[1]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      xMin = Math.min(xMin, x); xMax = Math.max(xMax, x);
+      if (logY) {
+        if (y > 0) { const ly = Math.log10(y); yMin = Math.min(yMin, ly); yMax = Math.max(yMax, ly); }
+      } else {
+        yMin = Math.min(yMin, y); yMax = Math.max(yMax, y);
+      }
+    });
+  });
+  /* logY: yMin/yMax above are in log10 space (smallest positive sets the low end) */
+  if (!Number.isFinite(xMin)) { xMin = 0; xMax = 1; }
+  if (!Number.isFinite(yMin)) { yMin = 0; yMax = 1; }
+  if (xMin === xMax) { xMin -= 1; xMax += 1; }
+  if (yMin === yMax) { yMin -= logY ? 0.5 : 1; yMax += logY ? 0.5 : 1; }
+  const xPad = (xMax - xMin) * 0.05 || 1; xMin -= xPad; xMax += xPad;
+  const yPad = (yMax - yMin) * 0.08 || (logY ? 0.5 : 1); yMin -= yPad; yMax += yPad;
+  let yTicks = [], yTickLabels = [];
+  if (logY) {
+    let eMin = Math.ceil(yMin), eMax = Math.floor(yMax);
+    if (eMin > eMax) {
+      eMin = Math.floor(yMin); eMax = Math.ceil(yMax);
+      yMin = Math.min(yMin, eMin); yMax = Math.max(yMax, eMax);
+    }
+    for (let e = eMin; e <= eMax; e++) { yTicks.push(e); yTickLabels.push(fmtTick(Math.pow(10, e))); }
+  } else {
+    yTicks = niceTicks(yMin, yMax, 5);
+    yTickLabels = yTicks.map(t => fmtTick(t));
+  }
+  const xTicks = niceTicks(xMin, xMax, 5);
+  const X = x => marginL + ((x - xMin) / (xMax - xMin)) * plotW;
+  const Y = yv => marginT + (1 - ((yv - yMin) / (yMax - yMin))) * plotH;
+  const toY = y => logY ? (y > 0 ? Math.log10(y) : null) : y;
+  const fc = v => Number(v).toFixed(2);
+  const parts = [];
+  parts.push('<?xml version="1.0" encoding="UTF-8"?>');
+  parts.push('<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + ' ' + height + '" font-family="sans-serif">');
+  parts.push('<rect x="0" y="0" width="' + width + '" height="' + height + '" fill="#ffffff"/>');
+  if (title) parts.push('<text x="16" y="24" font-size="16" font-weight="600" fill="#17202a">' + xmlEscape(title) + '</text>');
+  /* gridlines + tick labels */
+  xTicks.forEach(tx => {
+    const px = fc(X(tx));
+    parts.push('<line x1="' + px + '" y1="' + marginT + '" x2="' + px + '" y2="' + (marginT + plotH) + '" stroke="#eef1f5" stroke-width="1"/>');
+    parts.push('<text x="' + px + '" y="' + (marginT + plotH + 16) + '" font-size="11" fill="#5d6b7a" text-anchor="middle">' + xmlEscape(fmtTick(tx)) + '</text>');
+  });
+  yTicks.forEach((ty, i) => {
+    const py = fc(Y(ty));
+    parts.push('<line x1="' + marginL + '" y1="' + py + '" x2="' + (marginL + plotW) + '" y2="' + py + '" stroke="#eef1f5" stroke-width="1"/>');
+    parts.push('<text x="' + (marginL - 6) + '" y="' + fc(Y(ty) + 4) + '" font-size="11" fill="#5d6b7a" text-anchor="end">' + xmlEscape(yTickLabels[i]) + '</text>');
+  });
+  /* axes */
+  parts.push('<path d="M ' + marginL + ' ' + marginT + ' L ' + marginL + ' ' + (marginT + plotH) + ' L ' + (marginL + plotW) + ' ' + (marginT + plotH) + '" fill="none" stroke="#8a99aa" stroke-width="1"/>');
+  if (xLabel) parts.push('<text x="' + fc(marginL + plotW / 2) + '" y="' + (height - 8) + '" font-size="13" fill="#334155" text-anchor="middle">' + xmlEscape(xLabel) + '</text>');
+  if (yLabel) parts.push('<text transform="translate(18 ' + fc(marginT + plotH / 2) + ') rotate(-90)" font-size="13" fill="#334155" text-anchor="middle">' + xmlEscape(yLabel) + '</text>');
+  /* polylines */
+  allSeries.forEach(s => {
+    if (!Array.isArray(s.points) || !s.points.length) return;
+    const pts = [];
+    s.points.forEach(p => {
+      if (!p) return;
+      const x = Number(p[0]), y = Number(p[1]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      const yv = toY(y);
+      if (yv === null || !Number.isFinite(yv)) return;
+      pts.push(fc(X(x)) + ',' + fc(Y(yv)));
+    });
+    if (pts.length) parts.push('<polyline fill="none" stroke="' + xmlEscape(s.color || PALETTE[0]) + '" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="' + pts.join(' ') + '"/>');
+  });
+  /* legend */
+  if (showLegend) {
+    const legendX = marginL + plotW + 16;
+    let legendY = marginT + 10;
+    allSeries.forEach(s => {
+      const label = truncateLabel(s.label || '', 28);
+      parts.push('<line x1="' + fc(legendX) + '" y1="' + fc(legendY) + '" x2="' + fc(legendX + 22) + '" y2="' + fc(legendY) + '" stroke="' + xmlEscape(s.color || PALETTE[0]) + '" stroke-width="3" stroke-linecap="round"/>');
+      parts.push('<text x="' + fc(legendX + 28) + '" y="' + fc(legendY + 4) + '" font-size="11" fill="#17202a">' + xmlEscape(label) + '</text>');
+      legendY += 18;
+    });
+  }
+  parts.push('</svg>');
+  return new Blob([parts.join('\n')], { type: 'image/svg+xml' });
+}
+function composeExportCanvas(seriesArr, opts) {
+  opts = opts || {};
+  const vis = (Array.isArray(seriesArr) ? seriesArr : []).filter(s => s && s.visible !== false);
+  const baseW = Number(opts.pixelWidth) || Number(opts.width) || 1100;
+  const baseH = Number(opts.pixelHeight) || Number(opts.height) || 520;
+  const chartW = Math.max(10, Math.round(baseW * 2));
+  const chartH = Math.max(10, Math.round(baseH * 2));
+  const temp = document.createElement('canvas');
+  temp.width = chartW; temp.height = chartH;
+  try { Object.defineProperty(temp, 'clientWidth', { configurable: true, value: chartW }); } catch (e) { /* ignore */ }
+  try { Object.defineProperty(temp, 'clientHeight', { configurable: true, value: chartH }); } catch (e) { /* ignore */ }
+  drawChart(temp, vis, { xLabel: opts.xLabel || '', yLabel: opts.yLabel || '', logY: !!opts.logY, hoverX: null });
+  /* drawChart scales its backing store by devicePixelRatio; keep final layout proportional */
+  const scale = chartW ? ((temp.width / chartW) || 1) : 1;
+  const titleBand = Math.round(56 * scale);
+  const showLegend = opts.legend !== false && vis.length > 1;
+  const legendW = showLegend ? Math.round(420 * scale) : 0;
+  const finalCanvas = document.createElement('canvas');
+  finalCanvas.width = (temp.width || chartW) + legendW;
+  finalCanvas.height = (temp.height || chartH) + titleBand;
+  const ctx = finalCanvas.getContext('2d');
+  if (!ctx) return finalCanvas;
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, finalCanvas.width, finalCanvas.height);
+  const title = opts.title ? String(opts.title) : '';
+  if (title) {
+    ctx.fillStyle = '#17202a';
+    ctx.font = '600 ' + Math.round(28 * scale) + 'px sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText(title, Math.round(16 * scale), Math.round(38 * scale));
+  }
+  ctx.drawImage(temp, 0, titleBand);
+  if (showLegend) {
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.font = Math.round(24 * scale) + 'px sans-serif';
+    const rowH = Math.round(44 * scale);
+    const swatchW = Math.round(36 * scale), swatchH = Math.round(6 * scale);
+    let ly = titleBand + Math.round(22 * scale);
+    const legendLeft = (temp.width || chartW) + Math.round(16 * scale);
+    vis.forEach(s => {
+      const lx = legendLeft;
+      ctx.strokeStyle = s.color || PALETTE[0]; ctx.lineWidth = swatchH; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx + swatchW, ly); ctx.stroke();
+      ctx.fillStyle = '#17202a';
+      ctx.fillText(truncateLabel(s.label || '', 28), lx + swatchW + Math.round(12 * scale), ly);
+      ly += rowH;
+    });
+  }
+  return finalCanvas;
+}
+function canvasToBlobPromise(canvas, type) {
+  const mime = type || 'image/png';
+  return new Promise((resolve, reject) => {
+    if (canvas && typeof canvas.toBlob === 'function') {
+      canvas.toBlob(blob => { if (blob) resolve(blob); else reject(new Error('Could not create image')); }, mime);
+    } else {
+      try {
+        const url = canvas.toDataURL(mime);
+        fetch(url).then(r => r.blob()).then(resolve).catch(reject);
+      } catch (err) { reject(err); }
+    }
+  });
+}
+function blobToDataURL(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('Could not read image'));
+    reader.readAsDataURL(blob);
+  });
+}
+async function exportChartPNG(seriesArr, opts, filenameBase) {
+  const canvas = composeExportCanvas(seriesArr, opts || {});
+  const blob = await canvasToBlobPromise(canvas, 'image/png');
+  let name = sanitizeExportBase(filenameBase || 'chart');
+  if (!/\.png$/i.test(name)) name += '.png';
+  downloadBlob(blob, name);
+  return blob;
+}
+async function exportChartTIFF(seriesArr, opts, filenameBase) {
+  const canvas = composeExportCanvas(seriesArr, opts || {});
+  const pngBlob = await canvasToBlobPromise(canvas, 'image/png');
+  const dataUrl = await blobToDataURL(pngBlob);
+  const res = await fetch('/api/export/tiff', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ png: dataUrl })
+  });
+  if (!res.ok) {
+    let txt = '';
+    try { txt = await res.text(); } catch (e) { /* ignore */ }
+    let serverMsg = txt;
+    try { const parsed = JSON.parse(txt); if (parsed && parsed.error) serverMsg = String(parsed.error); } catch (e) { /* not JSON */ }
+    throw new Error('TIFF export failed (HTTP ' + res.status + ')' + (serverMsg ? ': ' + serverMsg : ''));
+  }
+  const blob = await res.blob();
+  let name = sanitizeExportBase(filenameBase || 'chart');
+  if (!/\.tiff?$/i.test(name)) name += '.tiff';
+  downloadBlob(blob, name);
+  return blob;
+}
+
 /* ---------- progress helpers (jobs) ---------- */
 function stageLabel(stage) {
   if (!stage) return '—';
@@ -1989,12 +2219,13 @@ async function renderResults(app) {
       '<label class="field"><span class="lbl">Kind</span><select id="resKind"><option value="">All kinds</option><option value="bulk">bulk</option><option value="spatial">spatial</option></select></label>' +
       '<label class="field"><span class="lbl">Condition</span><select id="resCondition"><option value="">All conditions</option></select></label>' +
     '</div>' +
-    '<div class="btn-row" style="margin-top:0"><button id="compareBtn" class="primary" disabled>Compare selected</button><span id="compareCount" class="muted">0 selected</span></div>' +
+    '<div class="btn-row" style="margin-top:0"><button type="button" id="resSelectAll">Select all shown</button><button type="button" id="resDeselectAll">Deselect all</button><button id="compareBtn" class="primary" disabled>Compare selected</button><span id="compareCount" class="muted">0 selected</span></div>' +
     '<div id="resStatus" class="status-box" style="display:none"></div>' +
     '<div id="resTableWrap" class="table-wrap"><p class="muted">Loading results…</p></div></section>';
 
   const statusEl = $('#resStatus');
   let all = [];
+  let displayedSlugs = [];
   function updateCompareBtn() {
     $('#compareBtn').disabled = compareSet.size < 2;
     $('#compareCount').textContent = compareSet.size + ' selected' + (compareSet.size === 1 ? ' (select at least 2 to compare)' : '');
@@ -2003,6 +2234,26 @@ async function renderResults(app) {
     const slugs = Array.from(compareSet);
     if (slugs.length < 2) return;
     location.hash = '#/compare?runs=' + slugs.map(enc).join(',');
+  });
+  function syncCompareChecks() {
+    $$('.cmp-check').forEach(cb => {
+      const slug = cb.getAttribute('data-slug');
+      cb.checked = compareSet.has(slug);
+    });
+  }
+  const resSelectAllBtn = $('#resSelectAll');
+  if (resSelectAllBtn) resSelectAllBtn.addEventListener('click', () => {
+    if (!displayedSlugs.length) return;
+    displayedSlugs.forEach(slug => compareSet.add(slug));
+    syncCompareChecks();
+    updateCompareBtn();
+  });
+  const resDeselectAllBtn = $('#resDeselectAll');
+  if (resDeselectAllBtn) resDeselectAllBtn.addEventListener('click', () => {
+    if (!displayedSlugs.length) return;
+    displayedSlugs.forEach(slug => compareSet.delete(slug));
+    syncCompareChecks();
+    updateCompareBtn();
   });
   function renderTable() {
     const q = ($('#resSearch').value || '').toLowerCase();
@@ -2017,6 +2268,7 @@ async function renderResults(app) {
       }
       return true;
     });
+    displayedSlugs = filtered.map(r => String(r.slug || '')).filter(Boolean);
     const wrap = $('#resTableWrap');
     if (!filtered.length) { wrap.innerHTML = '<p class="muted">No results match the current filters.</p>'; return; }
     wrap.innerHTML = '<table class="data"><thead><tr><th>Compare</th><th>Run</th><th>Kind</th><th>Condition</th><th>Treatment</th><th class="num">Founders</th><th class="num">divCV</th><th class="num">Duration (h)</th><th>Snapshots</th></tr></thead><tbody>' +
@@ -2061,7 +2313,11 @@ async function renderRun(app, slug) {
     '<section class="card"><h2>Metadata</h2><div id="metaTable"><p class="muted">Loading metadata…</p></div></section>' +
     '<section class="card"><h2>Time series</h2>' +
       '<div class="toolbar"><label class="field"><span class="lbl">Variable</span><select id="varSelect"></select></label>' +
-      '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="logToggle"> Log scale (y)</label></div>' +
+      '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="logToggle"> Log scale (y)</label>' +
+      '<button type="button" id="runExportCsv">Export data (CSV)</button>' +
+      '<span class="export-label">Export plot:</span>' +
+      '<button type="button" id="runExportPng">PNG</button><button type="button" id="runExportTiff">TIFF</button><button type="button" id="runExportSvg">SVG</button></div>' +
+      '<div id="runExportStatus" class="status-box" style="display:none"></div>' +
       '<canvas id="seriesChart" class="main-chart" width="980" height="360"></canvas>' +
       '<div id="seriesNote" class="chart-note"></div></section>' +
     '<section class="card" id="snapCard"><h2>Snapshots</h2><div id="snapStatus" class="status-box" style="display:none"></div>' +
@@ -2141,6 +2397,7 @@ async function renderRun(app, slug) {
 
   /* time series */
   let seriesData = null;
+  let runExportState = null;
   try {
     seriesData = await fetchJSON('/api/runs/' + enc(slug) + '/series');
     const columns = Array.isArray(seriesData.columns) ? seriesData.columns : [];
@@ -2153,6 +2410,7 @@ async function renderRun(app, slug) {
     sel.innerHTML = vars.map(v => '<option value="' + esc(v) + '">' + esc(v) + '</option>').join('');
     if (vars.indexOf('n_tumour') !== -1) sel.value = 'n_tumour';
     const timeIdx = columns.indexOf('time_h') !== -1 ? columns.indexOf('time_h') : 0;
+    runExportState = { columns, rows, timeIdx };
     function drawSeries() {
       const v = sel.value;
       const vi = columns.indexOf(v);
@@ -2167,6 +2425,77 @@ async function renderRun(app, slug) {
   } catch (err) {
     $('#seriesNote').innerHTML = '<span class="error-text">Could not load series: ' + esc(err.message) + '</span>';
   }
+
+  /* time-series exports: read the current selection (#varSelect) at click time */
+  (function wireRunExports() {
+    const exportStatusEl = $('#runExportStatus');
+    function runExportFail(msg) { setStatus(exportStatusEl || statusEl, msg, 'error'); }
+    function currentRunExport() {
+      const selEl = $('#varSelect');
+      const v = selEl ? selEl.value : '';
+      const state = runExportState;
+      if (!state) return { error: 'No series data to export' };
+      const vi = state.columns.indexOf(v);
+      if (vi === -1) return { error: 'Variable “' + v + '” is not present in this series.' };
+      const pts = state.rows.map(r => [num(r[state.timeIdx]), num(r[vi])]).filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]));
+      const chartCanvas = $('#seriesChart');
+      const pw = (chartCanvas && chartCanvas.clientWidth) || (chartCanvas && chartCanvas.width) || 980;
+      const ph = (chartCanvas && chartCanvas.clientHeight) || (chartCanvas && chartCanvas.height) || 360;
+      const logToggleEl = $('#logToggle');
+      const exportOpts = {
+        title: (meta.title || slug) + ' — ' + v,
+        xLabel: state.columns[state.timeIdx] || 'time_h',
+        yLabel: v,
+        logY: logToggleEl ? !!logToggleEl.checked : false,
+        width: Math.round(pw), height: Math.round(ph),
+        pixelWidth: Math.round(pw), pixelHeight: Math.round(ph),
+        legend: false
+      };
+      const filenameBase = sanitizeExportBase(slug) + '-' + sanitizeExportBase(v);
+      return { v, vi, pts, state, exportOpts, filenameBase, seriesArr: [{ label: v, color: PALETTE[0], points: pts, visible: true }] };
+    }
+    const csvBtn = $('#runExportCsv');
+    if (csvBtn) csvBtn.addEventListener('click', () => {
+      const ctx = currentRunExport();
+      if (ctx.error) { runExportFail(ctx.error); return; }
+      const lines = ['time_h,' + csvEscape(ctx.v)];
+      ctx.state.rows.forEach(r => {
+        const t = r[ctx.state.timeIdx];
+        const val = r[ctx.vi];
+        lines.push(csvEscape(t === null || t === undefined ? '' : t) + ',' + csvEscape(val === null || val === undefined ? '' : val));
+      });
+      const filename = ctx.filenameBase + '.csv';
+      downloadBlob(new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' }), filename);
+      setStatus(exportStatusEl || statusEl, 'Exported CSV: ' + filename, 'success');
+    });
+    const pngBtn = $('#runExportPng');
+    if (pngBtn) pngBtn.addEventListener('click', async () => {
+      const ctx = currentRunExport();
+      if (ctx.error) { runExportFail(ctx.error); return; }
+      try {
+        await exportChartPNG(ctx.seriesArr, ctx.exportOpts, ctx.filenameBase);
+        setStatus(exportStatusEl || statusEl, 'Exported PNG: ' + ctx.filenameBase + '.png', 'success');
+      } catch (err) { runExportFail('PNG export failed: ' + err.message); }
+    });
+    const tiffBtn = $('#runExportTiff');
+    if (tiffBtn) tiffBtn.addEventListener('click', async () => {
+      const ctx = currentRunExport();
+      if (ctx.error) { runExportFail(ctx.error); return; }
+      try {
+        await exportChartTIFF(ctx.seriesArr, ctx.exportOpts, ctx.filenameBase);
+        setStatus(exportStatusEl || statusEl, 'Exported TIFF: ' + ctx.filenameBase + '.tiff', 'success');
+      } catch (err) { runExportFail('TIFF export failed: ' + err.message); }
+    });
+    const svgBtn = $('#runExportSvg');
+    if (svgBtn) svgBtn.addEventListener('click', () => {
+      const ctx = currentRunExport();
+      if (ctx.error) { runExportFail(ctx.error); return; }
+      try {
+        downloadBlob(chartToSVG(ctx.seriesArr, ctx.exportOpts), ctx.filenameBase + '.svg');
+        setStatus(exportStatusEl || statusEl, 'Exported SVG: ' + ctx.filenameBase + '.svg', 'success');
+      } catch (err) { runExportFail('SVG export failed: ' + err.message); }
+    });
+  })();
 
   /* snapshots player */
   if (meta.has_snapshots === false) { $('#snapNone').classList.remove('hidden-section'); return; }
@@ -3021,7 +3350,7 @@ async function renderCompare(app, query) {
         '<label class="field" for="cmpTreatment"><span class="lbl">Treatment</span><select id="cmpTreatment"><option value="">Any</option></select></label>' +
         '<label class="field grow" for="cmpSearch"><span class="lbl">Search</span><input type="search" id="cmpSearch" placeholder="Title, slug, condition, treatment, source…"></label>' +
       '</div>' +
-      '<p id="cmpMatchCount" class="muted cmp-match-count">0 matching runs</p>' +
+      '<div class="cmp-match-head"><p id="cmpMatchCount" class="muted cmp-match-count">0 matching runs</p><div class="cmp-match-actions"><button type="button" id="cmpMatchSelectAll" class="small">Select all matching</button><button type="button" id="cmpMatchDeselectAll" class="small">Deselect all</button></div></div>' +
       '<div id="cmpMatchList" class="cmp-match-list"><p class="muted">Loading runs…</p></div>' +
       '<div class="btn-row"><button type="button" id="cmpPlot" class="primary">Plot selected (0)</button><button type="button" id="cmpClear">Clear</button><span class="chart-note" style="margin-top:0">Tick runs, then plot. At most 120 runs at once.</span></div>' +
     '</section>' +
@@ -3031,12 +3360,15 @@ async function renderCompare(app, query) {
         '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpLog"> Log scale (y)</label>' +
         '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpNorm"> Per 100 founders</label>' +
         '<button type="button" id="cmpShare">Copy share link</button>' +
+        '<button type="button" id="cmpExportCsv">Export data (CSV)</button>' +
+        '<span class="export-label">Export plot:</span>' +
+        '<button type="button" id="cmpExportPng">PNG</button><button type="button" id="cmpExportTiff">TIFF</button><button type="button" id="cmpExportSvg">SVG</button>' +
       '</div>' +
       '<h2 id="cmpTitle" class="cmp-title">Cell number — selected runs (0)</h2>' +
       '<div id="cmpEmpty" class="cmp-empty">No runs plotted yet. Pick a set from “Load whole set” above or use the filters to tick runs, then press “Plot selected”.</div>' +
       '<div class="cmp-chart-row">' +
         '<canvas id="cmpChart" class="main-chart compare-chart cmp-chart" width="1100" height="520"></canvas>' +
-        '<div id="cmpLegend" class="cmp-legend-panel"><div id="cmpLegendTitle" class="cmp-legend-title">run</div><div id="cmpLegendEntries" class="cmp-legend-entries"></div></div>' +
+        '<div id="cmpLegend" class="cmp-legend-panel"><div class="cmp-legend-head"><div id="cmpLegendTitle" class="cmp-legend-title">run</div><div class="cmp-legend-actions"><button type="button" id="cmpLegendSelectAll" class="small" disabled>Select all</button><button type="button" id="cmpLegendDeselectAll" class="small" disabled>Deselect all</button></div></div><div id="cmpLegendEntries" class="cmp-legend-entries"></div></div>' +
       '</div>' +
       '<div class="chart-note">Move the mouse over the chart to read values at the nearest time. Click a legend entry to show or hide a curve.</div>' +
       '<div id="cmpReadout" class="readout-box cmp-readout">Hover over the chart to see values.</div>' +
@@ -3059,6 +3391,14 @@ async function renderCompare(app, query) {
   const plotBtn = $('#cmpPlot');
   const clearBtn = $('#cmpClear');
   const shareBtn = $('#cmpShare');
+  const cmpMatchSelectAllBtn = $('#cmpMatchSelectAll');
+  const cmpMatchDeselectAllBtn = $('#cmpMatchDeselectAll');
+  const cmpLegendSelectAllBtn = $('#cmpLegendSelectAll');
+  const cmpLegendDeselectAllBtn = $('#cmpLegendDeselectAll');
+  const cmpExportCsvBtn = $('#cmpExportCsv');
+  const cmpExportPngBtn = $('#cmpExportPng');
+  const cmpExportTiffBtn = $('#cmpExportTiff');
+  const cmpExportSvgBtn = $('#cmpExportSvg');
   const titleEl = $('#cmpTitle');
   const emptyEl = $('#cmpEmpty');
   const legendEntriesEl = $('#cmpLegendEntries');
@@ -3247,6 +3587,8 @@ async function renderCompare(app, query) {
   function renderLegend() {
     const titleLegendEl = $('#cmpLegendTitle');
     if (!titleLegendEl || !legendEntriesEl) return;
+    if (cmpLegendSelectAllBtn) cmpLegendSelectAllBtn.disabled = !seriesRaw.length;
+    if (cmpLegendDeselectAllBtn) cmpLegendDeselectAllBtn.disabled = !seriesRaw.length;
     let heading = 'run';
     if (seriesRaw.length) {
       const total = seriesRaw.length;
@@ -3281,6 +3623,35 @@ async function renderCompare(app, query) {
     renderLegend();
     updateTitle();
     updateEmptyState();
+  }
+  function visibleCompareSeries() {
+    const normalize = normEl.checked;
+    return seriesRaw.filter(s => !hiddenSlugs.has(s.slug)).map(s => {
+      const factor = normalize && Number(s.n_founders) > 0 ? 100 / Number(s.n_founders) : 1;
+      const pts = factor === 1 ? s.points.map(p => [p[0], p[1]]) : s.points.map(p => [p[0], p[1] * factor]);
+      return { slug: s.slug, label: s.label || s.slug, color: s.color, points: pts, visible: true, condition: s.condition, n_founders: s.n_founders };
+    });
+  }
+  function compareExportContext() {
+    const v = (varSel && varSel.value) || urlVar || 'n_tumour';
+    const normalize = normEl.checked;
+    const vis = visibleCompareSeries();
+    const pw = (canvasEl && canvasEl.clientWidth) || (canvasEl && canvasEl.width) || 1100;
+    const ph = (canvasEl && canvasEl.clientHeight) || (canvasEl && canvasEl.height) || 520;
+    const exportOpts = {
+      title: titleEl ? titleEl.textContent : '',
+      xLabel: 'time_h',
+      yLabel: v + (normalize ? ' (per 100 founders)' : ''),
+      logY: logEl.checked,
+      width: 1100, height: 520,
+      pixelWidth: Math.round(pw), pixelHeight: Math.round(ph),
+      legend: vis.length > 1
+    };
+    const filenameBase = sanitizeExportBase('compare-' + v + (normalize ? '-per100' : ''));
+    return {
+      v, normalize, vis, exportOpts, filenameBase,
+      seriesArr: vis.map(s => ({ label: s.label, color: s.color, points: s.points, visible: true }))
+    };
   }
   async function fetchAndDraw(opts) {
     opts = opts || {};
@@ -3367,6 +3738,14 @@ async function renderCompare(app, query) {
   matchListEl.addEventListener('change', e => {
     if (e.target && e.target.classList && e.target.classList.contains('cmp-match-check')) updatePlotBtn();
   });
+  if (cmpMatchSelectAllBtn) cmpMatchSelectAllBtn.addEventListener('click', () => {
+    $$('.cmp-match-check', matchListEl).forEach(cb => { cb.checked = true; });
+    updatePlotBtn();
+  });
+  if (cmpMatchDeselectAllBtn) cmpMatchDeselectAllBtn.addEventListener('click', () => {
+    $$('.cmp-match-check', matchListEl).forEach(cb => { cb.checked = false; });
+    updatePlotBtn();
+  });
   plotBtn.addEventListener('click', async () => {
     const checked = checkedMatchSlugs();
     if (checked.length > 120) {
@@ -3434,6 +3813,53 @@ async function renderCompare(app, query) {
       drawCompare(null);
     });
   }
+  if (cmpLegendSelectAllBtn) cmpLegendSelectAllBtn.addEventListener('click', () => {
+    if (!seriesRaw.length) return;
+    hiddenSlugs.clear();
+    drawCompare(null);
+  });
+  if (cmpLegendDeselectAllBtn) cmpLegendDeselectAllBtn.addEventListener('click', () => {
+    if (!seriesRaw.length) return;
+    seriesRaw.forEach(s => hiddenSlugs.add(s.slug));
+    drawCompare(null);
+  });
+  if (cmpExportCsvBtn) cmpExportCsvBtn.addEventListener('click', () => {
+    const ctx = compareExportContext();
+    if (!ctx.vis.length) { setStatus(statusEl, 'No visible series to export', 'error'); return; }
+    const lines = ['series_slug,series_label,time_h,' + csvEscape(ctx.v)];
+    ctx.vis.forEach(s => {
+      s.points.forEach(p => {
+        lines.push(csvEscape(s.slug) + ',' + csvEscape(s.label) + ',' + csvEscape(p[0]) + ',' + csvEscape(p[1]));
+      });
+    });
+    const filename = 'compare-' + sanitizeExportBase(ctx.v) + (ctx.normalize ? '-per100' : '') + '.csv';
+    downloadBlob(new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' }), filename);
+    setStatus(statusEl, 'Exported CSV: ' + filename, 'success');
+  });
+  if (cmpExportPngBtn) cmpExportPngBtn.addEventListener('click', async () => {
+    const ctx = compareExportContext();
+    if (!ctx.vis.length) { setStatus(statusEl, 'No visible series to export', 'error'); return; }
+    try {
+      await exportChartPNG(ctx.seriesArr, ctx.exportOpts, ctx.filenameBase);
+      setStatus(statusEl, 'Exported PNG: ' + ctx.filenameBase + '.png', 'success');
+    } catch (err) { setStatus(statusEl, 'PNG export failed: ' + err.message, 'error'); }
+  });
+  if (cmpExportTiffBtn) cmpExportTiffBtn.addEventListener('click', async () => {
+    const ctx = compareExportContext();
+    if (!ctx.vis.length) { setStatus(statusEl, 'No visible series to export', 'error'); return; }
+    try {
+      await exportChartTIFF(ctx.seriesArr, ctx.exportOpts, ctx.filenameBase);
+      setStatus(statusEl, 'Exported TIFF: ' + ctx.filenameBase + '.tiff', 'success');
+    } catch (err) { setStatus(statusEl, 'TIFF export failed: ' + err.message, 'error'); }
+  });
+  if (cmpExportSvgBtn) cmpExportSvgBtn.addEventListener('click', () => {
+    const ctx = compareExportContext();
+    if (!ctx.vis.length) { setStatus(statusEl, 'No visible series to export', 'error'); return; }
+    try {
+      downloadBlob(chartToSVG(ctx.seriesArr, ctx.exportOpts), ctx.filenameBase + '.svg');
+      setStatus(statusEl, 'Exported SVG: ' + ctx.filenameBase + '.svg', 'success');
+    } catch (err) { setStatus(statusEl, 'SVG export failed: ' + err.message, 'error'); }
+  });
   canvasEl.addEventListener('mousemove', e => {
     const geom = canvasEl._geom;
     if (!geom || !hoverPoints.length) return;

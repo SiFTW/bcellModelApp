@@ -648,6 +648,18 @@ canvas.compare-chart { height: 520px; }
 .cmp-legend-panel .legend-chip.off .swatch { background: #9aa7b5 !important; }
 .cmp-legend-label { min-width: 0; overflow-wrap: anywhere; }
 .cmp-readout { max-height: 200px; overflow-y: auto; }
+.export-label { font-weight: 600; color: #334155; align-self: center; }
+.cmp-legend-head {
+  display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center;
+  justify-content: space-between; margin-bottom: 8px;
+}
+.cmp-legend-head .cmp-legend-title { margin-bottom: 0; }
+.cmp-legend-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.cmp-match-head {
+  display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 8px 0 6px;
+}
+.cmp-match-head .cmp-match-count { margin: 0; }
+.cmp-match-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* Video / snapshot player */
 .player-controls {

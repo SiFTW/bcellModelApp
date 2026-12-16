@@ -538,6 +538,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
         if filename:
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.end_headers()
@@ -845,6 +846,25 @@ class Handler(BaseHTTPRequestHandler):
                 with open(p, "w") as f:
                     f.write(content)
                 return self._json({"ok": True, "path": f"data/models/{fname}"})
+            if path == "/api/export/tiff":
+                body = self._read_json(cap=64 * 1024 * 1024)
+                data_url = str(body.get("png", ""))
+                b64 = data_url.split(",", 1)[-1] if "," in data_url else data_url
+                try:
+                    import base64 as _b64
+                    import io as _io
+                    raw = _b64.b64decode(b64)
+                    from PIL import Image as _Image
+                    img = _Image.open(_io.BytesIO(raw))
+                    if img.mode not in ("RGB", "RGBA"):
+                        img = img.convert("RGB")
+                    buf = _io.BytesIO()
+                    img.save(buf, format="TIFF")
+                    return self._send(200, buf.getvalue(), "image/tiff", filename="chart.tiff")
+                except ImportError:
+                    return self._err(501, "TIFF conversion requires Pillow (pip install Pillow) on the server")
+                except Exception as e:
+                    return self._err(400, f"invalid PNG data: {e}")
             if path == "/api/field/preview":
                 body = self._read_json()
                 pts = body.get("points", [])
