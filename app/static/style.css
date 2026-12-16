@@ -717,6 +717,9 @@ canvas.main-chart.lineage-chart { height: 460px; }
 .player-region-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 36px; margin: 0 0 8px; }
 .player-region-row #regionDrawBtn.active { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
 .player-region-row #regionDrawHint { font-size: 12.5px; }
+.player-region-row .region-radius-field.region-tool-muted { opacity: 0.45; }
+.region-tool-field select { min-width: 140px; }
+.region-radius-field input { width: 84px; }
 canvas.snap-canvas.region-select { cursor: crosshair; }
 .region-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 10px; font-size: 13px; }
 .region-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1.5px solid #94a3b8; border-radius: 999px; background: #fff; font-weight: 550; }

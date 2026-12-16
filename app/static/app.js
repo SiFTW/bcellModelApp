@@ -3368,11 +3368,6 @@ async function renderRun(app, slug) {
           '<span id="exportEstimate" class="export-estimate" aria-live="polite"></span>' +
         '</div>' +
         '<div class="player-result-row"><span id="exportStatus" class="export-status" aria-live="polite"></span><span id="exportLinkWrap" class="export-link-wrap"></span></div>' +
-        '<div class="player-region-row">' +
-          '<button type="button" id="regionDrawBtn">Select region</button>' +
-          '<span id="regionDrawHint" class="muted">Press “Select region”, then drag a rectangle on the frame to capture cells.</span>' +
-          '<button type="button" id="regionClearBtn">Clear regions</button>' +
-        '</div>' +
         '<div class="export-note">Exports at the current canvas size with current colouring/focal-plane/overlay settings. Shorter exports use higher frame rates (1× = 15 fps, capped at 60 fps); MP4/MOV are H.264 (transcoded server-side when the browser cannot record them natively).</div>' +
         '<div class="toolbar">' +
           '<label class="field"><span class="lbl">Colouring</span><select id="colourMode">' +
@@ -3397,6 +3392,15 @@ async function renderRun(app, slug) {
             '<span class="buffer-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="bufferFill" class="buffer-fill" style="width:0%"></span></span>' +
           '</div>' +
           '<div id="snapResizeHandle" class="spatial-resize-handle" role="separator" aria-label="Drag to resize spatial plot (maintains aspect ratio)" title="Drag to resize (keeps square aspect ratio; double-click resets)"></div>' +
+        '</div>' +
+        '<div class="player-region-row">' +
+          '<button type="button" id="regionDrawBtn">Select region</button>' +
+          '<label class="field region-tool-field"><span class="lbl">Region tool</span><select id="regionTool">' +
+            '<option value="rect" selected>Rectangle</option><option value="poly">Polygon</option><option value="point">Point + radius</option></select></label>' +
+          '<label class="field region-radius-field"><span class="lbl">Radius (µm)</span><input type="number" id="regionRadius" min="1" max="1000" step="5" value="100"></label>' +
+          '<button type="button" id="regionPolyFinish" class="hidden-section">Finish polygon</button>' +
+          '<button type="button" id="regionClearBtn">Clear regions</button>' +
+          '<span id="regionDrawHint" class="muted">Press “Select region”, then drag a rectangle on the frame to capture cells.</span>' +
         '</div>' +
         '<div id="playerFieldLegend" class="field-legend hidden-section" style="max-width:600px">' +
           '<div class="field-legend-name" id="playerFieldName">Combined NIK dose</div>' +
@@ -3740,10 +3744,13 @@ async function renderRun(app, slug) {
     return /tumour|tumor/i.test(tn);
   }
   /* ---------- region selection (on a snapshot frame) + comparison pane ---------- */
-  let regions = [];   // {id, label, color, frameK, rect:[nx0,ny0,nx1,ny1], cells:[...]}
+  let regions = [];   // {id, label, color, frameK, shape:{type:'rect'|'poly'|'circle',...}, cells:[...]}
   let regionSeq = 0;
   let regionMode = false;
-  let regionDrag = null;  // {x0,y0,x1,y1} in backing canvas pixels
+  let regionDrag = null;       // rectangle drag {x0,y0,x1,y1} in backing canvas pixels
+  let regionPoly = [];         // polygon vertices being drawn (backing canvas pixels)
+  let regionPolyHover = null;  // current pointer position for polygon preview
+  let regionPending = null;    // point+radius click origin {x,y,sx,sy}
   function regionMeasurementLabel(measure) { return measure === '__generation' ? 'generation' : String(measure); }
   function regionTumourValue(c, measure) {
     if (measure === '__generation') return isTumourCell(c) ? num(c[3]) : null;
@@ -3781,18 +3788,67 @@ async function renderRun(app, slug) {
       return [X(x), Y(y)];
     });
   }
+  function snapshotPxPerUnit(cells) {
+    const canvas = $('#snapCanvas');
+    if (!canvas) return 1;
+    const W = canvas.width, H = canvas.height;
+    const threeD = runIs3D || is3DRun(cells);
+    if (threeD) {
+      const domainUm = num(meta.domain_um, 600);
+      const Rwell = (Number.isFinite(domainUm) && domainUm > 0) ? domainUm / 2 : 300;
+      return (Math.min(W, H) / 2 - 26) / (Rwell * 1.08);
+    }
+    const pad = 34;
+    let half = 300;
+    cells.forEach(c => { half = Math.max(half, Math.abs(num(c[0], 0)), Math.abs(num(c[1], 0))); });
+    half = Math.ceil(half / 100) * 100;
+    return (W - 2 * pad) / (2 * half);
+  }
+  function regionShapePxBounds(shape, W, H) {
+    if (!shape) return null;
+    if (shape.type === 'circle') {
+      return { x0: shape.cx * W - shape.rx * W, y0: shape.cy * H - shape.ry * H,
+               x1: shape.cx * W + shape.rx * W, y1: shape.cy * H + shape.ry * H };
+    }
+    if (shape.type === 'poly') {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      shape.points.forEach(p => { const px = p[0] * W, py = p[1] * H; if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py; });
+      if (!Number.isFinite(x0)) return null;
+      return { x0: x0, y0: y0, x1: x1, y1: y1 };
+    }
+    return { x0: shape.rect[0] * W, y0: shape.rect[1] * H, x1: shape.rect[2] * W, y1: shape.rect[3] * H };
+  }
   function drawRegionOverlays(ctx, W, H) {
+    function drawShape(shape, col) {
+      ctx.save();
+      ctx.fillStyle = col; ctx.globalAlpha = 0.13;
+      ctx.beginPath();
+      if (shape.type === 'circle') {
+        ctx.ellipse(shape.cx * W, shape.cy * H, Math.max(1, shape.rx * W), Math.max(1, shape.ry * H), 0, 0, 6.2832);
+      } else if (shape.type === 'poly') {
+        shape.points.forEach((p, i) => { const px = p[0] * W, py = p[1] * H; if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); });
+        ctx.closePath();
+      } else {
+        ctx.rect(shape.rect[0] * W, shape.rect[1] * H, (shape.rect[2] - shape.rect[0]) * W, (shape.rect[3] - shape.rect[1]) * H);
+      }
+      ctx.fill(); ctx.globalAlpha = 1;
+      ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.stroke(); ctx.setLineDash([]);
+      ctx.restore();
+    }
     regions.forEach(r => {
       if (r.frameK !== currentK) return;
-      const x = r.rect[0] * W, y = r.rect[1] * H, w = (r.rect[2] - r.rect[0]) * W, h = (r.rect[3] - r.rect[1]) * H;
-      ctx.save();
-      ctx.fillStyle = r.color; ctx.globalAlpha = 0.12; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1;
-      ctx.strokeStyle = r.color; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.strokeRect(x, y, w, h); ctx.setLineDash([]);
+      const shape = r.shape || (r.rect ? { type: 'rect', rect: r.rect } : null);
+      if (!shape) return;
+      const b = regionShapePxBounds(shape, W, H);
+      if (!b) return;
+      drawShape(shape, r.color);
       const lbl = r.label;
+      ctx.save();
       ctx.font = '600 ' + Math.max(11, Math.round(13 * Math.min(W, H) / 600)) + 'px sans-serif';
       const tw = ctx.measureText(lbl).width + 8;
-      ctx.fillStyle = r.color; ctx.globalAlpha = 0.9; ctx.fillRect(x + 2, y + 2, tw, 18); ctx.globalAlpha = 1;
-      ctx.fillStyle = '#ffffff'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(lbl, x + 6, y + 11.5);
+      const lx = clamp(b.x0 + 2, 0, Math.max(0, W - tw - 2)), ly = clamp(b.y0 + 2, 0, Math.max(0, H - 20));
+      ctx.fillStyle = r.color; ctx.globalAlpha = 0.9; ctx.fillRect(lx, ly, tw, 18); ctx.globalAlpha = 1;
+      ctx.fillStyle = '#ffffff'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(lbl, lx + 4, ly + 11);
       ctx.restore();
     });
     if (regionDrag) {
@@ -3803,19 +3859,50 @@ async function renderRun(app, slug) {
       ctx.strokeStyle = '#1d4ed8'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]); ctx.strokeRect(x, y, w, h); ctx.setLineDash([]);
       ctx.restore();
     }
+    if (regionPoly && regionPoly.length) {
+      ctx.save();
+      ctx.strokeStyle = '#1d4ed8'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      regionPoly.forEach((p, i) => { if (i === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]); });
+      if (regionPolyHover) ctx.lineTo(regionPolyHover[0], regionPolyHover[1]);
+      ctx.stroke(); ctx.setLineDash([]);
+      if (regionPolyHover && regionPoly.length >= 2) {
+        ctx.fillStyle = 'rgba(37,99,235,0.10)';
+        ctx.beginPath();
+        ctx.moveTo(regionPoly[0][0], regionPoly[0][1]);
+        for (let i = 1; i < regionPoly.length; i++) ctx.lineTo(regionPoly[i][0], regionPoly[i][1]);
+        ctx.lineTo(regionPolyHover[0], regionPolyHover[1]);
+        ctx.closePath(); ctx.fill();
+      }
+      regionPoly.forEach(p => { ctx.beginPath(); ctx.arc(p[0], p[1], 4, 0, 6.2832); ctx.fillStyle = '#1d4ed8'; ctx.fill(); });
+      ctx.restore();
+    }
+  }
+  function currentRegionTool() {
+    const sel = $('#regionTool');
+    return sel ? sel.value : 'rect';
   }
   function updateRegionModeUI() {
     const b = $('#regionDrawBtn');
     if (b) { b.textContent = regionMode ? 'Done selecting' : 'Select region'; b.classList.toggle('active', regionMode); }
     const canv = $('#snapCanvas');
     if (canv) canv.classList.toggle('region-select', regionMode);
+    const tool = currentRegionTool();
+    const finishBtn = $('#regionPolyFinish');
+    if (finishBtn) finishBtn.classList.toggle('hidden-section', !(regionMode && tool === 'poly'));
+    const radiusField = document.querySelector('.region-radius-field');
+    if (radiusField) radiusField.classList.toggle('region-tool-muted', tool !== 'point');
     const hint = $('#regionDrawHint');
-    if (hint) hint.textContent = regionMode
-      ? 'Region mode: drag a rectangle on the frame to add a region (repeat for more regions).'
-      : 'Press “Select region”, then drag a rectangle on the frame to capture cells.';
+    if (hint) {
+      if (!regionMode) hint.textContent = 'Press “Select region”, choose a tool, then draw on the frame.';
+      else if (tool === 'poly') hint.textContent = 'Polygon: click to add vertices; click the first vertex, double-click, or press Finish polygon to close. Esc cancels.';
+      else if (tool === 'point') hint.textContent = 'Point + radius: click the frame to capture all cells within the chosen radius (µm).';
+      else hint.textContent = 'Rectangle: drag a box on the frame to capture cells (repeat for more regions).';
+    }
   }
   function fmtRegionP(p) {
     if (!Number.isFinite(p)) return '—';
+    if (p <= 0) return '< 1e-300';
     if (p < 0.001) return p.toExponential(2);
     return p.toFixed(4);
   }
@@ -4760,7 +4847,7 @@ async function renderRun(app, slug) {
     });
     const clearBtn = $('#regionClearBtn');
     if (clearBtn) clearBtn.addEventListener('click', () => {
-      regions = []; regionDrag = null;
+      regions = []; regionDrag = null; regionPoly = []; regionPolyHover = null; regionPending = null;
       renderRegionComparison();
       if (currentFrame) drawSnapshot(currentFrame);
     });
@@ -4770,43 +4857,150 @@ async function renderRun(app, slug) {
       const sx = regionCanvasEl.width / (r.width || 1), sy = regionCanvasEl.height / (r.height || 1);
       return [(e.clientX - r.left) * sx, (e.clientY - r.top) * sy];
     }
+    function addRegionFromShape(shape, cellsInside) {
+      regionSeq += 1;
+      regions.push({ id: regionSeq, label: 'R' + regionSeq, color: REGION_COLORS[(regionSeq - 1) % REGION_COLORS.length],
+                     frameK: currentK, shape: shape, cells: cellsInside });
+      renderRegionComparison();
+    }
+    function finishPolygon() {
+      if (!regionCanvasEl || regionPoly.length < 3) {
+        regionPoly = []; regionPolyHover = null;
+        if (currentFrame) drawSnapshot(currentFrame);
+        return;
+      }
+      const W = regionCanvasEl.width, H = regionCanvasEl.height;
+      const poly = regionPoly.slice();
+      regionPoly = []; regionPolyHover = null;
+      const ptsN = poly.map(p => [p[0] / W, p[1] / H]);
+      const cells = (currentFrame && Array.isArray(currentFrame.cells)) ? currentFrame.cells : [];
+      const pos = snapshotScreenPositions(cells);
+      const inside = [];
+      for (let i = 0; i < cells.length; i++) {
+        const p = pos[i];
+        if (!p) continue;
+        let ins = false;
+        for (let a = 0, b = poly.length - 1; a < poly.length; b = a++) {
+          const xi = poly[a][0], yi = poly[a][1], xj = poly[b][0], yj = poly[b][1];
+          if (((yi > p[1]) !== (yj > p[1])) && (p[0] < (xj - xi) * (p[1] - yi) / ((yj - yi) || 1e-12) + xi)) ins = !ins;
+        }
+        if (ins) inside.push(cells[i]);
+      }
+      addRegionFromShape({ type: 'poly', points: ptsN }, inside);
+      if (currentFrame) drawSnapshot(currentFrame);
+    }
+    function handlePointRegion(pt) {
+      if (!currentFrame || !regionCanvasEl) return;
+      const cells = Array.isArray(currentFrame.cells) ? currentFrame.cells : [];
+      const radiusUm = Math.max(1, num(($('#regionRadius') || {}).value, 100) || 100);
+      const pxPerUnit = snapshotPxPerUnit(cells);
+      const radiusPx = Math.max(2, radiusUm * pxPerUnit);
+      const W = regionCanvasEl.width, H = regionCanvasEl.height;
+      const pos = snapshotScreenPositions(cells);
+      const inside = [];
+      for (let i = 0; i < cells.length; i++) {
+        const p = pos[i];
+        if (!p) continue;
+        const dx = p[0] - pt[0], dy = p[1] - pt[1];
+        if (dx * dx + dy * dy <= radiusPx * radiusPx) inside.push(cells[i]);
+      }
+      addRegionFromShape({ type: 'circle', cx: pt[0] / W, cy: pt[1] / H, rx: radiusPx / W, ry: radiusPx / H }, inside);
+      if (currentFrame) drawSnapshot(currentFrame);
+    }
+    const toolSel = $('#regionTool');
+    if (toolSel) toolSel.addEventListener('change', () => {
+      regionDrag = null; regionPoly = []; regionPolyHover = null; regionPending = null;
+      updateRegionModeUI();
+      if (currentFrame) drawSnapshot(currentFrame);
+    });
+    const radiusEl = $('#regionRadius');
+    if (radiusEl) radiusEl.addEventListener('change', () => {
+      const v = parseFloat(radiusEl.value);
+      if (!Number.isFinite(v) || v <= 0) radiusEl.value = '100';
+    });
+    const finishPolyBtn = $('#regionPolyFinish');
+    if (finishPolyBtn) finishPolyBtn.addEventListener('click', finishPolygon);
     if (regionCanvasEl) {
       regionCanvasEl.addEventListener('pointerdown', e => {
         if (!regionMode) return;
+        const tool = currentRegionTool();
         const pt = regionCanvasPoint(e);
-        regionDrag = { x0: pt[0], y0: pt[1], x1: pt[0], y1: pt[1] };
-        try { regionCanvasEl.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-        e.preventDefault();
+        if (tool === 'rect') {
+          regionDrag = { x0: pt[0], y0: pt[1], x1: pt[0], y1: pt[1] };
+          try { regionCanvasEl.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+          e.preventDefault();
+        } else if (tool === 'point') {
+          regionPending = { x: pt[0], y: pt[1], sx: e.clientX, sy: e.clientY };
+          e.preventDefault();
+        }
       });
       regionCanvasEl.addEventListener('pointermove', e => {
-        if (!regionDrag) return;
+        const tool = currentRegionTool();
+        if (regionDrag) {
+          const pt = regionCanvasPoint(e);
+          regionDrag.x1 = pt[0]; regionDrag.y1 = pt[1];
+          if (currentFrame) drawSnapshot(currentFrame);
+        } else if (regionMode && tool === 'poly' && regionPoly.length) {
+          regionPolyHover = regionCanvasPoint(e);
+          if (currentFrame) drawSnapshot(currentFrame);
+        }
+      });
+      const finishRegionPointer = e => {
+        const tool = currentRegionTool();
+        if (regionDrag) {
+          const d = regionDrag; regionDrag = null;
+          const W = regionCanvasEl.width, H = regionCanvasEl.height;
+          const x0 = clamp(Math.min(d.x0, d.x1), 0, W), x1 = clamp(Math.max(d.x0, d.x1), 0, W);
+          const y0 = clamp(Math.min(d.y0, d.y1), 0, H), y1 = clamp(Math.max(d.y0, d.y1), 0, H);
+          if (currentFrame && (x1 - x0) >= 5 && (y1 - y0) >= 5) {
+            const cells = Array.isArray(currentFrame.cells) ? currentFrame.cells : [];
+            const pos = snapshotScreenPositions(cells);
+            const inside = [];
+            for (let i = 0; i < cells.length; i++) {
+              const p = pos[i];
+              if (p && p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1) inside.push(cells[i]);
+            }
+            addRegionFromShape({ type: 'rect', rect: [x0 / W, y0 / H, x1 / W, y1 / H] }, inside);
+          }
+          if (currentFrame) drawSnapshot(currentFrame);
+        } else if (regionPending && tool === 'point') {
+          const pend = regionPending; regionPending = null;
+          let pt = null;
+          if (e && Math.hypot(e.clientX - pend.sx, e.clientY - pend.sy) < 8) pt = regionCanvasPoint(e);
+          if (pt) handlePointRegion(pt);
+        }
+      };
+      regionCanvasEl.addEventListener('pointerup', finishRegionPointer);
+      regionCanvasEl.addEventListener('pointercancel', () => { regionDrag = null; regionPending = null; regionPolyHover = null; if (currentFrame) drawSnapshot(currentFrame); });
+      regionCanvasEl.addEventListener('click', e => {
+        if (!regionMode || currentRegionTool() !== 'poly') return;
         const pt = regionCanvasPoint(e);
-        regionDrag.x1 = pt[0]; regionDrag.y1 = pt[1];
+        if (regionPoly.length >= 3) {
+          const first = regionPoly[0];
+          if (Math.hypot(pt[0] - first[0], pt[1] - first[1]) <= 10) { finishPolygon(); return; }
+        }
+        if (regionPoly.length) {
+          const last = regionPoly[regionPoly.length - 1];
+          if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) < 3) return; // duplicate click from double-click
+        }
+        regionPoly.push(pt);
+        regionPolyHover = pt;
         if (currentFrame) drawSnapshot(currentFrame);
       });
-      const finishRegionDrag = () => {
-        if (!regionDrag) return;
-        const d = regionDrag; regionDrag = null;
-        const W = regionCanvasEl.width, H = regionCanvasEl.height;
-        const x0 = clamp(Math.min(d.x0, d.x1), 0, W), x1 = clamp(Math.max(d.x0, d.x1), 0, W);
-        const y0 = clamp(Math.min(d.y0, d.y1), 0, H), y1 = clamp(Math.max(d.y0, d.y1), 0, H);
-        if (currentFrame && (x1 - x0) >= 5 && (y1 - y0) >= 5) {
-          const cells = Array.isArray(currentFrame.cells) ? currentFrame.cells : [];
-          const pos = snapshotScreenPositions(cells);
-          const inside = [];
-          for (let i = 0; i < cells.length; i++) {
-            const p = pos[i];
-            if (p && p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1) inside.push(cells[i]);
-          }
-          regionSeq += 1;
-          regions.push({ id: regionSeq, label: 'R' + regionSeq, color: REGION_COLORS[(regionSeq - 1) % REGION_COLORS.length],
-                         frameK: currentK, rect: [x0 / W, y0 / H, x1 / W, y1 / H], cells: inside });
-          renderRegionComparison();
+      regionCanvasEl.addEventListener('dblclick', e => {
+        if (!regionMode || currentRegionTool() !== 'poly') return;
+        e.preventDefault();
+        finishPolygon();
+      });
+      window.addEventListener('keydown', e => {
+        if (!regionMode) return;
+        if (e.key === 'Escape') {
+          regionPoly = []; regionPolyHover = null; regionDrag = null; regionPending = null;
+          if (currentFrame) drawSnapshot(currentFrame);
+        } else if (e.key === 'Enter' && currentRegionTool() === 'poly') {
+          finishPolygon();
         }
-        if (currentFrame) drawSnapshot(currentFrame);
-      };
-      regionCanvasEl.addEventListener('pointerup', finishRegionDrag);
-      regionCanvasEl.addEventListener('pointercancel', () => { regionDrag = null; if (currentFrame) drawSnapshot(currentFrame); });
+      });
     }
     /* region comparison exports */
     const regionStatusEl = $('#regionStatus');
