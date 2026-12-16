@@ -1210,6 +1210,82 @@ function lineageFounderOptionsHTML(data) {
 function wireLineageUI(cfg) {
   let data = null, layout = null, slug = '';
   const statusEl = $(cfg.statusSel);
+  /* ---- resizable tree height (numeric input + draggable corner handle, persisted) ---- */
+  const HEIGHT_KEY = 'bcellapp.lineageHeight';
+  const HEIGHT_MIN = 200, HEIGHT_MAX = 1600, HEIGHT_DEFAULT = 460;
+  function storedLineageHeight() {
+    try {
+      const v = Number(localStorage.getItem(HEIGHT_KEY));
+      return (Number.isFinite(v) && v >= HEIGHT_MIN && v <= HEIGHT_MAX) ? v : null;
+    } catch (e) { return null; }
+  }
+  function saveLineageHeight(v) { try { localStorage.setItem(HEIGHT_KEY, String(Math.round(v))); } catch (e) { /* ignore */ } }
+  const resizeCanvas = $(cfg.canvasSel);
+  const heightInput = cfg.heightSel ? $(cfg.heightSel) : null;
+  const resizeHandle = cfg.handleSel ? $(cfg.handleSel) : null;
+  function currentTreeHeight() {
+    const c = $(cfg.canvasSel);
+    if (!c) return HEIGHT_DEFAULT;
+    const r = c.getBoundingClientRect();
+    return r.height > 0 ? r.height : (parseFloat(c.style.height) || HEIGHT_DEFAULT);
+  }
+  function setTreeHeight(v, persist) {
+    const c = $(cfg.canvasSel);
+    if (!c) return;
+    const val = clamp(Math.round(Number(v)), HEIGHT_MIN, HEIGHT_MAX);
+    c.style.height = val + 'px';
+    if (heightInput) heightInput.value = String(val);
+    if (persist) saveLineageHeight(val);
+    redraw();
+  }
+  const storedH = storedLineageHeight();
+  if (resizeCanvas && storedH) resizeCanvas.style.height = storedH + 'px';
+  if (heightInput) {
+    const h0 = currentTreeHeight();
+    if (h0 > 0) heightInput.value = String(Math.round(h0));
+    heightInput.addEventListener('change', () => {
+      const v = parseFloat(heightInput.value);
+      if (Number.isFinite(v)) setTreeHeight(v, true);
+      else heightInput.value = String(Math.round(currentTreeHeight()));
+    });
+  }
+  if (resizeHandle && resizeCanvas) {
+    let drag = null;
+    const onMove = e => {
+      if (!drag) return;
+      const nh = clamp(drag.startH + (e.clientY - drag.startY), HEIGHT_MIN, HEIGHT_MAX);
+      resizeCanvas.style.height = nh + 'px';
+      if (heightInput) heightInput.value = String(Math.round(nh));
+      redraw();
+    };
+    const endDrag = e => {
+      if (!drag) return;
+      drag = null;
+      try { if (e && e.pointerId !== undefined) resizeHandle.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', endDrag);
+      window.removeEventListener('pointercancel', endDrag);
+      const cur = clamp(Math.round(currentTreeHeight()), HEIGHT_MIN, HEIGHT_MAX);
+      if (heightInput) heightInput.value = String(cur);
+      saveLineageHeight(cur);
+      redraw();
+    };
+    resizeHandle.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      drag = { startY: e.clientY, startH: currentTreeHeight() };
+      try { resizeHandle.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', endDrag);
+      window.addEventListener('pointercancel', endDrag);
+    });
+    resizeHandle.addEventListener('dblclick', () => {
+      try { localStorage.removeItem(HEIGHT_KEY); } catch (e) { /* ignore */ }
+      const c = $(cfg.canvasSel);
+      if (c) c.style.height = '';
+      if (heightInput) heightInput.value = String(Math.round(currentTreeHeight()));
+      redraw();
+    });
+  }
   function infoText() {
     if (!data || !layout) return '';
     const note = data.has_snapshots || data.source === 'cell_events'
@@ -2912,12 +2988,14 @@ async function renderRun(app, slug) {
       '<div id="seriesNote" class="chart-note"></div></section>' +
     '<section class="card" id="lineageCard"><h2>Lineage tree</h2>' +
       '<div class="toolbar"><label class="field"><span class="lbl">Founder lineage</span><select id="lineageFounder"><option value="all">All founders</option></select></label>' +
+      '<label class="field lineno-height-field" title="Plot height in pixels (or drag the handle in the bottom-right corner of the tree)"><span class="lbl">Tree height (px)</span><input type="number" id="lineageHeight" min="200" max="1600" step="20" value="460"></label>' +
       '<button type="button" id="lineageExportCsv">Export data (CSV)</button>' +
       '<span class="export-label">Export plot:</span>' +
       '<button type="button" id="lineageExportPng">PNG</button><button type="button" id="lineageExportTiff">TIFF</button><button type="button" id="lineageExportSvg">SVG</button></div>' +
       '<div id="lineageStatus" class="status-box" style="display:none"></div>' +
       '<div id="lineageInfo" class="chart-note"></div>' +
-      '<canvas id="lineageChart" class="main-chart lineage-chart" width="1100" height="460"></canvas>' +
+      '<div class="lineage-resize-wrap"><canvas id="lineageChart" class="main-chart lineage-chart" width="1100" height="460"></canvas>' +
+        '<div id="lineageResizeHandle" class="lineage-resize-handle" role="separator" aria-label="Drag to resize lineage tree height" title="Drag to resize height (double-click resets)"></div></div>' +
       '<div id="lineageLegend" class="gradient-legend"><div class="gradient-bar"></div><div class="gradient-labels"><span id="lineageGenMin">generation min</span><span id="lineageGenMax">generation max</span></div></div>' +
     '</section>' +
     '<section class="card" id="snapCard"><h2>Snapshots</h2><div id="snapStatus" class="status-box" style="display:none"></div>' +
@@ -3175,6 +3253,7 @@ async function renderRun(app, slug) {
   try {
     const lineageUI = wireLineageUI({
       canvasSel: '#lineageChart', founderSel: '#lineageFounder', infoSel: '#lineageInfo',
+      heightSel: '#lineageHeight', handleSel: '#lineageResizeHandle',
       legendSel: '#lineageLegend', minSel: '#lineageGenMin', maxSel: '#lineageGenMax',
       statusSel: '#lineageStatus', csvSel: '#lineageExportCsv', pngSel: '#lineageExportPng',
       tiffSel: '#lineageExportTiff', svgSel: '#lineageExportSvg',
@@ -4262,12 +4341,14 @@ async function renderCompare(app, query) {
     '<section class="card" id="cmpLineageCard"><h2>Lineage tree</h2>' +
       '<div class="toolbar"><label class="field"><span class="lbl">Run</span><select id="cmpLineageRun"><option value="">No runs plotted</option></select></label>' +
       '<label class="field"><span class="lbl">Founder lineage</span><select id="cmpLineageFounder"><option value="all">All founders</option></select></label>' +
+      '<label class="field lineno-height-field" title="Plot height in pixels (or drag the handle in the bottom-right corner of the tree)"><span class="lbl">Tree height (px)</span><input type="number" id="cmpLineageHeight" min="200" max="1600" step="20" value="460"></label>' +
       '<button type="button" id="cmpLineageExportCsv">Export data (CSV)</button>' +
       '<span class="export-label">Export plot:</span>' +
       '<button type="button" id="cmpLineageExportPng">PNG</button><button type="button" id="cmpLineageExportTiff">TIFF</button><button type="button" id="cmpLineageExportSvg">SVG</button></div>' +
       '<div id="cmpLineageStatus" class="status-box" style="display:none"></div>' +
       '<div id="cmpLineageInfo" class="chart-note"></div>' +
-      '<canvas id="cmpLineageChart" class="main-chart lineage-chart" width="1100" height="460"></canvas>' +
+      '<div class="lineage-resize-wrap"><canvas id="cmpLineageChart" class="main-chart lineage-chart" width="1100" height="460"></canvas>' +
+        '<div id="cmpLineageResizeHandle" class="lineage-resize-handle" role="separator" aria-label="Drag to resize lineage tree height" title="Drag to resize height (double-click resets)"></div></div>' +
       '<div id="cmpLineageLegend" class="gradient-legend"><div class="gradient-bar"></div><div class="gradient-labels"><span id="cmpLineageGenMin">generation min</span><span id="cmpLineageGenMax">generation max</span></div></div>' +
     '</section>';
 
@@ -4305,6 +4386,7 @@ async function renderCompare(app, query) {
   const cmpLineageRunSel = $('#cmpLineageRun');
   const cmpLineageUI = wireLineageUI({
     canvasSel: '#cmpLineageChart', founderSel: '#cmpLineageFounder', infoSel: '#cmpLineageInfo',
+    heightSel: '#cmpLineageHeight', handleSel: '#cmpLineageResizeHandle',
     legendSel: '#cmpLineageLegend', minSel: '#cmpLineageGenMin', maxSel: '#cmpLineageGenMax',
     statusSel: '#cmpLineageStatus', csvSel: '#cmpLineageExportCsv', pngSel: '#cmpLineageExportPng',
     tiffSel: '#cmpLineageExportTiff', svgSel: '#cmpLineageExportSvg',
