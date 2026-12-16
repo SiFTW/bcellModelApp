@@ -404,7 +404,44 @@ function niceTicks(min, max, count) {
   return ticks;
 }
 
-/* series: [{label,color,points:[[x,y]],visible}] ; opts: {xLabel,yLabel,logY,hoverX,small} */
+/* ---------- mean ± SD variable pairing helpers ---------- */
+/* Hide sd_X companion variables when mean_X is available (SD is drawn as a shaded band). */
+function seriesVarPairs(vars) {
+  const arr = (vars || []).map(v => String(v));
+  const set = new Set(arr);
+  const dropped = new Set();
+  arr.forEach(v => {
+    const m = /^sd_(.+)$/.exec(v);
+    if (m && set.has('mean_' + m[1])) dropped.add(v);
+  });
+  return arr.filter(v => !dropped.has(v));
+}
+function sdColumnFor(varName, columns) {
+  const m = /^mean_(.+)$/.exec(String(varName || ''));
+  if (!m) return null;
+  const cand = 'sd_' + m[1];
+  return Array.isArray(columns) && columns.indexOf(cand) !== -1 ? cand : null;
+}
+function bandFillColor(col) {
+  const rgb = (typeof hexToRgbColor === 'function' && hexToRgbColor(col)) || [31, 119, 180];
+  return 'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',0.20)';
+}
+/* sd_points aligns 1:1 with points (entries [t, sd] or null); factor scales SD to match normalized points. */
+function bandFromSdPoints(points, sdPoints, factor) {
+  if (!Array.isArray(points) || !Array.isArray(sdPoints) || sdPoints.length !== points.length) return null;
+  const fac = factor || 1;
+  let any = false;
+  const band = points.map((p, i) => {
+    const sp = sdPoints[i];
+    const sdv = sp === null || sp === undefined ? NaN : Number(Array.isArray(sp) ? sp[1] : sp);
+    if (!Number.isFinite(sdv) || sdv < 0) return null;
+    any = true;
+    return [p[1] - sdv * fac, p[1] + sdv * fac];
+  });
+  return any ? band : null;
+}
+
+/* series: [{label,color,points:[[x,y]],band:[[lo,hi]|null],visible}] ; opts: {xLabel,yLabel,logY,hoverX,small} */
 function drawChart(canvas, series, opts) {
   if (!canvas) return null;
   opts = opts || {};
@@ -470,6 +507,33 @@ function drawChart(canvas, series, opts) {
     ctx.save(); ctx.translate(13, padT + plotH / 2); ctx.rotate(-Math.PI / 2);
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#334155'; ctx.fillText(opts.yLabel, 0, 0); ctx.restore();
   }
+  /* mean ± SD shaded bands (drawn beneath the lines) */
+  vis.forEach(s => {
+    if (!Array.isArray(s.band) || !s.band.length) return;
+    const up = [], low = [];
+    s.points.forEach((p, i) => {
+      const b = s.band[i];
+      const x = Number(p && p[0]);
+      if (!b || !Number.isFinite(x)) return;
+      let lo = Number(b[0]), hi = Number(b[1]);
+      if (!Number.isFinite(lo) || !Number.isFinite(hi)) return;
+      if (opts.logY) {
+        lo = lo > 0 ? Math.log10(lo) : yMin;
+        hi = hi > 0 ? Math.log10(hi) : yMin;
+      }
+      up.push([X(x), Y(hi)]); low.push([X(x), Y(lo)]);
+    });
+    if (up.length < 2) return;
+    ctx.save();
+    ctx.fillStyle = s.bandColor || bandFillColor(s.color);
+    ctx.beginPath();
+    ctx.moveTo(up[0][0], up[0][1]);
+    for (let i = 1; i < up.length; i++) ctx.lineTo(up[i][0], up[i][1]);
+    for (let i = low.length - 1; i >= 0; i--) ctx.lineTo(low[i][0], low[i][1]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  });
   /* lines */
   vis.forEach(s => {
     ctx.strokeStyle = s.color || PALETTE[0]; ctx.lineWidth = opts.small ? 1.8 : 2.2; ctx.lineJoin = 'round'; ctx.beginPath();
@@ -596,6 +660,28 @@ function chartToSVG(seriesArr, opts) {
   parts.push('<path d="M ' + marginL + ' ' + marginT + ' L ' + marginL + ' ' + (marginT + plotH) + ' L ' + (marginL + plotW) + ' ' + (marginT + plotH) + '" fill="none" stroke="#8a99aa" stroke-width="1"/>');
   if (xLabel) parts.push('<text x="' + fc(marginL + plotW / 2) + '" y="' + (height - 8) + '" font-size="13" fill="#334155" text-anchor="middle">' + xmlEscape(xLabel) + '</text>');
   if (yLabel) parts.push('<text transform="translate(18 ' + fc(marginT + plotH / 2) + ') rotate(-90)" font-size="13" fill="#334155" text-anchor="middle">' + xmlEscape(yLabel) + '</text>');
+  /* mean ± SD shaded bands (drawn beneath the polylines) */
+  allSeries.forEach(s => {
+    if (!Array.isArray(s.band) || !s.band.length || !Array.isArray(s.points)) return;
+    const up = [], low = [];
+    s.points.forEach((p, i) => {
+      const b = s.band[i];
+      const x = Number(p && p[0]);
+      if (!b || !Number.isFinite(x)) return;
+      let lo = Number(b[0]), hi = Number(b[1]);
+      if (!Number.isFinite(lo) || !Number.isFinite(hi)) return;
+      let yvHi = toY(hi), yvLo = toY(lo);
+      if (logY) {
+        if (yvHi === null || !Number.isFinite(yvHi)) yvHi = yMin;
+        if (yvLo === null || !Number.isFinite(yvLo)) yvLo = yMin;
+      }
+      if (!Number.isFinite(yvHi) || !Number.isFinite(yvLo)) return;
+      up.push(fc(X(x)) + ',' + fc(Y(yvHi)));
+      low.push(fc(X(x)) + ',' + fc(Y(yvLo)));
+    });
+    if (up.length < 2) return;
+    parts.push('<polygon points="' + up.concat(low.slice().reverse()).join(' ') + '" fill="' + xmlEscape(s.color || PALETTE[0]) + '" fill-opacity="0.20" stroke="none"/>');
+  });
   /* polylines */
   allSeries.forEach(s => {
     if (!Array.isArray(s.points) || !s.points.length) return;
@@ -2812,10 +2898,6 @@ async function renderRun(app, slug) {
       '<div id="snapBody" class="hidden-section">' +
         '<div class="player-controls">' +
           '<button type="button" id="playBtn" class="primary">Play</button>' +
-          '<span id="bufferWrap" class="buffer-wrap" aria-live="polite">' +
-            '<span id="bufferStatus" class="buffer-status"></span>' +
-            '<span class="buffer-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="bufferFill" class="buffer-fill" style="width:0%"></span></span>' +
-          '</span>' +
           '<button type="button" id="prevBtn">Previous</button><button type="button" id="nextBtn">Next</button>' +
           '<span class="scrub"><input type="range" id="scrub" min="0" max="0" value="0" aria-label="Frame scrubber"></span>' +
           '<span class="frame-display" id="frameDisplay">—</span>' +
@@ -2827,9 +2909,8 @@ async function renderRun(app, slug) {
             '<option value="webm-vp9" selected>WebM (VP9)</option><option value="webm-vp8">WebM (VP8)</option><option value="mp4">MP4 (H.264)</option><option value="mov">MOV (H.264)</option></select></label>' +
           '<button type="button" id="exportMovieBtn">Export movie</button>' +
           '<span id="exportEstimate" class="export-estimate" aria-live="polite"></span>' +
-          '<span id="exportStatus" class="export-status" aria-live="polite"></span>' +
-          '<span id="exportLinkWrap" class="export-link-wrap"></span>' +
         '</div>' +
+        '<div class="player-result-row"><span id="exportStatus" class="export-status" aria-live="polite"></span><span id="exportLinkWrap" class="export-link-wrap"></span></div>' +
         '<div class="export-note">Exports at the current canvas size with current colouring/focal-plane/overlay settings. Shorter exports use higher frame rates (1× = 15 fps, capped at 60 fps); MP4/MOV are H.264 (transcoded server-side when the browser cannot record them natively).</div>' +
         '<div class="toolbar">' +
           '<label class="field"><span class="lbl">Colouring</span><select id="colourMode">' +
@@ -2847,7 +2928,13 @@ async function renderRun(app, slug) {
           '<input type="range" id="focalSlider" min="-300" max="300" value="0" step="5"><span id="focalVal" class="frame-display">0 µm</span></div>' +
         '<div id="rotateHint3d" class="muted hidden-section" style="font-size:12.5px;margin-bottom:6px">Drag the canvas to rotate the 3D view.</div>' +
         '<div id="note3d" class="note-3d hidden-section">3D run — drag the canvas to rotate; cells away from the focal plane are faded.</div>' +
-        '<canvas id="snapCanvas" class="snap-canvas" width="600" height="600"></canvas>' +
+        '<div class="snap-canvas-wrap">' +
+          '<canvas id="snapCanvas" class="snap-canvas" width="600" height="600"></canvas>' +
+          '<div id="bufferWrap" class="buffer-overlay" aria-live="polite">' +
+            '<span id="bufferStatus" class="buffer-status"></span>' +
+            '<span class="buffer-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="bufferFill" class="buffer-fill" style="width:0%"></span></span>' +
+          '</div>' +
+        '</div>' +
         '<div id="playerFieldLegend" class="field-legend hidden-section" style="max-width:600px">' +
           '<div class="field-legend-name" id="playerFieldName">Combined NIK dose</div>' +
           '<div class="field-gradient-bar"></div>' +
@@ -2918,16 +3005,31 @@ async function renderRun(app, slug) {
     if (Array.isArray(meta.series_vars) && meta.series_vars.length && columns.length) vars = meta.series_vars.filter(v => columns.indexOf(v) !== -1);
     if (!vars.length && Array.isArray(meta.series_vars) && meta.series_vars.length) vars = meta.series_vars.slice();
     if (!vars.length) vars = columns.filter(c => c !== 'time_h' && c !== 'time');
+    vars = seriesVarPairs(vars);
     const sel = $('#varSelect');
-    sel.innerHTML = vars.map(v => '<option value="' + esc(v) + '">' + esc(v) + '</option>').join('');
+    sel.innerHTML = vars.map(v => '<option value="' + esc(v) + '">' + esc(v) + (sdColumnFor(v, columns) ? ' (mean ± SD)' : '') + '</option>').join('');
     if (vars.indexOf('n_tumour') !== -1) sel.value = 'n_tumour';
     const timeIdx = columns.indexOf('time_h') !== -1 ? columns.indexOf('time_h') : 0;
     runExportState = { columns, rows, timeIdx };
     function drawSeries(hoverX) {
       const v = sel.value;
       const vi = columns.indexOf(v);
-      $('#seriesNote').textContent = vi === -1 ? 'Variable “' + v + '” is not present in this series.' : rows.length + ' time points · variable ' + v;
-      const pts = vi === -1 ? [] : rows.map(r => [num(r[timeIdx]), num(r[vi])]).filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]));
+      const sdName = sdColumnFor(v, columns);
+      const sdi = sdName ? columns.indexOf(sdName) : -1;
+      $('#seriesNote').textContent = vi === -1 ? 'Variable “' + v + '” is not present in this series.' :
+        (rows.length + ' time points · variable ' + v + (sdi !== -1 ? ' · shaded band = mean ± SD (' + sdName + ')' : ''));
+      const pts = [], bands = [];
+      if (vi !== -1) {
+        rows.forEach(r => {
+          const t = num(r[timeIdx]), m = num(r[vi]);
+          if (!Number.isFinite(t) || !Number.isFinite(m)) return;
+          pts.push([t, m]);
+          if (sdi !== -1) {
+            const sd = num(r[sdi]);
+            bands.push(Number.isFinite(sd) && sd >= 0 ? [m - sd, m + sd] : null);
+          }
+        });
+      }
       const showGen = runGenShowSel ? runGenShowSel.value : 'off';
       let overlays = [];
       if (v === 'n_tumour' && showGen !== 'off' && runLineageData && runLineageData.nodes && runLineageData.nodes.length && pts.length) {
@@ -2935,7 +3037,9 @@ async function renderRun(app, slug) {
         overlays = buildGenOverlaysFor(v, PALETTE[0], runLineageData, times, null, showGen, runLineageData.max_gen, 1);
       }
       const hv = (hoverX === null || hoverX === undefined || !Number.isFinite(Number(hoverX))) ? null : Number(hoverX);
-      drawChart($('#seriesChart'), overlays.concat([{ label: v, color: PALETTE[0], points: pts, visible: true }]),
+      const mainSeries = { label: v, color: PALETTE[0], points: pts, visible: true };
+      if (sdi !== -1 && bands.some(b => b)) mainSeries.band = bands;
+      drawChart($('#seriesChart'), overlays.concat([mainSeries]),
         { xLabel: columns[timeIdx] || 'time_h', yLabel: v, logY: $('#logToggle').checked, hoverX: hv });
     }
     runSeriesDraw = drawSeries;
@@ -2958,7 +3062,18 @@ async function renderRun(app, slug) {
       if (!state) return { error: 'No series data to export' };
       const vi = state.columns.indexOf(v);
       if (vi === -1) return { error: 'Variable “' + v + '” is not present in this series.' };
-      const pts = state.rows.map(r => [num(r[state.timeIdx]), num(r[vi])]).filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]));
+      const sdName = sdColumnFor(v, state.columns);
+      const sdi = sdName ? state.columns.indexOf(sdName) : -1;
+      const pts = [], bands = [];
+      state.rows.forEach(r => {
+        const t = num(r[state.timeIdx]), m = num(r[vi]);
+        if (!Number.isFinite(t) || !Number.isFinite(m)) return;
+        pts.push([t, m]);
+        if (sdi !== -1) {
+          const sd = num(r[sdi]);
+          bands.push(Number.isFinite(sd) && sd >= 0 ? [m - sd, m + sd] : null);
+        }
+      });
       const chartCanvas = $('#seriesChart');
       const pw = (chartCanvas && chartCanvas.clientWidth) || (chartCanvas && chartCanvas.width) || 980;
       const ph = (chartCanvas && chartCanvas.clientHeight) || (chartCanvas && chartCanvas.height) || 360;
@@ -2978,19 +3093,24 @@ async function renderRun(app, slug) {
       if (v === 'n_tumour' && showGen !== 'off' && runLineageData && runLineageData.nodes && runLineageData.nodes.length && pts.length) {
         overlays = buildGenOverlaysFor(v, PALETTE[0], runLineageData, pts.map(p => p[0]), null, showGen, runLineageData.max_gen, 1);
       }
+      const mainSeries = { label: v, color: PALETTE[0], points: pts, visible: true };
+      if (sdi !== -1 && bands.some(b => b)) mainSeries.band = bands;
       const seriesArr = overlays.map(o => ({ label: o.label, color: o.color, points: o.points, visible: true }))
-        .concat([{ label: v, color: PALETTE[0], points: pts, visible: true }]);
-      return { v, vi, pts, state, exportOpts, filenameBase, seriesArr };
+        .concat([mainSeries]);
+      return { v, vi, pts, state, exportOpts, filenameBase, seriesArr, sdName };
     }
     const csvBtn = $('#runExportCsv');
     if (csvBtn) csvBtn.addEventListener('click', () => {
       const ctx = currentRunExport();
       if (ctx.error) { runExportFail(ctx.error); return; }
-      const lines = ['time_h,' + csvEscape(ctx.v)];
+      const sdIdx = ctx.sdName ? ctx.state.columns.indexOf(ctx.sdName) : -1;
+      const lines = ['time_h,' + csvEscape(ctx.v) + (sdIdx !== -1 ? ',' + csvEscape(ctx.sdName) : '')];
       ctx.state.rows.forEach(r => {
         const t = r[ctx.state.timeIdx];
         const val = r[ctx.vi];
-        lines.push(csvEscape(t === null || t === undefined ? '' : t) + ',' + csvEscape(val === null || val === undefined ? '' : val));
+        let line = csvEscape(t === null || t === undefined ? '' : t) + ',' + csvEscape(val === null || val === undefined ? '' : val);
+        if (sdIdx !== -1) line += ',' + csvEscape(r[sdIdx] === null || r[sdIdx] === undefined ? '' : r[sdIdx]);
+        lines.push(line);
       });
       const filename = ctx.filenameBase + '.csv';
       downloadBlob(new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' }), filename);
@@ -4365,7 +4485,7 @@ async function renderCompare(app, query) {
     rebuildMatchList(new Set(set.slugs));
   }
   function rebuildVarOptions(preferred, preserveIfMissing) {
-    const pref = preferred || (varSel && varSel.value) || urlVar || 'n_tumour';
+    let pref = preferred || (varSel && varSel.value) || urlVar || 'n_tumour';
     const union = [];
     const pushVar = v => {
       const value = String(v === null || v === undefined ? '' : v);
@@ -4383,6 +4503,11 @@ async function renderCompare(app, query) {
       union.push('n_tumour');
       rest.forEach(pushVar);
     }
+    /* hide sd_* when its mean_* companion exists (SD is shown as a shaded ± band) */
+    const paired = seriesVarPairs(union);
+    union.length = 0;
+    paired.forEach(v => union.push(v));
+    if (/^sd_/.test(pref) && union.indexOf('mean_' + pref.slice(3)) !== -1) pref = 'mean_' + pref.slice(3);
     let common = [];
     if (activeSlugs.length) {
       const metas = activeSlugs.map(slug => resultsBySlug.get(slug)).filter(Boolean);
@@ -4400,7 +4525,16 @@ async function renderCompare(app, query) {
     else chosen = pref || 'n_tumour';
     if (union.indexOf(chosen) === -1) union.push(chosen);
     if (!union.length) union.push(chosen);
-    varSel.innerHTML = union.map(v => '<option value="' + esc(v) + '">' + esc(v) + '</option>').join('');
+    const hasSdFor = v => {
+      const m = /^mean_(.+)$/.exec(String(v || ''));
+      if (!m) return false;
+      const sdv = 'sd_' + m[1];
+      return activeSlugs.some(slug => {
+        const meta = resultsBySlug.get(slug);
+        return meta && Array.isArray(meta.series_vars) && meta.series_vars.map(String).indexOf(sdv) !== -1;
+      });
+    };
+    varSel.innerHTML = union.map(v => '<option value="' + esc(v) + '">' + esc(v) + (hasSdFor(v) ? ' (mean ± SD)' : '') + '</option>').join('');
     varSel.value = chosen;
     updateTitle();
   }
@@ -4431,7 +4565,10 @@ async function renderCompare(app, query) {
     const chartSeries = seriesRaw.map(s => {
       const factor = normalize && Number(s.n_founders) > 0 ? 100 / Number(s.n_founders) : 1;
       const pts = factor === 1 ? s.points : s.points.map(p => [p[0], p[1] * factor]);
-      return { label: s.label || s.slug, color: s.color, visible: !hiddenSlugs.has(s.slug), points: pts, slug: s.slug, condition: s.condition };
+      const band = s.sd_points ? bandFromSdPoints(pts, s.sd_points, factor) : null;
+      const o = { label: s.label || s.slug, color: s.color, visible: !hiddenSlugs.has(s.slug), points: pts, slug: s.slug, condition: s.condition };
+      if (band) o.band = band;
+      return o;
     });
     hoverPoints = chartSeries.filter(s => s.visible && s.points.length);
     /* optional per-generation count overlays (cell number only) */
@@ -4463,7 +4600,7 @@ async function renderCompare(app, query) {
     return seriesRaw.filter(s => !hiddenSlugs.has(s.slug)).map(s => {
       const factor = normalize && Number(s.n_founders) > 0 ? 100 / Number(s.n_founders) : 1;
       const pts = factor === 1 ? s.points.map(p => [p[0], p[1]]) : s.points.map(p => [p[0], p[1] * factor]);
-      return { slug: s.slug, label: s.label || s.slug, color: s.color, points: pts, visible: true, condition: s.condition, n_founders: s.n_founders };
+      return { slug: s.slug, label: s.label || s.slug, color: s.color, points: pts, visible: true, condition: s.condition, n_founders: s.n_founders, sd_points: s.sd_points || null };
     });
   }
   function compareExportContext() {
@@ -4493,8 +4630,15 @@ async function renderCompare(app, query) {
       legend: (genOverlays.length + vis.length) > 1
     };
     const filenameBase = sanitizeExportBase('compare-' + v + (normalize ? '-per100' : ''));
+    const visEntries = vis.map(s => {
+      const factor = normalize && Number(s.n_founders) > 0 ? 100 / Number(s.n_founders) : 1;
+      const band = s.sd_points ? bandFromSdPoints(s.points, s.sd_points, factor) : null;
+      const o = { label: s.label, color: s.color, points: s.points, visible: true };
+      if (band) o.band = band;
+      return o;
+    });
     const exportArr = genOverlays.map(o => ({ label: o.label, color: o.color, points: o.points, visible: true }))
-      .concat(vis.map(s => ({ label: s.label, color: s.color, points: s.points, visible: true })));
+      .concat(visEntries);
     return {
       v, normalize, vis, exportOpts, filenameBase,
       seriesArr: exportArr
@@ -4540,7 +4684,8 @@ async function renderCompare(app, query) {
       title: (s && s.title) || '',
       n_founders: s ? s.n_founders : undefined,
       color: CMP_PALETTE[i % CMP_PALETTE.length],
-      points: cleanPoints(s && s.points)
+      points: cleanPoints(s && s.points),
+      sd_points: (s && Array.isArray(s.sd_points) && s.sd_points.length) ? s.sd_points : null
     }));
     if (errors.length) {
       setStatus(statusEl, 'Some runs could not be plotted:\n' + errors.map(e => String(e && e.slug ? e.slug : 'run') + ': ' + String(e && e.error ? e.error : 'unknown error')).join('\n'), 'error');
@@ -4680,10 +4825,18 @@ async function renderCompare(app, query) {
   if (cmpExportCsvBtn) cmpExportCsvBtn.addEventListener('click', () => {
     const ctx = compareExportContext();
     if (!ctx.vis.length) { setStatus(statusEl, 'No visible series to export', 'error'); return; }
-    const lines = ['series_slug,series_label,time_h,' + csvEscape(ctx.v)];
+    const sdName = /^mean_(.+)$/.test(ctx.v) ? ('sd_' + ctx.v.slice(5)) : '';
+    const useSd = !!sdName && ctx.vis.some(s => Array.isArray(s.sd_points) && s.sd_points.length);
+    const lines = ['series_slug,series_label,time_h,' + csvEscape(ctx.v) + (useSd ? ',' + csvEscape(sdName) : '')];
     ctx.vis.forEach(s => {
-      s.points.forEach(p => {
-        lines.push(csvEscape(s.slug) + ',' + csvEscape(s.label) + ',' + csvEscape(p[0]) + ',' + csvEscape(p[1]));
+      s.points.forEach((p, i) => {
+        let line = csvEscape(s.slug) + ',' + csvEscape(s.label) + ',' + csvEscape(p[0]) + ',' + csvEscape(p[1]);
+        if (useSd) {
+          const sp = Array.isArray(s.sd_points) ? s.sd_points[i] : null;
+          const sdv = sp === null || sp === undefined ? '' : (Array.isArray(sp) ? sp[1] : sp);
+          line += ',' + csvEscape(sdv === null || sdv === undefined ? '' : sdv);
+        }
+        lines.push(line);
       });
     });
     const filename = 'compare-' + sanitizeExportBase(ctx.v) + (ctx.normalize ? '-per100' : '') + '.csv';

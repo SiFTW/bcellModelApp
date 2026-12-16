@@ -710,6 +710,8 @@ class Handler(BaseHTTPRequestHandler):
                     if not os.path.isfile(sp):
                         errors.append({"slug": slug, "error": "no series.csv"})
                         continue
+                    mm = re.match(r"^mean_(.+)$", var)
+                    sd_name = ("sd_" + mm.group(1)) if mm else None
                     with open(sp, newline="") as f:
                         rdr = csv.reader(f)
                         header = next(rdr, [])
@@ -718,26 +720,33 @@ class Handler(BaseHTTPRequestHandler):
                             continue
                         ti = header.index("time_h") if "time_h" in header else 0
                         vi = header.index(var)
+                        si = header.index(sd_name) if (sd_name and sd_name in header) else -1
                         pts_all = []
                         for row in rdr:
                             if len(row) <= max(ti, vi):
                                 continue
                             t, v = _num(row[ti]), _num(row[vi])
-                            if t is not None and v is not None:
-                                pts_all.append([t, v])
+                            if t is None or v is None:
+                                continue
+                            sd = _num(row[si]) if (si >= 0 and len(row) > si) else None
+                            pts_all.append((t, v, sd))
                     if len(pts_all) > max_points:
                         stride = (len(pts_all) + max_points - 1) // max_points
-                        pts = pts_all[::stride]
-                        if pts[-1] != pts_all[-1]:
-                            pts.append(pts_all[-1])
+                        sampled = pts_all[::stride]
+                        if sampled[-1] != pts_all[-1]:
+                            sampled.append(pts_all[-1])
                     else:
-                        pts = pts_all
+                        sampled = pts_all
+                    pts = [[t, v] for t, v, sd in sampled]
+                    has_sd = any(sd is not None for t, v, sd in sampled)
+                    sd_pts = ([[t, sd] if sd is not None else None for t, v, sd in sampled]
+                              if si >= 0 else [])
                     label = meta.get("condition") or meta.get("treatment") or meta.get("title") or slug
                     series_out.append({
                         "slug": slug, "label": label, "condition": meta.get("condition", ""),
                         "treatment": meta.get("treatment", ""), "kind": meta.get("kind", ""),
                         "n_founders": meta.get("n_founders"), "title": meta.get("title", ""),
-                        "points": pts,
+                        "points": pts, "sd_points": sd_pts, "has_sd": bool(has_sd),
                     })
                 return self._json({"variable": var, "series": series_out, "errors": errors})
             if path == "/api/signals":
