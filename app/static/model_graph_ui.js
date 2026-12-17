@@ -424,7 +424,7 @@
               '</div>' +
             '</div>' +
             '<div class="sbgn-map-status"><span id="sbgnZoomLabel">100%</span></div>' +
-            '<div class="sbgn-map-hint">Drag to pan · scroll / pinch to zoom · double-click to zoom · hover to highlight</div>' +
+            '<div class="sbgn-map-hint">Drag to pan · scroll / pinch to zoom · double-click to zoom · hover to highlight · click a node to pin highlight</div>' +
             '<div class="sbgn-stage" id="sbgnStage"><p class="muted" style="padding:22px">Loading diagram…</p></div>' +
           '</div>' +
           '<div class="sbgn-foot" id="sbgnLegend"></div>' +
@@ -1898,9 +1898,14 @@
     function wireCanvasBasics() {
       const svg = stage.querySelector('#sbgnSvg');
       if (!svg) return;
+      let hoverEl = null, pinnedEl = null, pinnedType = '';
       svg.addEventListener('click', e => {
         if (performance.now() < state._suppressClickUntil) { e.preventDefault(); e.stopPropagation(); return; }
         const t = e.target;
+        // Clicking a node/edge pins its hover-style highlight (and related network) until a click elsewhere.
+        const hlClick = resolveHighlightTarget(t);
+        if (hlClick) pinHighlight(hlClick.el, hlClick.type);
+        else clearPinnedHighlight();
         const overviewLink = t.closest('[data-sbgn-overview]');
         if (overviewLink) { e.preventDefault(); renderOverview(); return; }
         const routeEl = t.closest('[data-cross-key]');
@@ -1956,16 +1961,31 @@
         }
       });
       // ---- hover highlighting: hovering a line highlights its connected nodes, and vice versa ----
-      let hoverEl = null;
       const cssEsc = v => (window.CSS && CSS.escape ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, '\\$&'));
-      function clearHover() {
-        if (!svg) return;
-        svg.querySelectorAll('.is-hover, .is-related, .is-dimmed').forEach(x => x.classList.remove('is-hover', 'is-related', 'is-dimmed'));
-        hoverEl = null;
-      }
       function clearHoverClassesOnly() {
         if (!svg) return;
         svg.querySelectorAll('.is-hover, .is-related, .is-dimmed').forEach(x => x.classList.remove('is-hover', 'is-related', 'is-dimmed'));
+      }
+      function clearHover() {
+        if (!svg) return;
+        hoverEl = null;
+        if (pinnedEl && svg.contains(pinnedEl)) { applyHighlight(pinnedEl, pinnedType); return; }
+        clearHoverClassesOnly();
+      }
+      function pinHighlight(el, type) {
+        if (!svg || !el) return;
+        pinnedEl = el;
+        pinnedType = type || '';
+        hoverEl = null;
+        applyHighlight(pinnedEl, pinnedType);
+      }
+      function clearPinnedHighlight() {
+        if (!svg) return;
+        pinnedEl = null;
+        pinnedType = '';
+        hoverEl = null;
+        clearHoverClassesOnly();
+        svg.querySelectorAll('.selected').forEach(x => x.classList.remove('selected'));
       }
       function applyDimming(keep) {
         if (!svg) return;
@@ -1995,8 +2015,8 @@
           return list.some(n => n === a || n === b);
         });
       }
-      function setHover(el, type) {
-        hoverEl = el;
+      function applyHighlight(el, type) {
+        if (!el) return;
         clearHoverClassesOnly();
         const keep = new Set([el]);
         const addRel = x => {
@@ -2120,29 +2140,59 @@
         }
         applyDimming(keep);
       }
-      svg.addEventListener('mouseover', e => {
-        const t = e.target;
-        if (!t || !t.closest) return;
-        let el = null, type = '';
+      function setHover(el, type) {
+        if (!el) return;
+        if (pinnedEl && svg.contains(pinnedEl)) return;
+        hoverEl = el;
+        applyHighlight(el, type);
+      }
+      function resolveHighlightTarget(t) {
+        if (!t || !t.closest) return null;
         if (state.currentModule) {
           const inb = t.closest('.sbgn-inbound-node, .sbgn-inbound-edge');
-          if (inb) { el = inb; type = 'inbound'; }
-          if (!el) { const edge = t.closest('.sbgn-edge-group'); if (edge) { el = edge; type = 'module-edge'; } }
-          if (!el) { const sp = t.closest('.sbgn-species'); if (sp) { el = sp; type = 'species'; } }
-          if (!el) { const pr = t.closest('.sbgn-process'); if (pr) { el = pr; type = 'process'; } }
+          if (inb) return { el: inb, type: 'inbound' };
+          const edge = t.closest('.sbgn-edge-group');
+          if (edge) return { el: edge, type: 'module-edge' };
+          const sp = t.closest('.sbgn-species');
+          if (sp) return { el: sp, type: 'species' };
+          const pr = t.closest('.sbgn-process');
+          if (pr) return { el: pr, type: 'process' };
         } else {
-          const row = t.closest('.sbgn-route-row'); if (row) { el = row; type = 'route'; }
-          if (!el) { const hub = t.closest('.sbgn-hub-edge'); if (hub) { el = hub; type = 'hub-edge'; } }
-          if (!el) { const ie = t.closest('.sbgn-input-edge'); if (ie) { el = ie; type = 'input-edge'; } }
-          if (!el) { const en = t.closest('.sbgn-entry'); if (en) { el = en; type = 'input-card'; } }
-          if (!el) { const mod = t.closest('.sbgn-module'); if (mod) { el = mod; type = 'module'; } }
-          if (!el) { const fate = t.closest('.sbgn-fate'); if (fate) { el = fate; type = 'fate'; } }
+          const row = t.closest('.sbgn-route-row');
+          if (row) return { el: row, type: 'route' };
+          const hub = t.closest('.sbgn-hub-edge');
+          if (hub) return { el: hub, type: 'hub-edge' };
+          const ie = t.closest('.sbgn-input-edge');
+          if (ie) return { el: ie, type: 'input-edge' };
+          const en = t.closest('.sbgn-entry');
+          if (en) return { el: en, type: 'input-card' };
+          const mod = t.closest('.sbgn-module');
+          if (mod) return { el: mod, type: 'module' };
+          const fate = t.closest('.sbgn-fate');
+          if (fate) return { el: fate, type: 'fate' };
         }
-        if (!el) { if (hoverEl) clearHover(); return; }
-        if (el === hoverEl) return;
-        setHover(el, type);
+        return null;
+      }
+      svg.addEventListener('mouseover', e => {
+        if (pinnedEl && svg.contains(pinnedEl)) return;
+        const t = e.target;
+        if (!t || !t.closest) return;
+        const h = resolveHighlightTarget(t);
+        if (!h) { if (hoverEl) clearHover(); return; }
+        if (h.el === hoverEl) return;
+        setHover(h.el, h.type);
       });
       svg.addEventListener('mouseleave', () => clearHover());
+
+      // Clicking outside the SVG (inspector, controls, page) clears a pinned highlight.
+      const onDocClickOutside = e => {
+        if (!svg.isConnected) { document.removeEventListener('click', onDocClickOutside, true); return; }
+        if (e.target && svg.contains(e.target)) return;
+        clearPinnedHighlight();
+      };
+      if (state._pinDocClickHandler) { document.removeEventListener('click', state._pinDocClickHandler, true); }
+      state._pinDocClickHandler = onDocClickOutside;
+      document.addEventListener('click', onDocClickOutside, true);
 
       svg.addEventListener('keydown', e => {
         if (e.key === 'Enter' || e.key === ' ') {
