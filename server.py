@@ -103,9 +103,9 @@ DEFAULT_SPATIAL_PRESET = "cd40_feeder_well3d"
 ARRANGEMENT_META = {
     "cd40_feeder_well3d": {
         "label": "CD40 feeder layer + suspension tumour cells (3D)",
-        "description": "Default 3D well-bottom co-culture: CD40 feeder monolayer (CD40L source) at z ≈ -258 µm with suspension tumour cells layered ~24-33 µm above it, inside the CD40 contact-signalling range.",
+        "description": "Default 3D well-bottom co-culture: CD40 feeder monolayer (CD40L source) flush at the simulation bottom boundary z = -300 µm (no room for tumour below it) with suspension tumour cells layered ~24-31 µm above it, inside the CD40 contact-signalling range.",
         "default": True,
-        "default_z": -240.0,
+        "default_z": -285.0,
     },
 }
 
