@@ -480,6 +480,20 @@ def run_job(job_id):
     os.makedirs(outdir, exist_ok=True)
     logpath = os.path.join(jobdir, "job.log")
     cores = status["resources"]["cores"]
+    _model_id = spec.get("model_id", "tf7-combined")
+    if _model_id and _model_id != "tf7-combined":
+        _early_man = get_model(_model_id)
+        if _early_man:
+            _aliases_run = _apply_model_param_aliases(spec, _early_man)
+            if _aliases_run:
+                _al = list(spec.get("parameter_aliases") or [])
+                _seen_al = set((str(a[0]), str(a[1])) for a in _al if isinstance(a, (list, tuple)) and len(a) >= 2)
+                for a in _aliases_run:
+                    if (str(a[0]), str(a[1])) not in _seen_al:
+                        _al.append(a); _seen_al.add((str(a[0]), str(a[1])))
+                spec["parameter_aliases"] = _al
+            _ensure_spec_signal_curves(spec, _manifest_signal_parameters(_early_man))
+            status["spec"] = spec
     conditions, multi = _conditions_from_spec(spec, job_id)
     n_conditions = len(conditions)
     status["status"] = "running"
@@ -493,7 +507,6 @@ def run_job(job_id):
     write_status(job_id, status)
     t_start = time.time()
     env = dict(os.environ, JULIA_NUM_THREADS=str(cores))
-    _model_id = spec.get("model_id", "tf7-combined")
     _model_manifest = None
     _model_dir = None
     _signal_parameters = {}
@@ -503,7 +516,7 @@ def run_job(job_id):
             env["BCELL_MODEL_MODULES_DIR"] = _model_dir
             env["BCELL_MODEL_MODULES"] = ",".join(_model_manifest.get("modules", []))
             env["BCELL_MODEL_LINKING"] = _model_manifest.get("linking", "linking2023")
-            _signal_parameters = _model_manifest.get("signal_parameters") or {}
+            _signal_parameters = _manifest_signal_parameters(_model_manifest)
             if _signal_parameters:
                 env["BCELL_SIGNAL_PARAMETERS"] = json.dumps(_signal_parameters)
         if _cbk_path:
@@ -567,6 +580,11 @@ def run_job(job_id):
             expected_steps = float(cond_spec.get("duration_h", 144))
         log_tail = ""
         with open(cond_logpath, "w") as logf:
+            if spec.get("parameter_aliases"):
+                logf.write("parameter aliases resolved: " + "; ".join(
+                    "%s -> %s" % (a[0], a[1]) for a in spec["parameter_aliases"]
+                    if isinstance(a, (list, tuple)) and len(a) >= 2) + "\n")
+                logf.flush()
             proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=JULIA_DIR,
                                     env=env, start_new_session=True)
             last_disk_check = 0.0
@@ -1601,6 +1619,11 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     _mid = str(body.get("model_id") or "tf7-combined")
                     _man = get_model(_mid) if _mid else None
+                    if _man:
+                        _aliases = _apply_model_param_aliases(body, _man)
+                        if _aliases:
+                            body["parameter_aliases"] = _aliases
+                        _ensure_spec_signal_curves(body, _manifest_signal_parameters(_man))
                     _analyses = body.get("sheet_analyses") if isinstance(body.get("sheet_analyses"), list) else None
                     if _analyses is None and _man and isinstance(_man.get("sheet_analyses"), list):
                         _analyses = _man.get("sheet_analyses")
@@ -4002,7 +4025,9 @@ def list_custom_models():
             mp = os.path.join(MODELS_DIR, name, "manifest.json")
             if os.path.isfile(mp):
                 try:
-                    out.append(json.load(open(mp)))
+                    man = json.load(open(mp))
+                    _manifest_signal_parameters(man, persist=True)
+                    out.append(man)
                 except Exception:
                     pass
     return out
@@ -4639,6 +4664,341 @@ def validate_signal_parameters(sp):
     return out, None
 
 
+_TD_FUNC_VALUE_RE = re.compile(r"^\s*t\s*->\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*t\s*\)\s*$")
+
+
+def _csv_param_rows(text):
+    rows = _csv_rows(text)
+    if not rows:
+        return []
+    header = [str(h or "").strip().lstrip("\ufeff").lower() for h in rows[0]]
+    pi = next((i for i, h in enumerate(header) if h == "parameter"), 0)
+    vi = next((i for i, h in enumerate(header) if h == "value"), 1)
+    di = next((i for i, h in enumerate(header) if h == "distribute"), 2)
+    out = []
+    for row in rows[1:]:
+        if len(row) <= max(pi, vi):
+            continue
+        pname = str(row[pi] or "").strip()
+        if not pname:
+            continue
+        val = str(row[vi] or "").strip()
+        dist = str(row[di] or "").strip() if len(row) > di else ""
+        out.append((pname, val, dist))
+    return out
+
+
+def _reaction_file_info(text):
+    """Return (parameter token names, (substrate, products) pairs) from a reactions CSV."""
+    rows = _csv_rows(text)
+    if not rows:
+        return set(), set()
+    header = [str(h or "").strip().lstrip("\ufeff").lower() for h in rows[0]]
+    si = next((i for i, h in enumerate(header) if h == "substrate"), 0)
+    pi = next((i for i, h in enumerate(header) if h == "products"), 1)
+    qi = next((i for i, h in enumerate(header) if h == "parameters"), 4)
+    tokens = set()
+    pairs = set()
+    for row in rows[1:]:
+        if len(row) > qi:
+            for tok in str(row[qi] or "").split():
+                if tok:
+                    tokens.add(tok)
+        sub = str(row[si] or "").strip() if len(row) > si else ""
+        prod = str(row[pi] or "").strip() if len(row) > pi else ""
+        pairs.add((sub, prod))
+    return tokens, pairs
+
+
+def _normalize_module_payloads(module_files):
+    if isinstance(module_files, dict):
+        return [(str(n), f or {}) for n, f in module_files.items()]
+    out = []
+    for m in module_files or []:
+        if isinstance(m, dict):
+            out.append((str(m.get("name") or ""), m))
+    return out
+
+
+def _discover_td_signal_parameters(module_files, linking_files=None, existing=None, linking_name="linking2023"):
+    """Find time-dependent parameters (t->SomeFunc(t)) in model files that are actually used by
+    reactions and are not yet mapped in existing signal_parameters. They are mapped to an
+    inferred signal name (usually the module name, e.g. GR) so the engines use an input curve
+    (zero by default) instead of calling an undefined Julia function such as StressFunc."""
+    result = {}
+    for k, v in (existing or {}).items():
+        ks, vs = str(k or "").strip(), str(v or "").strip()
+        if ks and vs:
+            result[ks] = vs
+    # Core engines always map these default signal parameters; never remap them under a
+    # different inferred key (e.g. NFkB-new -> nik_deg_mod-NFkB-new) when existing is empty.
+    used_params = set(result.values()) | set(_DEFAULT_SIGNAL_PARAMETERS.values())
+    used_keys_lower = {k.lower(): k for k in _DEFAULT_SIGNAL_PARAMETERS}
+    for k in result:
+        used_keys_lower[k.lower()] = k
+    mods = _normalize_module_payloads(module_files)
+    link_tokens, link_pairs = _reaction_file_info((linking_files or {}).get("reactions") or "")
+    entries = [(name, files, False) for name, files in mods]
+    if linking_files:
+        entries.append((str(linking_name or linking_files.get("name") or "linking2023"), linking_files, True))
+
+    def _infer_key(param_name, module_name, suffix, func_name):
+        candidates = []
+        if not is_link and suffix and suffix != "linking":
+            candidates.append(suffix)
+        elif not is_link and module_name:
+            candidates.append(module_name)
+        fn = re.sub(r"Func$", "", str(func_name or ""))
+        if fn:
+            candidates.append(fn)
+        if func_name:
+            candidates.append(str(func_name))
+        for cand in candidates:
+            key = re.sub(r"[^A-Za-z0-9_.+-]+", "_", str(cand or "")).strip("_")
+            if not key:
+                continue
+            low = key.lower()
+            if low in used_keys_lower:
+                if result.get(used_keys_lower[low]) == param_name:
+                    return used_keys_lower[low]
+                continue
+            return key
+        base = re.sub(r"^[kK]\d+_", "", str(param_name or ""))
+        base = re.sub(r"-.*$", "", base)
+        key = re.sub(r"[^A-Za-z0-9_.+-]+", "_", base).strip("_") or "signal"
+        stem = key
+        n = 2
+        while key.lower() in used_keys_lower:
+            key = "%s_%d" % (stem, n)
+            n += 1
+        return key
+
+    for mod_name, files, is_link in entries:
+        suffix = "linking" if is_link else mod_name
+        tokens, _pairs = _reaction_file_info((files or {}).get("reactions") or "")
+        if not is_link and link_pairs:
+            # combineModels removes module reactions that are overridden by the linking module
+            rows = _csv_rows((files or {}).get("reactions") or "")
+            tokens = set()
+            if rows:
+                header = [str(h or "").strip().lstrip("\ufeff").lower() for h in rows[0]]
+                si = next((i for i, h in enumerate(header) if h == "substrate"), 0)
+                pi = next((i for i, h in enumerate(header) if h == "products"), 1)
+                qi = next((i for i, h in enumerate(header) if h == "parameters"), 4)
+                for row in rows[1:]:
+                    sub = str(row[si] or "").strip() if len(row) > si else ""
+                    prod = str(row[pi] or "").strip() if len(row) > pi else ""
+                    if (sub, prod) in link_pairs:
+                        continue
+                    if len(row) > qi:
+                        for tok in str(row[qi] or "").split():
+                            if tok:
+                                tokens.add(tok)
+        for pname, val, _dist in _csv_param_rows((files or {}).get("parameters") or ""):
+            m = _TD_FUNC_VALUE_RE.match(val)
+            if not m:
+                continue
+            if pname.endswith("-" + suffix):
+                base = pname[:-(len(suffix) + 1)]
+                full = pname
+            else:
+                base = pname
+                full = pname + "-" + suffix
+            if base not in tokens and pname not in tokens:
+                continue
+            if full in used_params or pname in used_params:
+                continue
+            key = _infer_key(full, mod_name, suffix, m.group(1))
+            if not key:
+                continue
+            if key.lower() in used_keys_lower and result.get(used_keys_lower[key.lower()]) != full:
+                continue
+            result[key] = full
+            used_params.add(full)
+            used_keys_lower[key.lower()] = key
+    return result
+
+
+def _manifest_signal_parameters(manifest, persist=False):
+    """Effective signal_parameters for a model manifest, including time-dependent parameters
+    discovered from module/linking parameter + reaction files (e.g. GR's k1_GRSignal)."""
+    if not isinstance(manifest, dict):
+        return {}
+    existing = {}
+    for k, v in (manifest.get("signal_parameters") or {}).items():
+        ks, vs = str(k or "").strip(), str(v or "").strip()
+        if ks and vs:
+            existing[ks] = vs
+    if manifest.get("predefined"):
+        return existing
+    try:
+        cmap = _model_file_map_from_manifest(manifest)
+    except Exception:
+        cmap = None
+    merged = dict(existing)
+    if cmap:
+        try:
+            merged = _discover_td_signal_parameters(cmap.get("modules") or {}, cmap.get("linking", {}).get("files") if cmap.get("linking") else None,
+                                                    existing=existing,
+                                                    linking_name=(cmap.get("linking") or {}).get("name") or "linking2023")
+        except Exception:
+            merged = dict(existing)
+    if merged != existing:
+        manifest["signal_parameters"] = merged
+        if persist:
+            mid = str(manifest.get("id") or "")
+            if mid:
+                mp = os.path.join(MODELS_DIR, mid, "manifest.json")
+                try:
+                    with open(mp, "w") as f:
+                        json.dump(manifest, f, indent=1)
+                except Exception:
+                    pass
+    return merged
+
+
+def _model_parameter_info(manifest):
+    """Return (available combined parameter names, module suffixes) for a custom model."""
+    if not isinstance(manifest, dict) or manifest.get("predefined"):
+        return set(), set()
+    try:
+        cmap = _model_file_map_from_manifest(manifest)
+    except Exception:
+        return set(), set()
+    if not cmap:
+        return set(), set()
+    modules = cmap.get("modules") or {}
+    link = cmap.get("linking") or {}
+    link_name = str(link.get("name") or manifest.get("linking") or "linking2023")
+    avail = set()
+    suffixes = []
+    for m in list(cmap.get("modules_order") or modules.keys()):
+        suffixes.append(str(m))
+        for pname, _val, _dist in _csv_param_rows((modules.get(m) or {}).get("parameters") or ""):
+            avail.add("%s-%s" % (pname, m))
+    suffixes.append("linking")
+    for pname, _val, _dist in _csv_param_rows((link.get("files") or {}).get("parameters") or ""):
+        avail.add("%s-linking" % pname)
+    return avail, set(suffixes)
+
+
+def _resolve_model_param_name(name, available, suffixes):
+    s = str(name or "").strip()
+    if not s or s in available:
+        return s
+    base, matched_suf = s, None
+    for cand in sorted(suffixes, key=len, reverse=True):
+        if s.endswith("-" + cand):
+            base, matched_suf = s[:-(len(cand) + 1)], cand
+            break
+    if matched_suf is None:
+        if "-" not in s:
+            return s
+        base, matched_suf = s.rsplit("-", 1)
+    suf_alts = []
+    def _add_suf(x):
+        if x and x not in suf_alts:
+            suf_alts.append(x)
+    _add_suf(matched_suf)
+    for cand in sorted(suffixes, key=len, reverse=True):
+        if cand == matched_suf:
+            continue
+        if cand == matched_suf + "-new" or matched_suf == cand + "-new":
+            _add_suf(cand)
+        elif cand.startswith(matched_suf + "-") or matched_suf.startswith(cand + "-"):
+            _add_suf(cand)
+    base_alts = [base]
+    extra_bases = []
+    if base.endswith("_old"):
+        extra_bases.append(base[:-4])
+    else:
+        extra_bases.append(base + "_old")
+    if base.endswith("_new"):
+        extra_bases.append(base[:-4])
+    else:
+        extra_bases.append(base + "_new")
+    for b in extra_bases:
+        if b not in base_alts:
+            base_alts.append(b)
+    for sa in suf_alts:
+        for ba in base_alts:
+            cand_name = "%s-%s" % (ba, sa)
+            if cand_name in available:
+                return cand_name
+    return s
+
+
+def _apply_model_param_aliases(spec, manifest):
+    """Resolve legacy mutation/treatment parameter names against a custom model (e.g.
+    k1_81-apoptosis -> k1_81_old-apoptosis-new); returns list of [old, new] mappings."""
+    if not isinstance(spec, dict) or not manifest:
+        return []
+    available, suffixes = _model_parameter_info(manifest)
+    if not available:
+        return []
+    mappings = []
+    seen = set()
+
+    def _map_name(nm):
+        if not isinstance(nm, str):
+            return nm
+        out = _resolve_model_param_name(nm, available, suffixes)
+        if out != nm:
+            key = (nm, out)
+            if key not in seen:
+                seen.add(key)
+                mappings.append([nm, out])
+        return out
+
+    def _map_pairs(lst):
+        if not isinstance(lst, list):
+            return lst
+        out = []
+        for item in lst:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                out.append([_map_name(item[0]), item[1]])
+            else:
+                out.append(item)
+        return out
+
+    if "mutations" in spec:
+        spec["mutations"] = _map_pairs(spec.get("mutations"))
+    if isinstance(spec.get("treatment"), dict) and "targets" in spec["treatment"]:
+        spec["treatment"]["targets"] = _map_pairs(spec["treatment"].get("targets"))
+    for cond in spec.get("conditions") or []:
+        if not isinstance(cond, dict):
+            continue
+        if "mutations" in cond:
+            cond["mutations"] = _map_pairs(cond.get("mutations"))
+        if isinstance(cond.get("treatment"), dict) and "targets" in cond["treatment"]:
+            cond["treatment"]["targets"] = _map_pairs(cond["treatment"].get("targets"))
+    return mappings
+
+
+def _ensure_spec_signal_curves(spec, signal_parameters):
+    """Make sure every extra signal mapping has an explicit (zero by default) curve in the spec."""
+    if not isinstance(spec, dict):
+        return
+    extra = [str(k).strip() for k in (signal_parameters or {})
+             if str(k).strip() and str(k).strip().upper() not in ("TLR", "BCR", "NIK")]
+    if not extra:
+        return
+    zero = [[0.0, 0.0], [100000.0, 0.0]]
+    def _ensure(curves):
+        if not isinstance(curves, dict):
+            return curves
+        out = dict(curves)
+        for sig in extra:
+            if sig not in out:
+                out[sig] = {"SS": [list(p) for p in zero], "TC": [list(p) for p in zero]}
+        return out
+    if isinstance(spec.get("curves"), dict):
+        spec["curves"] = _ensure(spec["curves"])
+    for cond in spec.get("conditions") or []:
+        if isinstance(cond, dict) and isinstance(cond.get("curves"), dict):
+            cond["curves"] = _ensure(cond["curves"])
+
+
 def analyze_sheet(notebook_content, filename=""):
     try:
         nb = json.loads(notebook_content)
@@ -5071,12 +5431,14 @@ def uncombine_model_files(reactions_text, rate_laws_text, parameters_text, modul
         "parameters": _csv_text(["parameter", "value", "distribute"], link_prows),
         "rows": {"reactions": len(link_rrows), "rate_laws": len(link_lrows), "parameters": len(link_prows)},
     }
+    discovered_sp = _discover_td_signal_parameters(out_mods, linking_out, existing={}, linking_name=link_name)
     return {
         "ok": True,
         "modules": out_mods,
         "linking": linking_out,
         "detected_modules": mod_order,
         "linking_name": link_name,
+        "signal_parameters": discovered_sp,
         "warnings": warnings[:20],
     }
 
@@ -5277,6 +5639,13 @@ def resolve_imported_model(modules_payload, linking_payload, name=None, notebook
     uploaded = {"modules": {m["name"]: {k: _norm_model_text(m[k]) for k in ("reactions", "rate_laws", "parameters")} for m in mods},
                 "linking": {"name": link_name, "files": {k: _norm_model_text(link[k]) for k in ("reactions", "rate_laws", "parameters")}},
                 "modules_order": [m["name"] for m in mods]}
+    discovered_sp = _discover_td_signal_parameters(mods, link, existing=sig_params, linking_name=link_name)
+    if discovered_sp != sig_params:
+        sig_params = discovered_sp
+        sig_params, sig_err = validate_signal_parameters(sig_params)
+        if sig_err:
+            return {"error": sig_err}
+        req_sig_identity = _signal_parameters_identity(sig_params)
     for cand in _all_models():
         # Model identity includes callbacks: predefined TF7 default has default engine callbacks
         cand_identity = None if cand.get("predefined") else _callbacks_identity(cand.get("callbacks") or {})
@@ -5364,7 +5733,9 @@ def get_model(model_id):
     mp = os.path.join(MODELS_DIR, str(model_id), "manifest.json")
     if os.path.isfile(mp):
         try:
-            return json.load(open(mp))
+            man = json.load(open(mp))
+            _manifest_signal_parameters(man, persist=True)
+            return man
         except Exception:
             return None
     return None
@@ -5377,6 +5748,7 @@ def stage_custom_model(model_id, jobdir):
     if not os.path.isfile(mp):
         return None, None, None
     manifest = json.load(open(mp))
+    _manifest_signal_parameters(manifest, persist=True)
     dst = os.path.join(jobdir, "moduleDefinitionFiles")
     os.makedirs(dst, exist_ok=True)
     for mod in list(manifest.get("modules", [])) + [manifest.get("linking", "linking2023")]:

@@ -372,13 +372,39 @@ const DIST_IDX = begin
     end
     v
 end
+function _param_name_candidates(s::String)
+    cands = String[]
+    j = findlast('-', s)
+    j === nothing && return cands
+    base = s[1:prevind(s, j)]
+    suf = s[nextind(s, j):end]
+    sufs = String[suf]
+    endswith(suf, "-new") ? push!(sufs, chop(suf; tail=4)) : push!(sufs, suf * "-new")
+    bases = String[base]
+    endswith(base, "_old") ? push!(bases, chop(base; tail=4)) : push!(bases, base * "_old")
+    endswith(base, "_new") ? push!(bases, chop(base; tail=4)) : push!(bases, base * "_new")
+    for sf in sufs, bs in bases
+        cand = bs * "-" * sf
+        cand == s || push!(cands, cand)
+    end
+    return cands
+end
 function find_param_index(name)
     s = String(name)
     j = findfirst(==(s), parameterNameList)
     j !== nothing && return j
     # tolerate a preset/legacy name without its "-module" suffix when unique
     hits = findall(x -> startswith(x, s * "-"), parameterNameList)
-    return length(hits) == 1 ? hits[1] : nothing
+    length(hits) == 1 && return hits[1]
+    # legacy module/parameter aliases (e.g. k1_81-apoptosis -> k1_81_old-apoptosis-new)
+    for cand in _param_name_candidates(s)
+        jj = findfirst(==(cand), parameterNameList)
+        if jj !== nothing
+            println("parameter alias: $s -> $cand")
+            return jj
+        end
+    end
+    return nothing
 end
 const TREAT_IDX = begin
     v = Tuple{Int,Float64}[]

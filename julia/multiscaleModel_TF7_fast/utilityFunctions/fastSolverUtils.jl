@@ -85,8 +85,19 @@ if !@isdefined(_FAST_SOLVER_UTILS_LOADED)
             pname = String(parameterNameList[idx])
             if haskey(pname_to_key, pname) && haskey(inputFuncDict, pname_to_key[pname])
                 push!(fns, inputFuncDict[pname_to_key[pname]])
-            elseif paramVals[idx] isa Function || paramVals[idx] isa ConstantInput
+            elseif paramVals[idx] isa ConstantInput
                 push!(fns, paramVals[idx])
+            elseif paramVals[idx] isa Function
+                # Only use the embedded t->... closure if it can actually be evaluated; an
+                # imported model may refer to a function (e.g. StressFunc) not defined here.
+                _f = paramVals[idx]
+                _ok = try
+                    _f(0.0)
+                    true
+                catch
+                    false
+                end
+                push!(fns, _ok ? _f : ConstantInput(0.0))
             else
                 error("Missing time-dependent input function for parameter index $idx ($pname)")
             end

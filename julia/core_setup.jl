@@ -943,6 +943,32 @@ function prepareForSim(SimName,conditions,paramsToChange,modifyAmount)
 
     include(FileName*"/modelFiles/scanIncludes.jl")
 
+    # APP-COPY PATCH: auto-map unrecognized time-dependent parameter functions (e.g. an imported
+    # GR module's k1_GRSignal-GR = t->StressFunc(t)) to an input signal key with a zero default
+    # curve, so pack_typed_params never calls an undefined Julia function. Explicit mappings from
+    # signal_parameters / tdParamDict are preserved.
+    if isdefined(@__MODULE__, :tdParamIndices) && isdefined(@__MODULE__, :parameterNameList)
+        _mapped_td = Set{String}(String.(collect(values(tdParamDict))))
+        _used_td_keys = Set{String}(String.(collect(keys(tdParamDict))))
+        for _idx in tdParamIndices
+            _pname = String(parameterNameList[_idx])
+            _pname in _mapped_td && continue
+            _cand = replace(_pname, r"^[^-]+-" => "")
+            _key = isempty(_cand) ? "auto_td" : _cand
+            _basekey = _key
+            _n = 2
+            while _key in _used_td_keys
+                _key = _basekey * "_" * string(_n)
+                _n += 1
+            end
+            tdParamDict[_key] = _pname
+            haskey(inputFuncDict, _key) || (inputFuncDict[_key] = zeroFunc)
+            push!(_mapped_td, _pname)
+            push!(_used_td_keys, _key)
+            println("auto-mapped time-dependent parameter ", _pname, " to input signal ", _key, " (zero default curve)")
+        end
+    end
+    
     # make two versions of the model one for SS one or TC
     
     # fix the trail ligand for both

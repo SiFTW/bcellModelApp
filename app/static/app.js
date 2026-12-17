@@ -3054,6 +3054,10 @@ async function renderHome(app, query) {
   if (modelSelectEl) modelSelectEl.addEventListener('change', () => {
     updateModelInfo();
     const mid = modelSelectEl.value ? String(modelSelectEl.value) : 'tf7-combined';
+    const mm = findModelById(cacheModelsData, mid);
+    if (mm && mm.signal_parameters && typeof mm.signal_parameters === 'object') {
+      mergeSignalParametersIntoBuilder(mm.signal_parameters);
+    }
     loadParamContextForModel(mid, cacheParams || undefined).then(() => refreshParamAutocompleteContexts());
   });
   rebuildModelOptions();
@@ -3602,6 +3606,7 @@ async function renderHome(app, query) {
     }
     ['tlr', 'bcr', 'nik'].forEach(addSignalKind);
     Object.keys(a.signals || {}).forEach(addSignalKind);
+    Object.keys(sp).forEach(addSignalKind);
     if (cond && cond.signals) Object.keys(cond.signals).forEach(addSignalKind);
     const keepSignals = new Set(signalKinds.keys());
     resetExtraBuilderCurves(keepSignals);
@@ -3705,6 +3710,41 @@ async function renderHome(app, query) {
     importState.conditionsPopulated = true;
     return items.length;
   }
+  function ensureExtraSignalCurvesForKeys(keys) {
+    const core = new Set(['TLR', 'BCR', 'NIK']);
+    const want = Array.from(new Set((keys || []).map(k => String(k || '').trim()).filter(Boolean)))
+      .filter(k => !core.has(k.toUpperCase()));
+    if (!want.length) return;
+    const zeroEntry = () => ({
+      SS: { points: [[0, 0], [100000, 0]], preset: '', imported: false },
+      TC: { points: [[0, 0], [100000, 0]], preset: '', imported: false }
+    });
+    if (typeof snapshotActiveCondition === 'function') {
+      try { snapshotActiveCondition(); } catch (e) {}
+    }
+    let changed = false;
+    (conditionState.conditions || []).forEach(cond => {
+      if (!cond.curves || typeof cond.curves !== 'object') cond.curves = {};
+      want.forEach(k => {
+        if (!cond.curves[k]) { cond.curves[k] = zeroEntry(); changed = true; }
+      });
+    });
+    if (!changed) return;
+    const active = typeof activeCondition === 'function' ? activeCondition() : null;
+    if (active && typeof loadConditionToDom === 'function' && !importState.batchConditions && $('#conditionTabs')) {
+      loadConditionToDom(active);
+    }
+  }
+  function mergeSignalParametersIntoBuilder(extraSp) {
+    const spAdd = extraSp && typeof extraSp === 'object' ? extraSp : {};
+    if (!Object.keys(spAdd).length) return;
+    const a = importState.analysis;
+    if (a) {
+      a.signal_parameters = Object.assign({}, a.signal_parameters || {}, spAdd);
+      if (!importState.conditionsPopulated) return;
+    }
+    ensureExtraSignalCurvesForKeys(Object.keys(spAdd));
+  }
   async function finishImportModel(modelId, modelName, manifest) {
     $('#importNameWrap').classList.add('hidden-section');
     await refreshModelSelector(modelId, modelName, manifest || {});
@@ -3712,6 +3752,7 @@ async function renderHome(app, query) {
     importState.analyses = (manifest && Array.isArray(manifest.sheet_analyses) && manifest.sheet_analyses.length)
       ? manifest.sheet_analyses.slice()
       : (importState.analysis && Array.isArray(importState.analysis.analyses) ? importState.analysis.analyses.slice() : []);
+    mergeSignalParametersIntoBuilder(manifest && manifest.signal_parameters);
     const nCond = importState.conditionsPopulated ? conditionState.conditions.length : populateImportedConditionsFromSheet();
     setStatus($('#importModelStatus'), 'Model "' + (modelName || modelId) + '" selected. Applied notebook parameters, input curves and populated ' + nCond + ' condition tab' + (nCond === 1 ? '' : 's') + ' in the run builder.', 'success');
   }
@@ -3819,6 +3860,7 @@ async function renderHome(app, query) {
       });
       if (!res || res.ok === false) throw new Error((res && res.error) || 'Uncombine failed.');
       importState.uncombined = res;
+      mergeSignalParametersIntoBuilder(res.signal_parameters);
       renderReconstructedModules(res);
       const det = (res.detected_modules || []).map(n => n).join(', ');
       let msg = 'Identified modules from parameter suffixes: ' + det + '. Reconstructed ' + (res.modules || []).length + ' module' + ((res.modules || []).length === 1 ? '' : 's') + ' × 3 files + linking × 3 files.';
