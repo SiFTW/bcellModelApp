@@ -3463,7 +3463,7 @@ async function renderHome(app, query) {
   renderConditionTabs();
 
   /* --- notebook-sheet model import --- */
-  const importState = { analysis: null, content: '', notebookName: '', resolvedModelId: null, applied: false, busy: false, autoJobName: '', uncombined: null, fileMode: 'modules', analyses: [] };
+  const importState = { analysis: null, content: '', notebookName: '', resolvedModelId: null, applied: false, busy: false, autoJobName: '', uncombined: null, fileMode: 'modules', analyses: [], batchConditions: false };
   const importPanel = $('#importModelPanel');
   const importToggle = $('#importModelToggle');
   if (importToggle && importPanel) {
@@ -3532,9 +3532,10 @@ async function renderHome(app, query) {
       html += '<p style="font-size:13px;margin:4px 0"><strong>Detected analyses (' + anList.length + '):</strong> ' + esc(anTitles.join('; ')) + ' — these plots will be generated automatically and shown with results.</p>';
     }
     if (conds.length) {
-      html += '<label class="field" style="max-width:560px;margin-top:8px"><span class="lbl">Condition to load into the run builder</span><select id="importConditionSelect">' +
-        conds.map((c, i) => '<option value="' + i + '">' + esc(c.name) + ' (' + ((c.mutations || []).length) + ' mutation' + (((c.mutations || []).length) === 1 ? '' : 's') + ')</option>').join('') +
-        '</select></label><div id="importConditionDetail" class="muted" style="font-size:12.5px;margin-top:6px"></div>';
+      html += '<div class="import-conditions-summary" style="margin-top:8px"><p style="font-size:13px;margin:4px 0"><strong>Conditions (' + conds.length + ') — automatically loaded as condition tabs in the run builder:</strong></p>' +
+        '<ul style="margin:4px 0 4px 18px;font-size:12.5px;color:#334155">' +
+        conds.map((c, i) => '<li><strong>' + esc(c.name || ('Condition ' + (i + 1))) + '</strong> — ' + ((c.mutations || []).length) + ' mutation' + (((c.mutations || []).length) === 1 ? '' : 's') + '</li>').join('') +
+        '</ul><p class="muted" style="font-size:12px;margin:4px 0">Model, run parameters and species storage stay shared; signalling curves, treatment and mutations are kept per condition tab.</p></div>';
     }
     const extra = Object.keys(a.signals || {}).filter(k => ['tlr', 'bcr', 'nik'].indexOf(k) === -1);
     if (extra.length) {
@@ -3550,15 +3551,6 @@ async function renderHome(app, query) {
     html += '</div>';
     host.innerHTML = html;
     host.classList.remove('hidden-section');
-    const condSel = $('#importConditionSelect');
-    if (condSel) {
-      renderImportConditionDetail(parseInt(condSel.value, 10) || 0);
-      condSel.addEventListener('change', () => {
-        const idx = parseInt(condSel.value, 10) || 0;
-        renderImportConditionDetail(idx);
-        if (importState.resolvedModelId) applyImportedSheet(idx);
-      });
-    }
   }
   function setImportedEditorPoints(editor, pts) {
     if (!editor || !Array.isArray(pts) || !pts.length) return;
@@ -3589,7 +3581,7 @@ async function renderHome(app, query) {
     const conds = Array.isArray(a.conditions) ? a.conditions : [];
     const cond = conds[condIdx] || null;
     const jobEl = $('#jobName');
-    if (cond && jobEl) {
+    if (cond && jobEl && !importState.batchConditions) {
       const curJob = String(jobEl.value || '').trim();
       if (!curJob || curJob === importState.autoJobName) {
         jobEl.value = cond.name;
@@ -3658,6 +3650,60 @@ async function renderHome(app, query) {
     }
     importState.applied = true;
   }
+  function populateImportedConditionsFromSheet() {
+    const a = importState.analysis;
+    if (!a) return 0;
+    const conds = Array.isArray(a.conditions) ? a.conditions : [];
+    const items = conds.length
+      ? conds.map((c, i) => ({ name: String((c && c.name) || ('Condition ' + (i + 1))).trim() || ('Condition ' + (i + 1)) }))
+      : [{ name: 'Condition 1' }];
+    const jobEl = $('#jobName');
+    const prevJob = jobEl ? String(jobEl.value || '').trim() : '';
+    const prevAuto = importState.autoJobName;
+    const jobWasAuto = !prevJob || prevJob === prevAuto;
+    conditionState.conditions = items.map((it, i) => ({
+      id: i + 1,
+      name: it.name,
+      curves: {},
+      treatment: { preset: '', name: '', start_h: 0, targets: [] },
+      mutations: []
+    }));
+    conditionState.seq = items.length;
+    importState.batchConditions = true;
+    try {
+      for (let i = 0; i < items.length; i++) {
+        conditionState.activeId = conditionState.conditions[i].id;
+        // Imported notebook conditions only define curves/mutations; reset treatment so
+        // tabs do not inherit shared/previous treatment values.
+        const presetSel = $('#treatmentPreset');
+        if (presetSel) presetSel.value = '';
+        if ($('#treatName')) $('#treatName').value = '';
+        if ($('#treatStart')) $('#treatStart').value = 0;
+        const trtHost = $('#treatmentTargets');
+        if (trtHost) { trtHost.innerHTML = ''; addTreatmentRow('', 1); }
+        applyImportedSheet(conds.length ? i : 0);
+        conditionState.conditions[i].name = items[i].name;
+        const cnEl = $('#conditionName');
+        if (cnEl) cnEl.value = items[i].name;
+        snapshotActiveCondition();
+        conditionState.conditions[i].name = items[i].name;
+      }
+    } finally {
+      importState.batchConditions = false;
+    }
+    conditionState.activeId = conditionState.conditions[0].id;
+    loadConditionToDom(conditionState.conditions[0]);
+    if (jobEl) {
+      if (jobWasAuto) {
+        jobEl.value = items.length === 1 ? items[0].name : '';
+        importState.autoJobName = items.length === 1 ? items[0].name : '';
+      } else {
+        jobEl.value = prevJob;
+      }
+    }
+    renderConditionTabs();
+    return items.length;
+  }
   async function finishImportModel(modelId, modelName, manifest) {
     $('#importNameWrap').classList.add('hidden-section');
     await refreshModelSelector(modelId, modelName, manifest || {});
@@ -3665,10 +3711,8 @@ async function renderHome(app, query) {
     importState.analyses = (manifest && Array.isArray(manifest.sheet_analyses) && manifest.sheet_analyses.length)
       ? manifest.sheet_analyses.slice()
       : (importState.analysis && Array.isArray(importState.analysis.analyses) ? importState.analysis.analyses.slice() : []);
-    const condSel = $('#importConditionSelect');
-    const idx = condSel ? parseInt(condSel.value, 10) : 0;
-    applyImportedSheet(Number.isFinite(idx) ? idx : 0);
-    setStatus($('#importModelStatus'), 'Model "' + (modelName || modelId) + '" selected. Applied notebook parameters, input curves and condition mutations to the run builder.', 'success');
+    const nCond = populateImportedConditionsFromSheet();
+    setStatus($('#importModelStatus'), 'Model "' + (modelName || modelId) + '" selected. Applied notebook parameters, input curves and populated ' + nCond + ' condition tab' + (nCond === 1 ? '' : 's') + ' in the run builder.', 'success');
   }
   function currentImportFileMode() {
     const r = $('input[name="importFileMode"]:checked');
