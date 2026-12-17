@@ -1948,24 +1948,45 @@
     }
 
     /* ---------------- load / init ---------------- */
+    function isNetworkFetchError(err) {
+      const msg = String(err && err.message ? err.message : err || '');
+      return /failed to fetch|networkerror|load failed|network request failed|connection/i.test(msg);
+    }
+    async function fetchJSONRetry(url, opts, tries) {
+      const n = tries || 3;
+      let lastErr = null;
+      for (let attempt = 0; attempt < n; attempt++) {
+        try { return await fetchJSON(url, opts); }
+        catch (err) {
+          lastErr = err;
+          if (!isNetworkFetchError(err) || attempt === n - 1) throw err;
+          await new Promise(resolve => setTimeout(resolve, 350 * Math.pow(2, attempt)));
+        }
+      }
+      throw lastErr;
+    }
+    function wireRetryButton() {
+      const btn = statusEl.querySelector('#sbgnRetryLoad');
+      if (btn) btn.addEventListener('click', () => loadOverview());
+    }
     async function loadOverview() {
-      setSvgStatus('Loading model diagram…', 'info');
+      setSvgStatus('Loading ' + (state.mode === 'edit' && !state.draftId ? 'editing draft' : 'model diagram') + '…', 'info');
       try {
         if (state.mode === 'edit') {
           if (!state.draftId) {
-            const res = await fetchJSON('/api/models/' + encodeURIComponent(state.modelId) + '/drafts', {
+            const res = await fetchJSONRetry('/api/models/' + encodeURIComponent(state.modelId) + '/drafts', {
               method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
-            });
+            }, 3);
             state.draftId = res.draft_id;
             state.baseManifest = res.base_manifest || null;
             state.overview = { overview: res.overview && (res.overview.overview || res.overview), model: (res.overview && res.overview.overview && res.overview.overview.model) || res.overview && res.overview.model || { id: state.modelId, name: state.modelId } };
             if (res.base_manifest) state.baseManifest = res.base_manifest;
           } else {
-            const res = await fetchJSON('/api/drafts/' + encodeURIComponent(state.draftId) + '/graph');
+            const res = await fetchJSONRetry('/api/drafts/' + encodeURIComponent(state.draftId) + '/graph', undefined, 3);
             state.overview = res;
           }
         } else {
-          const res = await fetchJSON('/api/models/' + encodeURIComponent(state.modelId) + '/graph');
+          const res = await fetchJSONRetry('/api/models/' + encodeURIComponent(state.modelId) + '/graph', undefined, 3);
           state.overview = res;
         }
         const ov = state.overview.overview || state.overview;
@@ -1974,8 +1995,19 @@
         renderOverview();
         setSvgStatus('', '');
       } catch (err) {
-        setSvgStatus('Could not load model graph: ' + (err && err.message ? err.message : err), 'error');
-        stage.innerHTML = '<p class="error-text">Model graph unavailable.</p>';
+        const msg = err && err.message ? err.message : String(err);
+        const hint = isNetworkFetchError(err)
+          ? 'The server could not be reached (it may be restarting or temporarily offline).'
+          : msg;
+        setSvgStatus('Could not ' + (state.mode === 'edit' && !state.draftId ? 'start an editing draft' : 'load model graph') + ': ' + hint, 'error');
+        if (isNetworkFetchError(err)) {
+          const btn = document.createElement('button');
+          btn.type = 'button'; btn.id = 'sbgnRetryLoad'; btn.className = 'small'; btn.textContent = 'Retry';
+          btn.style.marginLeft = '8px';
+          statusEl.appendChild(btn);
+          wireRetryButton();
+        }
+        stage.innerHTML = '<p class="error-text">Model graph unavailable. ' + (isNetworkFetchError(err) ? 'Check the server connection and press Retry above.' : '') + '</p>';
       }
     }
     el('#sbgnCrumb').addEventListener('click', e => {
