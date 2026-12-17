@@ -2003,6 +2003,25 @@
           if (!x) return;
           if (x !== el) { x.classList.add('is-related'); keep.add(x); }
         };
+        function highlightSpeciesNetwork(spName, addRelated) {
+          if (!spName) return;
+          const rxIds = new Set();
+          svg.querySelectorAll('.sbgn-edge-group[data-species="' + cssEsc(spName) + '"]').forEach(ed => {
+            addRelated(ed);
+            const r = ed.getAttribute('data-reaction-node');
+            if (r !== null && r !== undefined) rxIds.add(r);
+          });
+          const relatedSpecies = new Set();
+          rxIds.forEach(rid => {
+            svg.querySelectorAll('.sbgn-process[data-reaction-node="' + cssEsc(rid) + '"]').forEach(addRelated);
+            svg.querySelectorAll('.sbgn-edge-group[data-reaction-node="' + cssEsc(rid) + '"]').forEach(ed => {
+              addRelated(ed);
+              const sName = ed.getAttribute('data-species');
+              if (sName && sName !== spName) relatedSpecies.add(sName);
+            });
+          });
+          relatedSpecies.forEach(sName => svg.querySelectorAll('.sbgn-species[data-species="' + cssEsc(sName) + '"]').forEach(addRelated));
+        }
         el.classList.add('is-hover');
         if (state.currentModule) {
           if (type === 'module-edge') {
@@ -2012,12 +2031,7 @@
             if (rxId) svg.querySelectorAll('.sbgn-process[data-reaction-node="' + cssEsc(rxId) + '"]').forEach(addRel);
           } else if (type === 'species') {
             const spName = el.getAttribute('data-species');
-            const rxIds = new Set();
-            svg.querySelectorAll('.sbgn-edge-group[data-species="' + cssEsc(spName) + '"]').forEach(ed => {
-              addRel(ed);
-              const r = ed.getAttribute('data-reaction-node'); if (r !== null && r !== undefined) rxIds.add(r);
-            });
-            rxIds.forEach(rid => svg.querySelectorAll('.sbgn-process[data-reaction-node="' + cssEsc(rid) + '"]').forEach(addRel));
+            highlightSpeciesNetwork(spName, addRel);
             svg.querySelectorAll('.sbgn-inbound-edge[data-inbound-to="' + cssEsc(spName) + '"]').forEach(ie => {
               const id = ie.getAttribute('data-inbound-id');
               if (!id) return;
@@ -2045,7 +2059,7 @@
                 const spEl = svg.querySelector('.sbgn-species[data-species="' + cssEsc(t) + '"]');
                 if (spEl) {
                   addRel(spEl);
-                  svg.querySelectorAll('.sbgn-edge-group[data-species="' + cssEsc(t) + '"]').forEach(addRel);
+                  highlightSpeciesNetwork(t, addRel);
                 }
               });
             }

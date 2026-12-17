@@ -687,15 +687,31 @@ class Handler(BaseHTTPRequestHandler):
                     return self._err(404, "unknown run")
                 if cellcycle_mod is None:
                     return self._err(500, "cellcycle module unavailable")
+                qs = urllib.parse.parse_qs(u.query)
+                t0 = qs.get("t0", [None])[0]
+                t1 = qs.get("t1", [None])[0]
+                region_raw = qs.get("region", [None])[0]
+                region = None
+                if region_raw:
+                    try:
+                        region = json.loads(region_raw)
+                    except Exception:
+                        return self._err(400, "invalid region specification")
+                    if not isinstance(region, dict):
+                        return self._err(400, "invalid region specification")
                 try:
-                    key = (slug, os.path.getmtime(sp) if os.path.isfile(sp) else 0, os.path.getsize(sp) if os.path.isfile(sp) else 0)
+                    key = (slug, os.path.getmtime(sp) if os.path.isfile(sp) else 0,
+                           os.path.getsize(sp) if os.path.isfile(sp) else 0,
+                           str(t0), str(t1),
+                           json.dumps(region, sort_keys=True) if region else "")
                 except OSError:
-                    key = (slug, 0, 0)
+                    key = (slug, 0, 0, str(t0), str(t1), json.dumps(region, sort_keys=True) if region else "")
                 with _cellcycle_lock:
                     cached = _cellcycle_cache.get(key)
                 if cached is None:
                     try:
-                        cached = cellcycle_mod.analyze_spatial_result(rdir, slug=slug)
+                        cached = cellcycle_mod.analyze_spatial_result(
+                            rdir, slug=slug, t0=t0, t1=t1, region=region)
                     except Exception as e:  # noqa: BLE001
                         return self._err(500, "cell-cycle analysis failed: " + str(e))
                     with _cellcycle_lock:

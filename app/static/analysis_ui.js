@@ -75,28 +75,17 @@
   }
   function ccStackData(cells) {
     const cc = ccCompleteCells(cells);
-    if (!cc.length) return { bars: [], mode: 'cells' };
-    const meanPhases = p => CC_PHASES.reduce((acc, ph) => {
-      acc[ph] = cc.length ? cc.reduce((s, c) => s + Number(c.phases[ph]), 0) / cc.length : 0;
-      return acc;
-    }, {});
-    const bars = [];
-    if (cc.length > 1) bars.push({ label: 'Mean', sub: 'n=' + cc.length, segments: meanPhases(), total: CC_PHASES.reduce((s, p) => s + meanPhases()[p], 0), mean: true });
-    if (cc.length <= 60) {
-      cc.forEach(c => {
-        const seg = {}; CC_PHASES.forEach(p => { seg[p] = Number(c.phases[p]); });
-        bars.push({ label: 'Cell ' + c.id, sub: c.founder !== undefined ? 'F' + c.founder + ' G' + (c.gen !== undefined ? c.gen : '') : '', segments: seg, total: CC_PHASES.reduce((s, p) => s + seg[p], 0) });
-      });
-      return { bars, mode: 'cells' };
-    }
-    // many cells: aggregate by generation
-    const byGen = new Map();
-    cc.forEach(c => { const g = c.gen !== undefined && c.gen !== null ? String(c.gen) : '?'; if (!byGen.has(g)) byGen.set(g, []); byGen.get(g).push(c); });
-    Array.from(byGen.entries()).sort((a, b) => Number(a[0]) - Number(b[0])).forEach(([g, list]) => {
-      const seg = {}; CC_PHASES.forEach(p => { seg[p] = list.reduce((s, c) => s + Number(c.phases[p]), 0) / list.length; });
-      bars.push({ label: 'Gen ' + g, sub: 'n=' + list.length, segments: seg, total: CC_PHASES.reduce((s, p) => s + seg[p], 0) });
+    if (!cc.length) return { bars: [], mode: 'all' };
+    const segments = {};
+    CC_PHASES.forEach(ph => {
+      segments[ph] = cc.length ? cc.reduce((s, c) => s + Number(c.phases[ph] || 0), 0) / cc.length : 0;
     });
-    return { bars, mode: 'generations' };
+    const total = CC_PHASES.reduce((s, p) => s + segments[p], 0);
+    return {
+      bars: [{ label: 'All cells', sub: 'n=' + cc.length, segments: segments, total: total, mean: true }],
+      mode: 'all',
+      n_cells: cc.length
+    };
   }
 
   function ccLayoutStack(W, H, data, title) {
@@ -131,7 +120,7 @@
     } else {
       const n = bars.length;
       const slot = g.plotW / Math.max(1, n);
-      const bw = Math.max(3, Math.min(46, slot * 0.68));
+      const bw = n === 1 ? Math.min(120, Math.max(46, g.plotW * 0.22)) : Math.max(3, Math.min(46, slot * 0.68));
       bars.forEach((b, i) => {
         const cx = g.padL + (i + 0.5) * slot;
         let yCursor = Y(0);
@@ -177,7 +166,7 @@
     parts.push('<path d="M ' + padL + ' ' + padT + ' L ' + padL + ' ' + (padT + plotH) + ' L ' + (padL + plotW) + ' ' + (padT + plotH) + '" fill="none" stroke="#8a99aa"/>');
     const bars = data.bars || [];
     if (bars.length) {
-      const n = bars.length, slot = plotW / Math.max(1, n), bw = Math.max(3, Math.min(46, slot * 0.68));
+      const n = bars.length, slot = plotW / Math.max(1, n), bw = n === 1 ? Math.min(120, Math.max(46, plotW * 0.22)) : Math.max(3, Math.min(46, slot * 0.68));
       bars.forEach((b, i) => {
         const cx = padL + (i + 0.5) * slot; let yc = Y(0);
         CC_PHASES.forEach(ph => { const val = Number(b.segments[ph]) || 0; if (val <= 0) return; const h = (val / yMax) * plotH; parts.push('<rect x="' + fc(cx - bw / 2) + '" y="' + fc(yc - h) + '" width="' + fc(bw) + '" height="' + fc(h) + '" fill="' + ccColorForPhase(ph) + '" stroke="#ffffff" stroke-width="0.6"/>'); yc -= h; });
@@ -378,18 +367,19 @@
   }
 
   /* ---------------- Cell cycle section ---------------- */
-  window.initCellCycleSection = async function (slug, meta) {
+  window.initCellCycleSection = function (slug, meta, opts) {
+    opts = opts || {};
     const card = $('#cellCycleCard');
-    if (!card) return;
+    if (!card) return null;
     const statusEl = $('#ccStatus');
     const body = $('#ccBody');
-    const state = { data: null, cells: [], subset: [], founder: 'all', cell: 'all', frameIdx: 0 };
+    const state = {
+      data: null, cells: [], subset: [], founder: 'all', cell: 'all', frameIdx: 0,
+      t0: null, t1: null, regionId: '', phasePlotType: 'violin', groups: [], stackData: null,
+      seq: 0, loading: false
+    };
     function setBodyMsg(txt, kind) { setStatus(statusEl, txt, kind || ''); }
-    function currentCells() {
-      const d = state.data;
-      if (!d) return [];
-      return d.cells || [];
-    }
+    function currentCells() { return state.data ? (state.data.cells || []) : []; }
     function applyFilter() {
       const all = currentCells();
       state.subset = all.filter(c => {
@@ -400,19 +390,76 @@
     }
     function heatRowsForSubset() {
       const d = state.data;
-      const base = state.subset.length && state.cell !== 'all' || state.founder !== 'all' ? state.subset : (d.cells || []);
-      // map selected cells onto heatmap_cells/segments where available
+      if (!d) return [];
       const hm = d.heatmap_cells || [];
-      const byId = new Map();
-      base.forEach(c => byId.set(String(c.id), c));
-      let source = hm.filter(h => byId.has(String(h.id)));
-      if (!source.length) source = base.map(c => ({ id: c.id, founder: c.founder, gen: c.gen, birth_h: c.birth_h, segments: (c.segments || null), phases: c.phases }));
-      if (state.cell !== 'all' || state.founder !== 'all') {
-        const ids = new Set(base.map(c => String(c.id)));
-        source = hm.filter(h => ids.has(String(h.id)));
-        if (!source.length) source = base.map(c => ({ id: c.id, founder: c.founder, gen: c.gen, birth_h: c.birth_h, segments: c.segments || null, phases: c.phases }));
+      const subset = state.subset;
+      const allCells = d.cells || [];
+      if (state.founder === 'all' && state.cell === 'all') return hm;
+      const ids = new Set(subset.map(c => String(c.id)));
+      let rows = hm.filter(h => ids.has(String(h.id)));
+      if (rows.length) return rows;
+      rows = allCells.filter(c => ids.has(String(c.id))).map(c => ({
+        id: c.id, founder: c.founder, gen: c.gen, birth_h: c.birth_h, end_h: c.end_h,
+        segments: c.window_segments || c.segments || null, phases: c.phases
+      }));
+      return rows;
+    }
+    function updateRegionOptions() {
+      const sel = $('#ccRegion');
+      if (!sel) return false;
+      const regs = opts.getRegions ? opts.getRegions() : [];
+      const prev = state.regionId || '';
+      sel.innerHTML = '<option value="">Whole field (all cells)</option>' + regs.map(r =>
+        '<option value="' + esc(r.id) + '">' + esc(r.label + ' (' + (r.shape && r.shape.type ? r.shape.type : 'region') + ')') + '</option>').join('');
+      const keep = regs.some(r => String(r.id) === String(prev));
+      sel.value = keep ? String(prev) : '';
+      const changed = String(sel.value) !== String(state.regionId);
+      state.regionId = sel.value;
+      return changed;
+    }
+    function readTimeframe() {
+      const fEl = $('#ccTimeFrom'), tEl = $('#ccTimeTo');
+      const fv = fEl ? String(fEl.value || '').trim() : '';
+      const tv = tEl ? String(tEl.value || '').trim() : '';
+      state.t0 = (fv !== '' && Number.isFinite(Number(fv))) ? Number(fv) : null;
+      state.t1 = (tv !== '' && Number.isFinite(Number(tv))) ? Number(tv) : null;
+      if (state.t0 !== null && state.t1 !== null && state.t1 < state.t0) {
+        const tmp = state.t0; state.t0 = state.t1; state.t1 = tmp;
+        if (fEl) fEl.value = state.t0;
+        if (tEl) tEl.value = state.t1;
       }
-      return source;
+    }
+    function requestUrl() {
+      const params = new URLSearchParams();
+      if (state.t0 !== null) params.set('t0', String(state.t0));
+      if (state.t1 !== null) params.set('t1', String(state.t1));
+      if (state.regionId && opts.getRegionSpec) {
+        const spec = opts.getRegionSpec(state.regionId);
+        if (spec) params.set('region', JSON.stringify(spec));
+      }
+      const qs = params.toString();
+      return '/api/runs/' + encodeURIComponent(slug) + '/cellcycle' + (qs ? '?' + qs : '');
+    }
+    function updateFilterNote() {
+      const d = state.data; const el = $('#ccFilterNote');
+      if (!el || !d) return;
+      const tf = d.timeframe || {};
+      const parts = [];
+      if (tf.filtered) parts.push('Timeframe ' + fmt(tf.from_h, 1) + '–' + fmt(tf.to_h, 1) + ' h');
+      else parts.push('Entire timecourse (0–' + fmt(d.duration_h, 1) + ' h)');
+      if (tf.region_applied) {
+        const regs = opts.getRegions ? opts.getRegions() : [];
+        const r = regs.find(x => String(x.id) === String(state.regionId));
+        parts.push('Region ' + (r ? r.label : 'selected'));
+      } else parts.push('Whole field');
+      const allN = d.n_cells_all !== undefined ? d.n_cells_all : (d.cells || []).length;
+      const incN = (d.cells || []).length;
+      parts.push(incN + ' of ' + allN + ' cells included');
+      if (d.region_applied && incN === 0) parts.push('draw a region on the spatial plot and choose it here');
+      el.textContent = parts.join(' · ');
+    }
+    function cellLabel(c) {
+      return 'Cell ' + c.id + (c.founder !== undefined ? ' (F' + c.founder + (c.gen !== undefined ? ', G' + c.gen : '') + ')' : '') + (c.complete === true ? '' : ' [partial/estimated]');
     }
     function renderAll() {
       const d = state.data;
@@ -420,13 +467,12 @@
       applyFilter();
       const subset = state.subset;
       const timed = ccCompleteCells(subset);
-      const nTrue = ccTrueCompleteCount(timed);
+      const nTrue = ccTrueCompleteCount(subset);
       const infoEl = $('#ccSubsetInfo');
       if (infoEl) infoEl.textContent = subset.length + ' cell' + (subset.length === 1 ? '' : 's') + ' selected · ' + nTrue + ' complete cycle' + (nTrue === 1 ? '' : 's') + (timed.length > nTrue ? ' · ' + (timed.length - nTrue) + ' estimated/partial' : '');
       // phase stats tiles
       const tiles = $('#ccSummaryTiles');
       if (tiles) {
-        const sum = d.summary || {};
         let html = '';
         ['G1', 'S', 'G2', 'M'].forEach(ph => {
           const vals = subset.length ? subset.map(c => c.phases && Number(c.phases[ph])).filter(v => Number.isFinite(v) && v >= 0) : [];
@@ -437,28 +483,37 @@
         const totals = timed.map(c => Number(c.phases.G1) + Number(c.phases.S) + Number(c.phases.G2) + Number(c.phases.M)).filter(Number.isFinite);
         const meanTot = totals.length ? totals.reduce((a, b) => a + b, 0) / totals.length : NaN;
         const sdTot = totals.length > 1 ? Math.sqrt(totals.reduce((a, t) => a + (t - meanTot) * (t - meanTot), 0) / (totals.length - 1)) : 0;
-        html += '<div class="cc-tile cc-tile-total"><div><strong>Total cycle</strong><div class="cc-tile-val">' + (Number.isFinite(meanTot) ? meanTot.toFixed(2) + ' ± ' + sdTot.toFixed(2) + ' h' : '—') + '</div><div class="muted cc-tile-sub">n=' + nTrue + ' complete' + (totals.length > nTrue ? ' (' + (totals.length - nTrue) + ' estimated)' : '') + '</div></div></div>';
+        html += '<div class="cc-tile cc-tile-total"><div><strong>Total cycle</strong><div class="cc-tile-val">' + (Number.isFinite(meanTot) ? meanTot.toFixed(2) + ' ± ' + sdTot.toFixed(2) + ' h' : '—') + '</div><div class="muted cc-tile-sub">n=' + timed.length + ' timed cells</div></div></div>';
         tiles.innerHTML = html;
       }
-      // box / violin
+      // phase durations: violin (default) or box plots
       const groups = ccPhaseGroups(subset);
-      const boxCanvas = $('#ccBoxCanvas'), violinCanvas = $('#ccViolinCanvas');
-      if (boxCanvas) {
-        if (typeof drawRegionChartPage === 'function') drawRegionChartPage(boxCanvas, groups, { plotType: 'box', title: 'Phase durations — box plots (h)' });
-      }
-      if (violinCanvas) {
-        if (typeof drawRegionChartPage === 'function') drawRegionChartPage(violinCanvas, groups, { plotType: 'violin', title: 'Phase durations — violin plots (h)' });
-      }
       state.groups = groups;
-      // stack
+      const phaseCanvas = $('#ccPhaseCanvas');
+      if (phaseCanvas && typeof drawRegionChartPage === 'function') {
+        const pt = state.phasePlotType === 'box' ? 'box' : 'violin';
+        drawRegionChartPage(phaseCanvas, groups, {
+          plotType: pt,
+          title: 'Phase durations — ' + (pt === 'box' ? 'box plots' : 'violin plots') + ' (h)'
+        });
+      }
+      // total cycle time split by phase — aggregate all selected cells
       const stackCanvas = $('#ccStackCanvas');
       const stackData = ccStackData(subset);
       state.stackData = stackData;
       if (stackCanvas) {
         const setup = ccCanvasSetup(stackCanvas, 360);
-        if (setup) ccDrawStack(setup.ctx, setup.W, setup.H, stackData, { title: 'Total cell-cycle time split by phase' });
+        if (setup) ccDrawStack(setup.ctx, setup.W, setup.H, stackData, { title: 'Total cycle time split by phase — all cells' });
       }
-      // time slider / hist / heatmap
+      const stackNote = $('#ccStackNote');
+      if (stackNote) {
+        const tf = d.timeframe || {};
+        const when = tf.filtered ? ('timeframe ' + fmt(tf.from_h, 1) + '–' + fmt(tf.to_h, 1) + ' h') : 'entire timecourse';
+        stackNote.textContent = stackData.bars.length && stackData.n_cells
+          ? ('All cells in selection (n=' + stackData.n_cells + ') · mean phase durations per cell over the ' + when + (tf.region_applied ? ' · region filter applied' : '') + '.')
+          : 'No timed cells in this selection/timeframe.';
+      }
+      // time slider / virtual PI histogram / heatmap
       const frames = d.frames || [];
       let maxT = 0;
       frames.forEach(f => { maxT = Math.max(maxT, Number(f.time_h) || 0); });
@@ -468,20 +523,19 @@
       state.heatRows = heat.rows;
       const slider = $('#ccTimeSlider');
       if (slider) {
-        slider.max = String(Math.max(0, frames.length ? frames.length - 1 : 100));
-        if (state.frameIdx >= Number(slider.max)) state.frameIdx = Math.max(0, Math.min(state.frameIdx, Number(slider.max)));
+        slider.max = String(Math.max(0, frames.length ? frames.length - 1 : 0));
+        if (state.frameIdx > Number(slider.max)) state.frameIdx = Number(slider.max);
+        if (state.frameIdx < 0) state.frameIdx = 0;
         slider.value = String(state.frameIdx);
-        const tH = frames.length ? Number(frames[state.frameIdx].time_h) : (Number(slider.max) ? (state.frameIdx / Number(slider.max)) * maxT : 0);
-        const lbl = $('#ccTimeLabel');
-        if (lbl) lbl.textContent = 't = ' + fmt(tH) + ' h';
+        const tH = frames.length ? Number(frames[state.frameIdx].time_h) : 0;
+        const lbl = $('#ccTimeLabel'); if (lbl) lbl.textContent = frames.length ? ('t = ' + fmt(tH) + ' h') : 'no frames';
         const counts = ccCountsAtTime(frames, subset, tH);
-        state.histCounts = counts;
-        state.histTime = tH;
+        state.histCounts = counts; state.histTime = tH;
         const total = CC_PHASES.reduce((s, p) => s + (Number(counts[p]) || 0), 0);
         const histCanvas = $('#ccHistCanvas');
         if (histCanvas) {
           const setup = ccCanvasSetup(histCanvas, 300);
-          if (setup) ccDrawHist(setup.ctx, setup.W, setup.H, counts, total, 't = ' + fmt(tH) + ' h', { title: 'Virtual PI staining — cells in each phase' });
+          if (setup) ccDrawHist(setup.ctx, setup.W, setup.H, counts, total, frames.length ? ('t = ' + fmt(tH) + ' h') : '', { title: 'Virtual PI staining — cells in each phase' });
         }
       }
       const heatCanvas = $('#ccHeatCanvas');
@@ -492,51 +546,84 @@
         if (setup) {
           if (!heat.rows.length) {
             setup.ctx.fillStyle = '#ffffff'; setup.ctx.fillRect(0, 0, setup.W, setup.H);
-            setup.ctx.fillStyle = '#5d6b7a'; setup.ctx.font = '13px sans-serif'; setup.ctx.textAlign = 'center'; setup.ctx.fillText('No phase trajectories available for this selection.', setup.W / 2, setup.H / 2);
+            setup.ctx.fillStyle = '#5d6b7a'; setup.ctx.font = '13px sans-serif'; setup.ctx.textAlign = 'center';
+            setup.ctx.fillText('No phase trajectories available for this selection.', setup.W / 2, setup.H / 2);
           } else ccDrawHeat(setup.ctx, setup.W, setup.H, heat.rows, maxT, { title: 'Cell-cycle phase time course (rows = individual cells)', canvas: heatCanvas, dpr: setup.dpr });
         }
       }
+      updateFilterNote();
     }
-    function cellLabel(c) { return 'Cell ' + c.id + (c.founder !== undefined ? ' (F' + c.founder + (c.gen !== undefined ? ', G' + c.gen : '') + ')' : '') + (c.complete === true ? '' : ' [partial/estimated]'); }
-    setBodyMsg('Loading cell-cycle analysis from snapshot trajectories…', 'info');
-    try {
-      const d = await fetchJSON('/api/runs/' + enc(slug) + '/cellcycle');
-      state.data = d;
-      if (!d || !d.available) {
-        setBodyMsg((d && d.reason) || 'Cell-cycle phase markers (Cdh1, cycA, cycB, cycE, Mass) were not recorded in this run’s snapshots. New spatial runs automatically record these markers.', 'info');
+    async function loadData() {
+      const seq = ++state.seq;
+      state.loading = true;
+      setBodyMsg('Loading cell-cycle analysis' + (state.regionId || state.t0 !== null || state.t1 !== null ? ' (timeframe/region filter)' : ' from snapshot trajectories') + '…', 'info');
+      try {
+        const d = await fetchJSON(requestUrl());
+        if (seq !== state.seq) return;
+        state.loading = false;
+        state.data = d;
+        if (!d || !d.available) {
+          setBodyMsg((d && d.reason) || 'Cell-cycle phase markers (Cdh1, cycA, cycB, cycE, Mass) were not recorded in this run’s snapshots. New spatial runs automatically record these markers.', 'info');
+          if (body) body.classList.add('hidden-section');
+          return;
+        }
+        body.classList.remove('hidden-section');
+        setBodyMsg('', '');
+        state.cells = d.cells || [];
+        const prevFounder = state.founder;
+        const prevCell = state.cell;
+        const founders = Array.from(new Set(state.cells.map(c => String(c.founder)).filter(v => v !== 'undefined'))).sort((a, b) => Number(a) - Number(b));
+        const fsel = $('#ccFounder');
+        if (fsel) {
+          fsel.innerHTML = '<option value="all">All founders (' + state.cells.length + ' cells)</option>' + founders.map(f => '<option value="' + esc(f) + '">Founder ' + esc(f) + '</option>').join('');
+          fsel.value = founders.indexOf(String(prevFounder)) !== -1 ? prevFounder : 'all';
+          state.founder = fsel.value;
+        }
+        const csel = $('#ccCell');
+        if (csel) {
+          csel.innerHTML = '<option value="all">All cells</option>' + state.cells.map(c => '<option value="' + esc(c.id) + '">' + esc(cellLabel(c)) + '</option>').join('');
+          csel.value = state.cells.some(c => String(c.id) === String(prevCell)) ? prevCell : 'all';
+          state.cell = csel.value;
+        }
+        const fromEl = $('#ccTimeFrom'), toEl = $('#ccTimeTo');
+        if (fromEl && !fromEl.value) fromEl.placeholder = '0';
+        if (toEl && !toEl.value) toEl.placeholder = fmt(d.duration_h || 0) + ' (end)';
+        const frames = d.frames || [];
+        state.frameIdx = Math.max(0, frames.length - 1);
+        renderAll();
+      } catch (err) {
+        state.loading = false;
+        setBodyMsg('Could not load cell-cycle analysis: ' + (err && err.message ? err.message : err), 'error');
         if (body) body.classList.add('hidden-section');
-        return;
       }
-      body.classList.remove('hidden-section');
-      setBodyMsg('', '');
-      state.cells = d.cells || [];
-      const founders = Array.from(new Set(state.cells.map(c => String(c.founder)).filter(v => v !== 'undefined'))).sort((a, b) => Number(a) - Number(b));
-      const fsel = $('#ccFounder');
-      if (fsel) {
-        fsel.innerHTML = '<option value="all">All founders (' + state.cells.length + ' cells)</option>' + founders.map(f => '<option value="' + esc(f) + '">Founder ' + esc(f) + '</option>').join('');
-        fsel.value = 'all';
-      }
-      const csel = $('#ccCell');
-      if (csel) {
-        csel.innerHTML = '<option value="all">All cells</option>' + state.cells.map(c => '<option value="' + esc(c.id) + '">' + esc(cellLabel(c)) + '</option>').join('');
-        csel.value = 'all';
-      }
-      state.frameIdx = Math.max(0, (d.frames || []).length - 1);
-      renderAll();
-      // re-render on resize for the box/violin canvases
-      window.addEventListener('resize', () => { if (state.data && state.data.available && document.body.contains(card)) renderAll(); }, { once: true });
-    } catch (err) {
-      setBodyMsg('Could not load cell-cycle analysis: ' + (err && err.message ? err.message : err), 'error');
-      if (body) body.classList.add('hidden-section');
     }
-    // control handlers (attach once)
-    if (card._ccWired) return;
-    card._ccWired = true;
+    function refreshRegions() {
+      const changed = updateRegionOptions();
+      if (changed && state.data) return loadData();
+      return Promise.resolve();
+    }
+    setBodyMsg('Loading cell-cycle analysis from snapshot trajectories…', 'info');
+    updateRegionOptions();
     const fsel = $('#ccFounder'), csel = $('#ccCell'), slider = $('#ccTimeSlider');
     if (fsel) fsel.addEventListener('change', () => { state.founder = fsel.value; state.cell = 'all'; if (csel) csel.value = 'all'; renderAll(); });
     if (csel) csel.addEventListener('change', () => { state.cell = csel.value; renderAll(); });
     if (slider) slider.addEventListener('input', () => { state.frameIdx = parseInt(slider.value, 10) || 0; renderAll(); });
-    // hover tooltip on heatmap
+    const regionSel = $('#ccRegion');
+    if (regionSel) regionSel.addEventListener('change', () => { state.regionId = regionSel.value || ''; loadData(); });
+    const applyTfBtn = $('#ccApplyTimeframe');
+    if (applyTfBtn) applyTfBtn.addEventListener('click', () => { readTimeframe(); loadData(); });
+    ['#ccTimeFrom', '#ccTimeTo'].forEach(sel => {
+      const el = $(sel);
+      if (!el) return;
+      el.addEventListener('change', () => { readTimeframe(); loadData(); });
+      el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); readTimeframe(); loadData(); } });
+    });
+    const phaseSel = $('#ccPhasePlotType');
+    if (phaseSel) {
+      phaseSel.value = state.phasePlotType;
+      phaseSel.addEventListener('change', () => { state.phasePlotType = phaseSel.value === 'box' ? 'box' : 'violin'; if (state.data && state.data.available) renderAll(); });
+    }
+    // heatmap hover tooltip
     const heatCanvas = $('#ccHeatCanvas');
     const tip = $('#ccHeatTip');
     if (heatCanvas && tip) {
@@ -559,48 +646,51 @@
       });
       heatCanvas.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
     }
-    // export buttons
+    // export handlers
     $$('[data-cc-export]', card).forEach(btn => btn.addEventListener('click', async () => {
-      const what = btn.getAttribute('data-cc-export'), fmt = btn.getAttribute('data-fmt') || 'png';
+      const what = btn.getAttribute('data-cc-export'), fmtOut = btn.getAttribute('data-fmt') || 'png';
       if (!state.data || !state.data.available) return;
-      const base = sanitizeExportBase('cellcycle-' + slug + '-' + what + '-' + (state.cell !== 'all' ? 'cell' + state.cell : (state.founder !== 'all' ? 'founder' + state.founder : 'all')));
+      const regionTag = state.regionId ? ('-region' + state.regionId) : '';
+      const tfTag = (state.t0 !== null || state.t1 !== null) ? ('-t' + (state.t0 !== null ? state.t0 : '0') + '-' + (state.t1 !== null ? state.t1 : 'end')) : '';
+      const base = sanitizeExportBase('cellcycle-' + slug + '-' + what + '-' + (state.cell !== 'all' ? 'cell' + state.cell : (state.founder !== 'all' ? 'founder' + state.founder : 'all')) + regionTag + tfTag);
       try {
-        if (what === 'box' || what === 'violin') {
+        if (what === 'phase' || what === 'box' || what === 'violin') {
+          const plotType = what === 'phase' ? (state.phasePlotType === 'box' ? 'box' : 'violin') : (what === 'box' ? 'box' : 'violin');
           const groups = state.groups || [];
-          const opts = { plotType: what, title: 'Phase durations — ' + (what === 'box' ? 'box plots' : 'violin plots') + ' (h)' };
-          if (fmt === 'png') await exportRegionPlotPNG(groups, opts, base);
-          else if (fmt === 'tiff') await exportRegionPlotTIFF(groups, opts, base);
+          const opts2 = { plotType: plotType, title: 'Phase durations — ' + (plotType === 'box' ? 'box plots' : 'violin plots') + ' (h)' };
+          if (fmtOut === 'png') await exportRegionPlotPNG(groups, opts2, base);
+          else if (fmtOut === 'tiff') await exportRegionPlotTIFF(groups, opts2, base);
           else {
-            const geom = buildRegionPlotGeometry(1100, 430, groups, opts);
+            const geom = buildRegionPlotGeometry(1100, 430, groups, opts2);
             downloadBlob(regionGeometryToSVG(geom), base + '.svg');
           }
         } else if (what === 'stack') {
-          const title = 'Total cell-cycle time split by phase';
+          const title = 'Total cycle time split by phase — all cells';
           const data = state.stackData || ccStackData(state.subset);
-          if (fmt === 'svg') return ccDownloadSvgText(ccStackSvg(data, title, 1000, 420), base);
+          if (fmtOut === 'svg') return ccDownloadSvgText(ccStackSvg(data, title, 1000, 420), base);
           const c = ccOffscreen(1000, 420, (ctx, W, H) => ccDrawStack(ctx, W, H, data, { title }));
-          if (fmt === 'png') await ccDownloadPng(c, base); else await ccDownloadTiff(c, base);
+          if (fmtOut === 'png') await ccDownloadPng(c, base); else await ccDownloadTiff(c, base);
         } else if (what === 'hist') {
           const frames = state.data.frames || [];
           const tH = state.histTime !== undefined ? state.histTime : 0;
           const counts = state.histCounts || ccCountsAtTime(frames, state.subset, tH);
           const total = CC_PHASES.reduce((s, p) => s + (Number(counts[p]) || 0), 0);
           const title = 'Virtual PI staining — cells in each phase (t=' + fmt(tH) + ' h)';
-          if (fmt === 'svg') return ccDownloadSvgText(ccHistSvg(counts, total, title, 760, 320), base);
+          if (fmtOut === 'svg') return ccDownloadSvgText(ccHistSvg(counts, total, title, 760, 320), base);
           const c = ccOffscreen(760, 320, (ctx, W, H) => ccDrawHist(ctx, W, H, counts, total, 't = ' + fmt(tH) + ' h', { title }));
-          if (fmt === 'png') await ccDownloadPng(c, base); else await ccDownloadTiff(c, base);
+          if (fmtOut === 'png') await ccDownloadPng(c, base); else await ccDownloadTiff(c, base);
         } else if (what === 'heat') {
           const rows = state.heatRows || [], maxT = state.maxT || 1;
           const title = 'Cell-cycle phase time course (rows = individual cells)';
-          if (fmt === 'svg') return ccDownloadSvgText(ccHeatSvg(rows, maxT, title, 1000, 460), base);
+          if (fmtOut === 'svg') return ccDownloadSvgText(ccHeatSvg(rows, maxT, title, 1000, 460), base);
           const c = ccOffscreen(1000, 460, (ctx, W, H) => ccDrawHeat(ctx, W, H, rows, maxT, { title }));
-          if (fmt === 'png') await ccDownloadPng(c, base); else await ccDownloadTiff(c, base);
+          if (fmtOut === 'png') await ccDownloadPng(c, base); else await ccDownloadTiff(c, base);
         } else if (what === 'csv') {
-          const lines = ['cell_id,founder,gen,parent,birth_h,end_h,complete,cycle_h,G1_h,S_h,G2_h,M_h,G1S_h,SG2_h,G2M_h,M_transition_h'];
+          const lines = ['cell_id,founder,gen,parent,birth_h,end_h,complete,estimated,windowed,cycle_h,G1_h,S_h,G2_h,M_h,G1S_h,SG2_h,G2M_h,M_transition_h'];
           const cells = state.subset.length ? state.subset : state.cells;
           cells.forEach(c => {
             const p = c.phases || {}, tr = c.transitions || {};
-            lines.push([c.id, c.founder, c.gen, c.parent, c.birth_h, c.end_h, c.complete, c.cycle_h, p.G1, p.S, p.G2, p.M, tr.G1S_t, tr.SG2_t, tr.G2M_t, tr.M_t].map(v => (v === undefined || v === null ? '' : v)).join(','));
+            lines.push([c.id, c.founder, c.gen, c.parent, c.birth_h, c.end_h, c.complete, c.estimated, !!c.windowed, c.cycle_h, p.G1, p.S, p.G2, p.M, tr.G1S_t, tr.SG2_t, tr.G2M_t, tr.M_t].map(v => (v === undefined || v === null ? '' : v)).join(','));
           });
           downloadBlob(new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' }), base + '.csv');
         }
@@ -608,6 +698,9 @@
         setBodyMsg('Export failed: ' + (err && err.message ? err.message : err), 'error');
       }
     }));
+    window.addEventListener('resize', () => { if (state.data && state.data.available && document.body.contains(card)) renderAll(); }, { once: true });
+    loadData();
+    return { reload: loadData, refreshRegions: refreshRegions };
   };
 
   /* ---------------- notebook-detected predefined analyses ---------------- */
@@ -723,5 +816,194 @@
       card.classList.add('hidden-section');
       setStatus(statusEl, '', '');
     }
+  };
+
+  /* ---------------- Compare-runs cell cycle comparison ---------------- */
+  window.updateCompareCellCycle = async function (opts) {
+    opts = opts || {};
+    const card = $('#cmpCellCycleCard');
+    if (!card) return;
+    const runs = (opts.runs || []).filter(r => r && r.slug);
+    if (!runs.length) {
+      card.classList.add('hidden-section');
+      return;
+    }
+    card.classList.remove('hidden-section');
+    let state = card._cmpCCState;
+    if (!state) {
+      state = { seq: 0, plotType: 'violin', entries: [], skipped: [], t0: null, t1: null, runs: [] };
+      card._cmpCCState = state;
+    }
+    state.runs = runs;
+    const statusEl = $('#cmpCCStatus');
+    const body = $('#cmpCCBody');
+    const stackCanvas = $('#cmpCCStackCanvas');
+    const phaseCanvas = $('#cmpCCPhaseCanvas');
+    const summaryEl = $('#cmpCCSummary');
+    const noteEl = $('#cmpCCNote');
+    function trunc(str, n) { const s = String(str || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+    function readTf() {
+      const fEl = $('#cmpCCTimeFrom'), tEl = $('#cmpCCTimeTo');
+      const fv = fEl ? String(fEl.value || '').trim() : '';
+      const tv = tEl ? String(tEl.value || '').trim() : '';
+      state.t0 = (fv !== '' && Number.isFinite(Number(fv))) ? Number(fv) : null;
+      state.t1 = (tv !== '' && Number.isFinite(Number(tv))) ? Number(tv) : null;
+      if (state.t0 !== null && state.t1 !== null && state.t1 < state.t0) {
+        const tmp = state.t0; state.t0 = state.t1; state.t1 = tmp;
+        if (fEl) fEl.value = state.t0;
+        if (tEl) tEl.value = state.t1;
+      }
+    }
+    function statStr(vals) {
+      const v = (vals || []).map(Number).filter(x => Number.isFinite(x));
+      if (!v.length) return '—';
+      const mean = v.reduce((a, b) => a + b, 0) / v.length;
+      const sd = v.length > 1 ? Math.sqrt(v.reduce((a, x) => a + (x - mean) * (x - mean), 0) / (v.length - 1)) : 0;
+      return fmt(mean, 2) + ' ± ' + fmt(sd, 2);
+    }
+    function render() {
+      const entries = state.entries || [];
+      if (!entries.length) {
+        if (body) body.classList.add('hidden-section');
+        const skipTxt = state.skipped.length ? (' (' + state.skipped.slice(0, 6).map(x => x.label || x.slug).join(', ') + (state.skipped.length > 6 ? '…' : '') + ')') : '';
+        setStatus(statusEl, 'No cell-cycle data available for the selected runs' + skipTxt + '. Cell-cycle analysis requires spatial snapshots with Cdh1, cycA, cycB, cycE and Mass markers (rerun spatial results with the updated engine).', 'info');
+        return;
+      }
+      if (body) body.classList.remove('hidden-section');
+      setStatus(statusEl, '', '');
+      // summary table
+      if (summaryEl) {
+        let html = '<div class="ui-scroll-x"><table class="data cmp-cc-table"><thead><tr>' +
+          '<th>Run</th><th class="num">Cells</th><th class="num">Complete</th><th class="num">Total cycle (h)</th>' +
+          '<th class="num">G1 (h)</th><th class="num">S (h)</th><th class="num">G2 (h)</th><th class="num">M (h)</th></tr></thead><tbody>';
+        entries.forEach(e => {
+          const cells = e.data.cells || [];
+          const timed = ccCompleteCells(cells);
+          const complete = cells.filter(c => c.complete === true).length;
+          const totalVals = timed.map(c => (Number(c.phases.G1) || 0) + (Number(c.phases.S) || 0) + (Number(c.phases.G2) || 0) + (Number(c.phases.M) || 0));
+          html += '<tr><td><strong>' + esc(e.label) + '</strong><br><span class="muted" style="font-size:11px">' + esc(e.slug) + '</span></td>' +
+            '<td class="num">' + cells.length + '</td><td class="num">' + complete + '</td>' +
+            '<td class="num">' + statStr(totalVals) + '</td>' +
+            CC_PHASES.map(ph => '<td class="num">' + statStr(timed.map(c => c.phases[ph])) + '</td>').join('') + '</tr>';
+        });
+        html += '</tbody></table></div>';
+        summaryEl.innerHTML = html;
+      }
+      // stacked phase split per run (run means)
+      if (stackCanvas) {
+        const setup = ccCanvasSetup(stackCanvas, 360);
+        if (setup) {
+          const bars = entries.map(e => {
+            const timed = ccCompleteCells(e.data.cells || []);
+            const seg = {};
+            CC_PHASES.forEach(ph => {
+              seg[ph] = timed.length ? timed.reduce((s, c) => s + Number(c.phases[ph] || 0), 0) / timed.length : 0;
+            });
+            return { label: trunc(e.label, 28), sub: 'n=' + timed.length, segments: seg, total: CC_PHASES.reduce((s, ph) => s + seg[ph], 0) };
+          });
+          ccDrawStack(setup.ctx, setup.W, setup.H, { bars: bars }, { title: 'Total cycle time split by phase — run means' });
+        }
+      }
+      // total cell-cycle time distribution by run (violin default / box dropdown)
+      if (phaseCanvas && typeof drawRegionChartPage === 'function') {
+        const palette = (typeof PALETTE !== 'undefined' && PALETTE.length) ? PALETTE : ['#2f6fb0', '#d64545', '#2f9e5f', '#8b6bb8', '#d9822b'];
+        const groups = entries.map((e, i) => {
+          const timed = ccCompleteCells(e.data.cells || []);
+          return {
+            label: trunc(e.label, 26) + '\n(n=' + timed.length + ')',
+            color: palette[i % palette.length],
+            values: timed.map(c => Number(c.cycle_h)).filter(v => Number.isFinite(v) && v >= 0)
+          };
+        });
+        const pt = state.plotType === 'box' ? 'box' : 'violin';
+        drawRegionChartPage(phaseCanvas, groups, {
+          plotType: pt,
+          title: 'Total cell-cycle time by run — ' + (pt === 'box' ? 'box plots' : 'violin plots') + ' (h)'
+        });
+      }
+      if (noteEl) {
+        const bits = [];
+        if (state.t0 !== null || state.t1 !== null) bits.push('Timeframe ' + (state.t0 !== null ? fmt(state.t0, 1) : '0') + '–' + (state.t1 !== null ? fmt(state.t1, 1) : 'end') + ' h');
+        else bits.push('Entire timecourse');
+        if (state.skipped.length) bits.push('Skipped (no cell-cycle data): ' + state.skipped.map(x => x.label || x.slug).join(', '));
+        bits.push('Phase durations are calculated from Cdh1/cycA/cycB/cycE/Mass switching points per cell; run means use all timed cells.');
+        noteEl.textContent = bits.join(' · ');
+      }
+    }
+    async function load() {
+      const seq = ++state.seq;
+      readTf();
+      const params = new URLSearchParams();
+      if (state.t0 !== null) params.set('t0', String(state.t0));
+      if (state.t1 !== null) params.set('t1', String(state.t1));
+      const qs = params.toString();
+      setStatus(statusEl, 'Loading cell-cycle analysis for ' + state.runs.length + ' run(s)…', 'info');
+      const results = await Promise.all(state.runs.map(async r => {
+        try {
+          const d = await fetchJSON('/api/runs/' + encodeURIComponent(r.slug) + '/cellcycle' + (qs ? '?' + qs : ''));
+          return { r: r, d: d };
+        } catch (err) {
+          return { r: r, d: null, err: err && err.message ? err.message : String(err) };
+        }
+      }));
+      if (seq !== state.seq) return;
+      const entries = [], skipped = [];
+      results.forEach(item => {
+        const d = item.d;
+        if (d && d.available && Array.isArray(d.cells) && d.cells.length) entries.push({ slug: item.r.slug, label: item.r.label || item.r.slug, data: d });
+        else skipped.push({ slug: item.r.slug, label: item.r.label || item.r.slug, reason: (d && d.reason) || item.err || 'no cell-cycle data' });
+      });
+      state.entries = entries;
+      state.skipped = skipped;
+      render();
+    }
+    state.readTf = readTf;
+    state.reload = load;
+    state.render = render;
+    if (!card._cmpCCWired) {
+      card._cmpCCWired = true;
+      const applyBtn = $('#cmpCCApply');
+      if (applyBtn) applyBtn.addEventListener('click', () => {
+        const st = card._cmpCCState; if (!st || !st.reload) return;
+        if (st.readTf) st.readTf();
+        st.reload();
+      });
+      ['#cmpCCTimeFrom', '#cmpCCTimeTo'].forEach(sel => {
+        const el = $(sel);
+        if (!el) return;
+        el.addEventListener('change', () => { const st = card._cmpCCState; if (st && st.reload) { if (st.readTf) st.readTf(); st.reload(); } });
+        el.addEventListener('keydown', e => {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          const st = card._cmpCCState; if (st && st.reload) { if (st.readTf) st.readTf(); st.reload(); }
+        });
+      });
+      const plotSel = $('#cmpCCPlotType');
+      if (plotSel) plotSel.addEventListener('change', () => {
+        const st = card._cmpCCState; if (!st) return;
+        st.plotType = plotSel.value === 'box' ? 'box' : 'violin';
+        if (st.render) st.render();
+      });
+      const expBtn = $('#cmpCCExportCsv');
+      if (expBtn) expBtn.addEventListener('click', () => {
+        const st = card._cmpCCState;
+        if (!st || !st.entries || !st.entries.length) return;
+        const lines = ['run_slug,run_label,cell_id,founder,gen,parent,birth_h,end_h,complete,estimated,windowed,cycle_h,G1_h,S_h,G2_h,M_h,G1S_h,SG2_h,G2M_h,M_t_h'];
+        st.entries.forEach(e => {
+          (e.data.cells || []).forEach(c => {
+            const p = c.phases || {}, tr = c.transitions || {};
+            lines.push([e.slug, e.label, c.id, c.founder, c.gen, c.parent, c.birth_h, c.end_h, c.complete, c.estimated, !!c.windowed,
+              c.cycle_h, p.G1, p.S, p.G2, p.M, tr.G1S_t, tr.SG2_t, tr.G2M_t, tr.M_t].map(v => {
+              const s = v === null || v === undefined ? '' : String(v);
+              return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+            }).join(','));
+          });
+        });
+        const base = sanitizeExportBase('compare-cellcycle' + ((st.t0 !== null || st.t1 !== null) ? '-t' + (st.t0 !== null ? st.t0 : '0') + '-' + (st.t1 !== null ? st.t1 : 'end') : ''));
+        downloadBlob(new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' }), base + '.csv');
+        setStatus(statusEl, 'Exported CSV: ' + base + '.csv', 'success');
+      });
+    }
+    await load();
   };
 })();

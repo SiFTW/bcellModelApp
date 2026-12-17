@@ -4129,47 +4129,6 @@ async function renderRun(app, slug) {
       '<div id="aaStatus" class="status-box" style="display:none"></div>' +
       '<div id="aaBody" class="hidden-section"><div id="aaList" class="aa-list"></div>' +
       '<div class="btn-row"><a class="btn" id="aaNotebookLink" href="/api/runs/' + enc(slug) + '/analysis_notebook.ipynb?include=analyses" download>Export analysis notebook (.ipynb)</a></div></div></section>' +
-    '<section class="card hidden-section" id="cellCycleCard"><h2>Cell cycle analysis <span class="muted" style="font-size:13px;font-weight:400">phases by Get_CC_transitions switching points</span></h2>' +
-      '<div id="ccStatus" class="status-box" style="display:none"></div>' +
-      '<div id="ccBody" class="hidden-section">' +
-        '<div class="toolbar cc-controls">' +
-          '<label class="field"><span class="lbl">Population filter</span><select id="ccFounder"><option value="all">All founders</option></select></label>' +
-          '<label class="field"><span class="lbl">Individual cell</span><select id="ccCell"><option value="all">All cells</option></select></label>' +
-          '<span id="ccSubsetInfo" class="muted"></span>' +
-          '<div class="btn-row" style="margin:0"><button type="button" class="small" data-cc-export="csv" data-fmt="csv">Export data (CSV)</button>' +
-            '<a class="btn small" href="/api/runs/' + enc(slug) + '/analysis_notebook.ipynb?include=cellcycle" download>Export Julia notebook</a></div>' +
-        '</div>' +
-        '<div id="ccSummaryTiles" class="cc-tiles"></div>' +
-        '<div class="cc-grid">' +
-          '<div class="card cc-chart-card"><div class="aa-head"><h3>Phase timings — box plots</h3><div class="aa-actions">' +
-            '<button type="button" class="small" data-cc-export="box" data-fmt="png">PNG</button>' +
-            '<button type="button" class="small" data-cc-export="box" data-fmt="tiff">TIFF</button>' +
-            '<button type="button" class="small" data-cc-export="box" data-fmt="svg">SVG</button></div></div>' +
-            '<canvas id="ccBoxCanvas" class="main-chart" style="width:100%;height:390px"></canvas></div>' +
-          '<div class="card cc-chart-card"><div class="aa-head"><h3>Phase timings — violin plots</h3><div class="aa-actions">' +
-            '<button type="button" class="small" data-cc-export="violin" data-fmt="png">PNG</button>' +
-            '<button type="button" class="small" data-cc-export="violin" data-fmt="tiff">TIFF</button>' +
-            '<button type="button" class="small" data-cc-export="violin" data-fmt="svg">SVG</button></div></div>' +
-            '<canvas id="ccViolinCanvas" class="main-chart" style="width:100%;height:390px"></canvas></div>' +
-          '<div class="card cc-chart-card"><div class="aa-head"><h3>Total cycle time split by phase</h3><div class="aa-actions">' +
-            '<button type="button" class="small" data-cc-export="stack" data-fmt="png">PNG</button>' +
-            '<button type="button" class="small" data-cc-export="stack" data-fmt="tiff">TIFF</button>' +
-            '<button type="button" class="small" data-cc-export="stack" data-fmt="svg">SVG</button></div></div>' +
-            '<canvas id="ccStackCanvas" class="main-chart" style="width:100%;height:360px"></canvas></div>' +
-          '<div class="card cc-chart-card"><div class="aa-head"><h3>Virtual PI staining — cells per phase</h3><div class="aa-actions">' +
-            '<button type="button" class="small" data-cc-export="hist" data-fmt="png">PNG</button>' +
-            '<button type="button" class="small" data-cc-export="hist" data-fmt="tiff">TIFF</button>' +
-            '<button type="button" class="small" data-cc-export="hist" data-fmt="svg">SVG</button></div></div>' +
-            '<div class="cc-slider-row"><label for="ccTimeSlider">Sample time</label><input type="range" id="ccTimeSlider" min="0" max="0" value="0" step="1"><span id="ccTimeLabel" class="frame-display">—</span></div>' +
-            '<canvas id="ccHistCanvas" class="main-chart" style="width:100%;height:300px"></canvas></div>' +
-        '</div>' +
-        '<div class="card cc-chart-card cc-heat-card"><div class="aa-head"><h3>Phase time-course heat map (rows = individual cells)</h3><div class="aa-actions">' +
-          '<button type="button" class="small" data-cc-export="heat" data-fmt="png">PNG</button>' +
-          '<button type="button" class="small" data-cc-export="heat" data-fmt="tiff">TIFF</button>' +
-          '<button type="button" class="small" data-cc-export="heat" data-fmt="svg">SVG</button></div></div>' +
-          '<canvas id="ccHeatCanvas" class="main-chart" style="width:100%;height:420px"></canvas><div id="ccHeatTip" class="cc-heat-tip" style="display:none"></div></div>' +
-        '<p class="muted" style="font-size:12.5px">Phase colours: M (black), G1 (red), S (green), G2 (light green). Switching points are determined per cell from Cdh1/cycA/cycB/cycE/Mass trajectories following the Get_CC_transitions logic; virtual PI samples show cells in each phase over time.</p>' +
-      '</div></section>' +
     '<section class="card" id="lineageCard"><h2>Lineage tree</h2>' +
       '<div class="toolbar"><label class="field"><span class="lbl">Founder lineage</span><select id="lineageFounder"><option value="all">All founders</option></select></label>' +
       '<label class="field lineno-height-field" title="Plot height in pixels (or drag the handle in the bottom-right corner of the tree)"><span class="lbl">Tree height (px)</span><input type="number" id="lineageHeight" min="200" max="1600" step="20" value="460"></label>' +
@@ -4182,6 +4141,47 @@ async function renderRun(app, slug) {
         '<div id="lineageResizeHandle" class="lineage-resize-handle" role="separator" aria-label="Drag to resize lineage tree height" title="Drag to resize height (double-click resets)"></div></div>' +
       '<div id="lineageLegend" class="gradient-legend"><div class="gradient-bar"></div><div class="gradient-labels"><span id="lineageGenMin">generation min</span><span id="lineageGenMax">generation max</span></div></div>' +
     '</section>' +
+    '<section class="card hidden-section" id="cellCycleCard"><h2>Cell cycle analysis <span class="muted" style="font-size:13px;font-weight:400">phases by Get_CC_transitions switching points</span></h2>' +
+      '<div id="ccStatus" class="status-box" style="display:none"></div>' +
+      '<div id="ccBody" class="hidden-section">' +
+        '<div class="toolbar cc-controls">' +
+          '<label class="field"><span class="lbl">Population filter</span><select id="ccFounder"><option value="all">All founders</option></select></label>' +
+          '<label class="field"><span class="lbl">Individual cell</span><select id="ccCell"><option value="all">All cells</option></select></label>' +
+          '<label class="field"><span class="lbl">Region</span><select id="ccRegion"><option value="">Whole field (all cells)</option></select></label>' +
+          '<div class="field cc-timeframe-field"><span class="lbl">Timeframe (h)</span><div class="cc-time-inputs"><input type="number" id="ccTimeFrom" step="any" placeholder="start" aria-label="Timeframe start in hours"><span>–</span><input type="number" id="ccTimeTo" step="any" placeholder="end" aria-label="Timeframe end in hours"></div></div>' +
+          '<button type="button" class="small" id="ccApplyTimeframe">Apply</button>' +
+          '<span id="ccSubsetInfo" class="muted"></span>' +
+          '<div class="btn-row" style="margin:0"><button type="button" class="small" data-cc-export="csv" data-fmt="csv">Export data (CSV)</button>' +
+            '<a class="btn small" href="/api/runs/' + enc(slug) + '/analysis_notebook.ipynb?include=cellcycle" download>Export Julia notebook</a></div>' +
+        '</div>' +
+        '<div id="ccFilterNote" class="chart-note"></div>' +
+        '<div id="ccSummaryTiles" class="cc-tiles"></div>' +
+        '<div class="cc-grid">' +
+          '<div class="card cc-chart-card"><div class="aa-head"><h3>Phase durations</h3><div class="aa-actions">' +
+            '<label class="field cc-inline-field"><span class="lbl">Plot type</span><select id="ccPhasePlotType"><option value="violin" selected>Violin plots</option><option value="box">Box plots</option></select></label>' +
+            '<button type="button" class="small" data-cc-export="phase" data-fmt="png">PNG</button>' +
+            '<button type="button" class="small" data-cc-export="phase" data-fmt="tiff">TIFF</button>' +
+            '<button type="button" class="small" data-cc-export="phase" data-fmt="svg">SVG</button></div></div>' +
+            '<canvas id="ccPhaseCanvas" class="main-chart" style="width:100%;height:390px"></canvas></div>' +
+          '<div class="card cc-chart-card"><div class="aa-head"><h3>Total cycle time split by phase — all cells</h3><div class="aa-actions">' +
+            '<button type="button" class="small" data-cc-export="stack" data-fmt="png">PNG</button>' +
+            '<button type="button" class="small" data-cc-export="stack" data-fmt="tiff">TIFF</button>' +
+            '<button type="button" class="small" data-cc-export="stack" data-fmt="svg">SVG</button></div></div>' +
+            '<canvas id="ccStackCanvas" class="main-chart" style="width:100%;height:360px"></canvas><div id="ccStackNote" class="chart-note"></div></div>' +
+          '<div class="card cc-chart-card"><div class="aa-head"><h3>Virtual PI staining — cells per phase</h3><div class="aa-actions">' +
+            '<button type="button" class="small" data-cc-export="hist" data-fmt="png">PNG</button>' +
+            '<button type="button" class="small" data-cc-export="hist" data-fmt="tiff">TIFF</button>' +
+            '<button type="button" class="small" data-cc-export="hist" data-fmt="svg">SVG</button></div></div>' +
+            '<div class="cc-slider-row"><label for="ccTimeSlider">Sample time</label><input type="range" id="ccTimeSlider" min="0" max="0" value="0" step="1"><span id="ccTimeLabel" class="frame-display">—</span></div>' +
+            '<canvas id="ccHistCanvas" class="main-chart" style="width:100%;height:300px"></canvas></div>' +
+        '</div>' +
+        '<div class="card cc-chart-card cc-heat-card"><div class="aa-head"><h3>Phase time-course heat map (rows = individual cells)</h3><div class="aa-actions">' +
+          '<button type="button" class="small" data-cc-export="heat" data-fmt="png">PNG</button>' +
+          '<button type="button" class="small" data-cc-export="heat" data-fmt="tiff">TIFF</button>' +
+          '<button type="button" class="small" data-cc-export="heat" data-fmt="svg">SVG</button></div></div>' +
+          '<canvas id="ccHeatCanvas" class="main-chart" style="width:100%;height:420px"></canvas><div id="ccHeatTip" class="cc-heat-tip" style="display:none"></div></div>' +
+        '<p class="muted" style="font-size:12.5px">Phase colours: M (black), G1 (red), S (green), G2 (light green). Switching points are determined per cell from Cdh1/cycA/cycB/cycE/Mass trajectories following the Get_CC_transitions logic; virtual PI samples show cells in each phase over time. Restrict the analysis by entering a timeframe and/or choosing a region drawn on the spatial plot above.</p>' +
+      '</div></section>' +
     '<section class="card" id="snapCard"><h2>Snapshots</h2><div id="snapStatus" class="status-box" style="display:none"></div>' +
       '<div id="snapBody" class="hidden-section">' +
         '<div class="player-controls">' +
@@ -4286,11 +4286,6 @@ async function renderRun(app, slug) {
   ]);
   if (window.initResultsModelGraph) { try { window.initResultsModelGraph($('#runModelGraphHost'), slug, {}); } catch (e) { /* ignore */ } }
   if (window.initAutoAnalysesSection) { try { window.initAutoAnalysesSection(slug, meta); } catch (e) { /* ignore */ } }
-  if ((String(meta.kind || '').toLowerCase() === 'spatial' || meta.has_snapshots) && window.initCellCycleSection) {
-    const _ccCard = $('#cellCycleCard');
-    if (_ccCard) _ccCard.classList.remove('hidden-section');
-    try { window.initCellCycleSection(slug, meta); } catch (e) { /* ignore */ }
-  }
   /* downloads */
   const files = Array.isArray(meta.files) ? meta.files : [];
   const reproBlock = '<div class="repro-download" style="margin-bottom:12px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)">' +
@@ -4590,7 +4585,8 @@ async function renderRun(app, slug) {
     return /tumour|tumor/i.test(tn);
   }
   /* ---------- region selection (on a snapshot frame) + comparison pane ---------- */
-  let regions = [];   // {id, label, color, frameK, shape:{type:'rect'|'poly'|'circle',...}, cells:[...]}
+  let regions = [];   // {id, label, color, frameK, shape:{type:'rect'|'poly'|'circle',...}, spec: data-space filter}
+  let ccUI = null;
   let regionSeq = 0;
   let regionMode = false;
   let regionDrag = null;       // rectangle drag {x0,y0,x1,y1} in backing canvas pixels
@@ -4649,6 +4645,38 @@ async function renderRun(app, slug) {
     cells.forEach(c => { half = Math.max(half, Math.abs(num(c[0], 0)), Math.abs(num(c[1], 0))); });
     half = Math.ceil(half / 100) * 100;
     return (W - 2 * pad) / (2 * half);
+  }
+  function regionDataSpec(shape) {
+    const canvas = $('#snapCanvas');
+    if (!canvas || !currentFrame) return null;
+    const cells = Array.isArray(currentFrame.cells) ? currentFrame.cells : [];
+    const W = canvas.width, H = canvas.height;
+    const threeD = runIs3D || is3DRun(cells);
+    if (threeD) {
+      const domainUm = num(meta.domain_um, 600);
+      const Rwell = (Number.isFinite(domainUm) && domainUm > 0) ? domainUm / 2 : 300;
+      const scale = (Math.min(W, H) / 2 - 26) / (Rwell * 1.08);
+      return { space: 'screen', shape: JSON.parse(JSON.stringify(shape)),
+               proj: { W: W, H: H, cx: W / 2, cy: H / 2, scale: scale, az: playerRot.az, el: playerRot.el } };
+    }
+    const pad = 34;
+    let half = 300;
+    cells.forEach(c => { half = Math.max(half, Math.abs(num(c[0], 0)), Math.abs(num(c[1], 0))); });
+    half = Math.ceil(half / 100) * 100;
+    const sx = (W - 2 * pad) / (2 * half), sy = (H - 2 * pad) / (2 * half);
+    const inv = (nx, ny) => [((nx * W - pad) / sx) - half, half - (((H - pad) - (ny * H)) / sy)];
+    if (shape.type === 'circle') {
+      const c = inv(shape.cx, shape.cy);
+      return { space: 'data', shape: { type: 'circle', cx: c[0], cy: c[1], rx: shape.rx * W / sx, ry: shape.ry * H / sy } };
+    }
+    if (shape.type === 'poly') {
+      return { space: 'data', shape: { type: 'poly', points: (shape.points || []).map(pp => inv(pp[0], pp[1])) } };
+    }
+    if (shape.type === 'rect') {
+      const a = inv(shape.rect[0], shape.rect[1]), b = inv(shape.rect[2], shape.rect[3]);
+      return { space: 'data', shape: { type: 'rect', rect: [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])] } };
+    }
+    return null;
   }
   function regionShapePxBounds(shape, W, H) {
     if (!shape) return null;
@@ -4810,6 +4838,7 @@ async function renderRun(app, slug) {
       const idx = Number(btn.getAttribute('data-idx'));
       regions.splice(idx, 1);
       renderRegionComparison();
+      if (ccUI && ccUI.refreshRegions) { try { ccUI.refreshRegions(); } catch (e) { /* ignore */ } }
       if (currentFrame) drawSnapshot(currentFrame);
     }));
   }
@@ -5751,6 +5780,7 @@ async function renderRun(app, slug) {
     if (clearBtn) clearBtn.addEventListener('click', () => {
       regions = []; regionDrag = null; regionPoly = []; regionPolyHover = null; regionPending = null;
       renderRegionComparison();
+      if (ccUI && ccUI.refreshRegions) { try { ccUI.refreshRegions(); } catch (e) { /* ignore */ } }
       if (currentFrame) drawSnapshot(currentFrame);
     });
     const regionCanvasEl = $('#snapCanvas');
@@ -5763,8 +5793,9 @@ async function renderRun(app, slug) {
     function addRegionFromShape(shape) {
       regionSeq += 1;
       regions.push({ id: regionSeq, label: 'R' + regionSeq, color: REGION_COLORS[(regionSeq - 1) % REGION_COLORS.length],
-                     shape: shape });
+                     shape: shape, spec: regionDataSpec(shape) });
       renderRegionComparison();
+      if (ccUI && ccUI.refreshRegions) { try { ccUI.refreshRegions(); } catch (e) { /* ignore */ } }
     }
     function finishPolygon() {
       if (!regionCanvasEl || regionPoly.length < 3) {
@@ -5940,6 +5971,16 @@ async function renderRun(app, slug) {
     updateRegionModeUI();
     renderRegionComparison();
   })();
+  if (window.initCellCycleSection) {
+    const _ccCard = $('#cellCycleCard');
+    if (_ccCard) _ccCard.classList.remove('hidden-section');
+    try {
+      ccUI = window.initCellCycleSection(slug, meta, {
+        getRegions: () => regions,
+        getRegionSpec: id => { const r = regions.find(x => String(x.id) === String(id)); return r && r.spec ? r.spec : null; }
+      });
+    } catch (e) { /* ignore */ }
+  }
   attachDragRotate($('#snapCanvas'), playerRot, () => playerIs3D && !regionMode, () => { if (currentFrame) drawSnapshot(currentFrame); });
   loadFrame(0).then(ok => {
     if (ok && playerGenToken === playerRenderGeneration) prefetchRange(1, Math.min(14, steps.length - 1));
@@ -6166,6 +6207,23 @@ async function renderCompare(app, query) {
       '<div class="lineage-resize-wrap"><canvas id="cmpLineageChart" class="main-chart lineage-chart" width="1100" height="460"></canvas>' +
         '<div id="cmpLineageResizeHandle" class="lineage-resize-handle" role="separator" aria-label="Drag to resize lineage tree height" title="Drag to resize height (double-click resets)"></div></div>' +
       '<div id="cmpLineageLegend" class="gradient-legend"><div class="gradient-bar"></div><div class="gradient-labels"><span id="cmpLineageGenMin">generation min</span><span id="cmpLineageGenMax">generation max</span></div></div>' +
+    '</section>' +
+    '<section class="card hidden-section" id="cmpCellCycleCard"><h2>Cell cycle comparison <span class="muted" style="font-size:13px;font-weight:400">phase durations by Get_CC_transitions switching points</span></h2>' +
+      '<div class="toolbar cc-controls">' +
+        '<div class="field cc-timeframe-field"><span class="lbl">Timeframe (h)</span><div class="cc-time-inputs"><input type="number" id="cmpCCTimeFrom" step="any" placeholder="start" aria-label="Compare cell-cycle timeframe start"><span>–</span><input type="number" id="cmpCCTimeTo" step="any" placeholder="end" aria-label="Compare cell-cycle timeframe end"></div></div>' +
+        '<button type="button" class="small" id="cmpCCApply">Apply</button>' +
+        '<label class="field cc-inline-field"><span class="lbl">Total cycle plot</span><select id="cmpCCPlotType"><option value="violin" selected>Violin plots</option><option value="box">Box plots</option></select></label>' +
+        '<button type="button" class="small" id="cmpCCExportCsv">Export data (CSV)</button>' +
+      '</div>' +
+      '<div id="cmpCCStatus" class="status-box" style="display:none"></div>' +
+      '<div id="cmpCCBody" class="hidden-section">' +
+        '<div id="cmpCCSummary"></div>' +
+        '<div class="cc-grid">' +
+          '<div class="card cc-chart-card"><div class="aa-head"><h3>Phase split by run</h3></div><canvas id="cmpCCStackCanvas" class="main-chart" style="width:100%;height:360px"></canvas></div>' +
+          '<div class="card cc-chart-card"><div class="aa-head"><h3>Total cell-cycle time by run</h3></div><canvas id="cmpCCPhaseCanvas" class="main-chart" style="width:100%;height:390px"></canvas></div>' +
+        '</div>' +
+        '<div id="cmpCCNote" class="chart-note"></div>' +
+      '</div>' +
     '</section>';
 
   const statusEl = $('#cmpStatus');
@@ -6233,6 +6291,15 @@ async function renderCompare(app, query) {
     cmpLineageLoadedSlug = cmpLineageRunSel.value;
     cmpLineageUI.load(cmpLineageLoadedSlug);
   });
+  let cmpCCLastKey = '';
+  function syncCompareCellCycle() {
+    if (!window.updateCompareCellCycle) return;
+    const runs = seriesRaw.map(s => ({ slug: s.slug, label: s.label || s.condition || s.title || s.slug }));
+    const key = runs.map(r => r.slug).join(',');
+    if (key === cmpCCLastKey) return;
+    cmpCCLastKey = key;
+    Promise.resolve(window.updateCompareCellCycle({ runs: runs })).catch(() => {});
+  }
   /* generation overlay curves: load lineage for plotted runs on demand */
   let genLoadSeq = 0;
   function updateCompareGenOptions(maxGen) {
@@ -6620,6 +6687,7 @@ async function renderCompare(app, query) {
     if (!seriesRaw.length) readoutEl.textContent = 'No series data returned for ' + v + '.';
     else readoutEl.textContent = 'Hover over the chart to see values.';
     syncCompareLineage();
+    syncCompareCellCycle();
     if (genShowSel && genShowSel.value !== 'off') ensureCompareLineages();
   }
   function nearestValue(points, x) {
@@ -6701,6 +6769,7 @@ async function renderCompare(app, query) {
     if (lc0 && lc0._lineageLayout) drawLineageOnPage(lc0, lc0._lineageLayout, null);
     readoutEl.textContent = EMPTY_PROMPT;
     syncCompareLineage();
+    syncCompareCellCycle();
   });
   varSel.addEventListener('change', () => {
     updateTitle();

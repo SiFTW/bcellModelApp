@@ -420,9 +420,13 @@ def _load_snapshots(snap_path):
     i_founder = hidx.get("founder")
     i_gen = hidx.get("gen")
     i_parent = hidx.get("parent")
+    i_x = hidx.get("x")
+    i_y = hidx.get("y")
+    i_z = hidx.get("z")
     marker_idx = {m: hidx[m] for m in CYCLE_MARKERS}
 
     snapshots_by_id = {}
+    positions_by_id = {}
     id_info = {}
     cells_by_time = {}
     step_by_time = {}
@@ -445,6 +449,12 @@ def _load_snapshots(snap_path):
             if v is not None:
                 any_marker_value = True
         snapshots_by_id.setdefault(cid, []).append((t, markers))
+        if i_x is not None and i_y is not None:
+            px = _finite_float(_cell_value(row, i_x))
+            py = _finite_float(_cell_value(row, i_y))
+            pz = _finite_float(_cell_value(row, i_z)) if i_z is not None else 0.0
+            if px is not None and py is not None:
+                positions_by_id.setdefault(cid, {})[t] = [px, py, pz if pz is not None else 0.0]
         if cid not in cells_by_time.setdefault(t, []):
             cells_by_time[t].append(cid)
         step_val = None
@@ -492,6 +502,7 @@ def _load_snapshots(snap_path):
         "ok": True,
         "columns_present": header,
         "snapshots_by_id": clean_snapshots,
+        "positions_by_id": positions_by_id,
         "id_info": id_info,
         "cells_by_time": cells_by_time,
         "step_by_time": step_by_time,
@@ -655,8 +666,129 @@ def _finalize_incomplete(det, divided, end_rel, medians):
     return phases, transitions, est
 
 
+# ------------------------------------------------------------------ region/timeframe helpers
+def _point_in_shape(shape, nx, ny):
+    """Test a point in normalized (0..1) shape coordinates."""
+    if not isinstance(shape, dict):
+        return False
+    typ = shape.get("type")
+    if typ == "circle":
+        cx = _finite_float(shape.get("cx"))
+        cy = _finite_float(shape.get("cy"))
+        rx = _finite_float(shape.get("rx")) or _finite_float(shape.get("r"))
+        ry = _finite_float(shape.get("ry")) or rx
+        if None in (cx, cy, rx, ry) or rx <= 0 or ry <= 0:
+            return False
+        dx = (nx - cx) / rx
+        dy = (ny - cy) / ry
+        return dx * dx + dy * dy <= 1.0
+    if typ == "poly":
+        pts = shape.get("points") or []
+        if len(pts) < 3:
+            return False
+        inside = False
+        j = len(pts) - 1
+        for i in range(len(pts)):
+            xi, yi = float(pts[i][0]), float(pts[i][1])
+            xj, yj = float(pts[j][0]), float(pts[j][1])
+            if ((yi > ny) != (yj > ny)) and (nx < (xj - xi) * (ny - yi) / ((yj - yi) or 1e-12) + xi):
+                inside = not inside
+            j = i
+        return inside
+    rect = shape.get("rect") or []
+    if len(rect) >= 4:
+        x0, y0, x1, y1 = float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3])
+        xa, xb = min(x0, x1), max(x0, x1)
+        ya, yb = min(y0, y1), max(y0, y1)
+        return xa <= nx <= xb and ya <= ny <= yb
+    return False
+
+
+def _point_in_region(region, x, y, z=0.0):
+    """Test a cell position (um) against a region spec from the frontend."""
+    if not isinstance(region, dict) or not region:
+        return True
+    space = str(region.get("space") or "data")
+    shape = region.get("shape") or region
+    if space == "screen":
+        proj = region.get("proj") or {}
+        W = _finite_float(proj.get("W")) or 1.0
+        H = _finite_float(proj.get("H")) or 1.0
+        cx = _finite_float(proj.get("cx")) if proj.get("cx") is not None else W / 2.0
+        cy = _finite_float(proj.get("cy")) if proj.get("cy") is not None else H / 2.0
+        scale = _finite_float(proj.get("scale")) or 1.0
+        az = math.radians(_finite_float(proj.get("az")) or 0.0)
+        el = math.radians(_finite_float(proj.get("el")) or 0.0)
+        cos_az, sin_az = math.cos(az), math.sin(az)
+        cos_el, sin_el = math.cos(el), math.sin(el)
+        x1 = x * cos_az - y * sin_az
+        y1 = x * sin_az + y * cos_az
+        z1 = z
+        x2 = x1
+        y2 = y1 * cos_el - z1 * sin_el
+        z2 = y1 * sin_el + z1 * cos_el
+        px = cx + x2 * scale
+        py = cy - z2 * scale
+        return _point_in_shape(shape, px / W, py / H)
+    # data-space shape in um
+    typ = str(shape.get("type") or "")
+    if typ == "circle":
+        cx = _finite_float(shape.get("cx"))
+        cy = _finite_float(shape.get("cy"))
+        rx = _finite_float(shape.get("rx")) or _finite_float(shape.get("r"))
+        ry = _finite_float(shape.get("ry")) or rx
+        if None in (cx, cy, rx, ry) or rx <= 0 or ry <= 0:
+            return False
+        dx = (x - cx) / rx
+        dy = (y - cy) / ry
+        return dx * dx + dy * dy <= 1.0
+    if typ == "poly":
+        pts = shape.get("points") or []
+        if len(pts) < 3:
+            return False
+        inside = False
+        j = len(pts) - 1
+        for i in range(len(pts)):
+            xi, yi = float(pts[i][0]), float(pts[i][1])
+            xj, yj = float(pts[j][0]), float(pts[j][1])
+            if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-12) + xi):
+                inside = not inside
+            j = i
+        return inside
+    rect = shape.get("rect") or []
+    if len(rect) >= 4:
+        xa, xb = sorted([float(rect[0]), float(rect[2])])
+        ya, yb = sorted([float(rect[1]), float(rect[3])])
+        return xa <= x <= xb and ya <= y <= yb
+    return False
+
+
+def _cell_phase_bounds(c):
+    """Absolute-hour phase intervals for a cell clipped to its observed lifetime."""
+    b = float(c["birth_h"])
+    e = float(c["end_h"])
+    if e < b:
+        e = b
+    tr = c["transitions"]
+    bounds = [
+        ("G1", b, b + float(tr["G1S_t"])),
+        ("S", b + float(tr["G1S_t"]), b + float(tr["SG2_t"])),
+        ("G2", b + float(tr["SG2_t"]), b + float(tr["G2M_t"])),
+        ("M", b + float(tr["G2M_t"]), b + float(tr["M_t"])),
+    ]
+    if e > bounds[-1][2] + _EPS and c.get("estimated"):
+        bounds[-1] = ("M", bounds[-1][1], e)
+    out = []
+    for phase, lo, hi in bounds:
+        lo2 = max(float(lo), b)
+        hi2 = min(float(hi), e)
+        if hi2 > lo2 + _EPS:
+            out.append((phase, lo2, hi2))
+    return out
+
+
 # ------------------------------------------------------------------ main API
-def analyze_spatial_result(result_dir, slug=None):
+def analyze_spatial_result(result_dir, slug=None, t0=None, t1=None, region=None):
     """Analyse one spatial result directory and return a JSON-serialisable dict.
 
     See module docstring for the phase-transition rules.  The returned dictionary always
@@ -700,6 +832,7 @@ def analyze_spatial_result(result_dir, slug=None):
 
     columns_present = snap["columns_present"]
     snapshots_by_id = snap["snapshots_by_id"]
+    positions_by_id = snap.get("positions_by_id") or {}
     id_info = snap["id_info"]
     cells_by_time = snap["cells_by_time"]
     step_by_time = snap["step_by_time"]
@@ -853,6 +986,80 @@ def analyze_spatial_result(result_dir, slug=None):
         cells.append(rec)
 
     cells.sort(key=lambda c: (c["founder"], c["birth_h"], c["id"]))
+    n_cells_all = len(cells)
+
+    # ---- effective timeframe / spatial-region filtering --------------------
+    has_tf = (t0 is not None or t1 is not None)
+    duration = _finite_float(meta.get("duration_h"))
+    if duration is None or duration <= 0:
+        candidates = [float(t) for t in cells_by_time]
+        candidates.extend(c["end_h"] for c in cells)
+        duration = max(candidates) if candidates else 0.0
+    tf_from = _finite_float(t0) if t0 is not None else 0.0
+    if tf_from is None:
+        tf_from = 0.0
+    tf_to = _finite_float(t1) if t1 is not None else float(duration)
+    if tf_to is None:
+        tf_to = float(duration)
+    if tf_to < tf_from:
+        tf_from, tf_to = tf_to, tf_from
+    if tf_from < 0.0:
+        tf_from = 0.0
+    if tf_to <= tf_from + _EPS:
+        tf_to = tf_from + max(duration, 1.0)
+    region_applied = bool(isinstance(region, dict) and region)
+    if region_applied:
+        included = []
+        for c in cells:
+            posmap = positions_by_id.get(c["id"]) or {}
+            hit = False
+            for tt, xyz in posmap.items():
+                if not has_tf or (tf_from - _EPS <= float(tt) <= tf_to + _EPS):
+                    if _point_in_region(region, float(xyz[0]), float(xyz[1]), float(xyz[2]) if len(xyz) > 2 else 0.0):
+                        hit = True
+                        break
+            if hit:
+                included.append(c)
+        if not positions_by_id:
+            warnings.append("Region filter requested, but snapshots.csv had no x/y positions; no cells matched the region.")
+        cells = included
+    if has_tf:
+        windowed_cells = []
+        for c in cells:
+            phases_w = {p: 0.0 for p in PHASES}
+            segs = []
+            for phase, lo, hi in _cell_phase_bounds(c):
+                lo2 = max(float(lo), tf_from)
+                hi2 = min(float(hi), tf_to)
+                if hi2 > lo2 + _EPS:
+                    phases_w[phase] += hi2 - lo2
+                    segs.append({"phase": phase, "start_h": float(lo2), "end_h": float(hi2)})
+            total_w = sum(phases_w.values())
+            if total_w <= _EPS:
+                continue
+            c2 = dict(c)
+            c2["phases_full"] = dict(c["phases"])
+            c2["cycle_h_full"] = c["cycle_h"]
+            c2["phases"] = phases_w
+            c2["cycle_h"] = total_w
+            c2["windowed"] = True
+            c2["window_start_h"] = tf_from
+            c2["window_end_h"] = tf_to
+            c2["complete_original"] = bool(c["complete"])
+            c2["complete"] = bool(c["complete"] and tf_from <= float(c["birth_h"]) + _EPS and tf_to >= float(c["end_h"]) - _EPS)
+            c2["window_segments"] = segs
+            windowed_cells.append(c2)
+        cells = windowed_cells
+    if region_applied or has_tf:
+        warnings.append(
+            "Cell-cycle analysis filtered to %s%s; %d of %d cells included."
+            % (
+                ("timeframe %.2f–%.2f h" % (tf_from, tf_to)) if has_tf else "the full timeframe",
+                " and the selected region" if region_applied else "",
+                len(cells), n_cells_all,
+            )
+        )
+    cells.sort(key=lambda c: (c["founder"], c["birth_h"], c["id"]))
     cell_by_id = {c["id"]: c for c in cells}
 
     # ---- summary over complete cells only
@@ -875,12 +1082,17 @@ def analyze_spatial_result(result_dir, slug=None):
 
     # ---- virtual PI frames at each snapshot time
     times = sorted(cells_by_time.keys())
+    if has_tf:
+        times = [t for t in times if tf_from - _EPS <= float(t) <= tf_to + _EPS]
     frames = []
+    included_ids = set(cell_by_id.keys())
     for t in times:
         counts = {p: 0 for p in PHASES}
         n_est = 0
         total = 0
         for cid in cells_by_time.get(t, []):
+            if cid not in included_ids:
+                continue
             rec = cell_by_id.get(cid)
             if rec is None:
                 continue
@@ -922,25 +1134,17 @@ def analyze_spatial_result(result_dir, slug=None):
         e = c["end_h"]
         if e < b:
             e = b
-        tr = c["transitions"]
-        bounds = [
-            ("G1", b, b + tr["G1S_t"]),
-            ("S", b + tr["G1S_t"], b + tr["SG2_t"]),
-            ("G2", b + tr["SG2_t"], b + tr["G2M_t"]),
-            ("M", b + tr["G2M_t"], b + tr["M_t"]),
-        ]
-        # If an estimated cycle ends before the observed lifetime, map the tail to M
-        # (consistent with frame phase mapping, which clamps elapsed > M_t to M).
-        if e > bounds[-1][2] + _EPS and c["estimated"]:
-            bounds[-1] = ("M", bounds[-1][1], e)
-        segments = []
-        for phase, lo, hi in bounds:
-            lo2 = max(lo, b)
-            hi2 = min(hi, e)
-            if hi2 > lo2 + _EPS:
-                segments.append(
-                    {"phase": phase, "start_h": float(lo2), "end_h": float(hi2)}
-                )
+        if c.get("window_segments") is not None:
+            segments = [dict(seg) for seg in c["window_segments"]]
+        else:
+            segments = []
+            for phase, lo, hi in _cell_phase_bounds(c):
+                lo2 = max(lo, b)
+                hi2 = min(hi, e)
+                if hi2 > lo2 + _EPS:
+                    segments.append(
+                        {"phase": phase, "start_h": float(lo2), "end_h": float(hi2)}
+                    )
         heatmap_cells.append(
             {
                 "id": c["id"],
@@ -953,13 +1157,6 @@ def analyze_spatial_result(result_dir, slug=None):
                 "segments": segments,
             }
         )
-
-    # duration: metadata duration if valid else max observed time/event end
-    duration = _finite_float(meta.get("duration_h"))
-    if duration is None or duration <= 0:
-        candidates = [float(t) for t in times]
-        candidates.extend(c["end_h"] for c in cells)
-        duration = max(candidates) if candidates else 0.0
 
     return {
         "available": True,
@@ -974,6 +1171,14 @@ def analyze_spatial_result(result_dir, slug=None):
         "columns_present": columns_present,
         "missing_columns": [],
         "warnings": warnings,
+        "timeframe": {
+            "from_h": float(tf_from),
+            "to_h": float(tf_to),
+            "filtered": bool(has_tf),
+            "region_applied": bool(region_applied),
+        },
+        "n_cells_all": n_cells_all,
+        "region_applied": bool(region_applied),
     }
 
 
