@@ -300,12 +300,15 @@
           const pOut = (Array.isArray(sr.progress) ? sr.progress : tOut.map(t => Number(t) / (Number(n.mean_cycle_h) || 1))).map(Number);
           seriesOut[m] = { t_h: tOut, progress: pOut, mean: meanOut, sd: sdOut, n: nOut };
         });
+        const mc = Number(n.mean_cycle_h) || 0;
+        const baseLabel = g.label || 'Group';
+        const label = (useGroups.length > 1 && mc > 0) ? (baseLabel + ' · ' + fmt(mc, 2) + ' h') : baseLabel;
         return {
-          label: g.label,
+          label: label,
           curves: {
             series: seriesOut,
             mode: 'phase_normalized',
-            mean_cycle_h: Number(n.mean_cycle_h) || 0,
+            mean_cycle_h: mc,
             phase_durations: n.phase_durations || null,
             phase_fractions: n.phase_fractions || null
           }
@@ -358,7 +361,7 @@
     }
     const mode0 = (useGroups[0].curves && useGroups[0].curves.mode) || 'birth_synchronized';
     const xLabel = (mode0 === 'population_mean' || mode0 === 'mixed') ? 'Time (h)' : 'Time since birth (h)';
-    const rawNote = ['Raw birth-aligned mean averages cells of different cycle lengths (and any non-dividing cells) at the same time since birth, which broadens peaks and can create a late tail dominated by slow cells; use the average-cell mode for a coherent cycle profile that still retains each run\'s mean cycle duration.'];
+    const rawNote = ['Raw birth-aligned mean mixes cells of different cycle lengths (e.g. fast daughters and slow founders) and non-dividing cells at the same time since birth. As fast cells divide out of the cohort, the mean can dip or rise without any individual cell doing so — Mass can appear to fall mid-cycle purely from this composition effect. Phase background is hidden in raw mode because cells are not phase-aligned; use Average cell for a coherent cycle profile that preserves each run\'s mean cycle duration.'];
     return { groups: useGroups, phaseBands: [], xLabel: xLabel, mode: 'birth', normalizedAvailable: normOk, noteBits: skipNote.concat(rawNote), skipped: nonDividingGroups.map(g => g.label || '') };
   }
   function ccMarkerPresent(groups, opts) {
@@ -1293,7 +1296,7 @@
       }
       const prepC = ccPrepareMarkerGroups(rawCmpMarkerGroups, state.cmpMarkerMode === 'normalized' ? 'normalized' : 'birth', { showSd: !!state.cmpMarkerSd, hiddenGroups: state.cmpHiddenGroups });
       const cmpMarkerGroups = prepC.groups;
-      const markerBands = prepC.mode === 'normalized' ? prepC.phaseBands : ccMarkerPhaseBands((entries[0] && entries[0].cells) || []);
+      const markerBands = prepC.mode === 'normalized' ? prepC.phaseBands : [];
       const cmpModes = prepC.groups.map(g => g.curves && g.curves.mode).filter(Boolean);
       const markerMode = prepC.mode === 'normalized' ? 'phase_normalized' : (cmpModes.includes('population_mean')
         ? (cmpModes.every(m => m === 'population_mean') ? 'population_mean' : 'mixed') : 'birth_synchronized');
@@ -1337,7 +1340,6 @@
           else if (markerMode === 'mixed') bits.push('Overlay contains both birth-synchronised groups and population-mean bulk fallback groups (absolute-time x-axis).');
           else bits.push('Mean trajectories for each group/condition overlaid on the same plot, synchronised to cell birth; same marker colour, line style distinguishes groups.');
           if (markerMode !== 'phase_normalized' && prepC.noteBits && prepC.noteBits.length) bits.push.apply(bits, prepC.noteBits);
-          if (markerMode !== 'phase_normalized') bits.push('Phase shading from first group\'s mean phase durations.');
           if (state.cmpMarkerSd) bits.push('Shaded bands = mean ± SD.');
           cmpMarkerNote.textContent = bits.join(' · ');
         } else {
@@ -1512,7 +1514,7 @@
       }
       const prep = ccPrepareMarkerGroups(rawMarkerGroups, state.markerMode === 'normalized' ? 'normalized' : 'birth', { showSd: !!state.markerShowSd, hiddenGroups: state.hiddenGroups });
       const markerGroups = prep.groups;
-      const markerBands = prep.mode === 'normalized' ? prep.phaseBands : ccMarkerPhaseBands(subset);
+      const markerBands = prep.mode === 'normalized' ? prep.phaseBands : [];
       const markerOpts = {
         showSd: !!state.markerShowSd,
         phaseBands: markerBands,
@@ -1551,7 +1553,7 @@
           } else if (mc.mode === 'population_mean') {
             bits.push(mc.note || 'Population mean ± SD vs absolute time (birth-synchronised per-cell markers unavailable for this bulk result).');
           } else {
-            bits.push('Mean ± SD across ' + (mc.n_cells || 0) + ' cells, synchronised to each cell\'s birth (t = 0 at birth); phase background uses mean phase durations.');
+            bits.push('Mean ± SD across ' + (mc.n_cells || 0) + ' cells, synchronised to each cell\'s birth (t = 0 at birth).');
             if (prep.noteBits && prep.noteBits.length) bits.push.apply(bits, prep.noteBits);
             bits.push('Lines: ' + (mc.markers || []).map(m => (CC_MARKER_META[m] ? CC_MARKER_META[m].label : m)).join(', ') + '.');
           }
@@ -2221,7 +2223,7 @@
       }
       const prepM = ccPrepareMarkerGroups(rawMarkerGroups, state.markerMode === 'normalized' ? 'normalized' : 'birth', { showSd: !!state.markerShowSd, hiddenGroups: state.hiddenGroups });
       const markerGroups = prepM.groups;
-      const markerBands = prepM.mode === 'normalized' ? prepM.phaseBands : ccMarkerPhaseBands((entries[0] && entries[0].data && entries[0].data.cells) || []);
+      const markerBands = prepM.mode === 'normalized' ? prepM.phaseBands : [];
       const cmpRunModes = rawMarkerGroups.map(g => g.curves && g.curves.mode).filter(Boolean);
       const markerMode = prepM.mode === 'normalized' ? 'phase_normalized' : (cmpRunModes.includes('population_mean')
         ? (cmpRunModes.every(m => m === 'population_mean') ? 'population_mean' : 'mixed') : 'birth_synchronized');

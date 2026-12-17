@@ -4995,7 +4995,7 @@ async function renderRun(app, slug) {
         '<div id="ccFilterNote" class="chart-note"></div>' +
         '<div id="ccSummaryTiles" class="cc-tiles"></div>' +
         '<div class="card cc-chart-card" id="ccMarkerCard"><div class="aa-head"><h3>Cell-cycle phase line graphs — average cell trajectories (mean ± SD)</h3><div class="aa-actions">' +
-          '<label class="field cc-inline-field"><span class="lbl">Averaging</span><select id="ccMarkerMode"><option value="normalized">Average cell (phase-normalised)</option><option value="birth">Time since birth (raw mean)</option></select></label>' +
+          '<label class="field cc-inline-field"><span class="lbl">Averaging</span><select id="ccMarkerMode"><option value="normalized">Average cell (actual cycle time)</option><option value="birth">Raw time since birth (mixed cells)</option></select></label>' +
           '<label class="inline-check" style="padding-bottom:0"><input type="checkbox" id="ccMarkerSd" checked> ± SD bands</label>' +
           '<button type="button" class="small" data-cc-export="markers" data-fmt="csv">CSV</button>' +
           '<button type="button" class="small" data-cc-export="markers" data-fmt="png">PNG</button>' +
@@ -5037,7 +5037,7 @@ async function renderRun(app, slug) {
               '<div class="cc-panel"><div class="cc-panel-head"><h4 class="cc-panel-title" id="ccCmpPhaseTitle">Phase distribution by group</h4></div><canvas id="ccCmpPhaseCanvas" class="main-chart" style="width:100%;height:390px"></canvas></div>' +
             '</div>' +
             '<div class="cc-panel span-all hidden-section" id="ccCmpMarkerPanel"><div class="cc-panel-head"><h4 class="cc-panel-title">Cell-cycle phase line graphs — average cell trajectories by group (mean ± SD)</h4><div class="cc-panel-tools">' +
-              '<label class="field cc-inline-field"><span class="lbl">Averaging</span><select id="ccCmpMarkerMode"><option value="normalized">Average cell (phase-normalised)</option><option value="birth">Time since birth (raw mean)</option></select></label>' +
+              '<label class="field cc-inline-field"><span class="lbl">Averaging</span><select id="ccCmpMarkerMode"><option value="normalized">Average cell (actual cycle time)</option><option value="birth">Raw time since birth (mixed cells)</option></select></label>' +
               '<label class="inline-check"><input type="checkbox" id="ccCmpMarkerSd"> ± SD bands</label>' +
               '<button type="button" class="small" data-cc-cmp-marker-export="csv">CSV</button>' +
               '<button type="button" class="small" data-cc-cmp-marker-export="png">PNG</button>' +
@@ -7300,7 +7300,7 @@ async function renderCompare(app, query) {
           '<div class="card cc-chart-card"><div class="aa-head"><h3>Total cell-cycle time by run</h3></div><canvas id="cmpCCPhaseCanvas" class="main-chart" style="width:100%;height:390px"></canvas></div>' +
         '</div>' +
         '<div class="card cc-chart-card" id="cmpCCMarkerCard"><div class="aa-head"><h3>Cell-cycle phase line graphs — average cell trajectories overlaid by run (mean ± SD)</h3><div class="aa-actions">' +
-          '<label class="field cc-inline-field"><span class="lbl">Averaging</span><select id="cmpCCMarkerMode"><option value="normalized">Average cell (phase-normalised)</option><option value="birth">Time since birth (raw mean)</option></select></label>' +
+          '<label class="field cc-inline-field"><span class="lbl">Averaging</span><select id="cmpCCMarkerMode"><option value="normalized">Average cell (actual cycle time)</option><option value="birth">Raw time since birth (mixed cells)</option></select></label>' +
           '<label class="inline-check" style="padding-bottom:0"><input type="checkbox" id="cmpCCMarkerSd"> ± SD bands</label>' +
           '<button type="button" class="small" data-cmp-marker-export="csv">CSV</button>' +
           '<button type="button" class="small" data-cmp-marker-export="png">PNG</button>' +
