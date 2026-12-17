@@ -1027,6 +1027,13 @@ class Handler(BaseHTTPRequestHandler):
                     rdir, slug, module, row_index, files, payload,
                     edge_type=edge_type, edge_species=edge_species)
                 return self._json(res)
+            m = re.match(r"^/api/runs/([^/]+)/input_curves$", path)
+            if m:
+                slug = urllib.parse.unquote(m.group(1))
+                data = result_input_curves(slug)
+                if not data:
+                    return self._err(404, "unknown run")
+                return self._json(data)
             m = re.match(r"^/api/runs/([^/]+)/series$", path)
             if m:
                 slug = m.group(1)
@@ -1253,7 +1260,9 @@ class Handler(BaseHTTPRequestHandler):
                     label = meta.get("condition") or meta.get("treatment") or meta.get("title") or slug
                     series_out.append({
                         "slug": slug, "label": label, "condition": meta.get("condition", ""),
-                        "treatment": meta.get("treatment", ""), "kind": meta.get("kind", ""),
+                        "treatment": meta.get("treatment", ""),
+                        "treatment_start_h": meta.get("treatment_start_h", 0.0),
+                        "kind": meta.get("kind", ""),
                         "n_founders": meta.get("n_founders"), "title": meta.get("title", ""),
                         "points": pts, "sd_points": sd_pts, "has_sd": bool(has_sd),
                     })
@@ -2720,6 +2729,75 @@ def _cfg_points_from_text(text, key, fallback):
         except Exception:
             pass
     return _norm_pts(None, fallback)
+
+
+def result_input_curves(slug):
+    """Recover the SS/TC input curves used by a result (job spec, saved run config or
+    legacy condition label) for display in the result panel."""
+    rdir = os.path.join(RESULTS_DIR, slug)
+    mp = os.path.join(rdir, "metadata.json")
+    if not (slug_ok(slug) and os.path.isfile(mp)):
+        return None
+    try:
+        meta = json.load(open(mp))
+    except Exception:
+        meta = {}
+    curves = {}
+    source = ""
+    spec, _jid = _load_job_spec(slug)
+    if isinstance(spec, dict):
+        curves = _normalize_curves_map(spec.get("curves") or {})
+        if curves:
+            source = "job specification"
+    if not curves:
+        for cp in (os.path.join(rdir, "config.json"),
+                   os.path.join(str(meta.get("source") or ""), "config.json")):
+            if cp and os.path.isfile(cp):
+                try:
+                    cfg = json.load(open(cp))
+                    c = _normalize_curves_map(cfg.get("curves") or {})
+                    if c:
+                        curves = c
+                        source = "run config.json"
+                        break
+                except Exception:
+                    pass
+    if not curves:
+        cfg_text = ""
+        for cp in (os.path.join(rdir, "config.txt"),
+                   os.path.join(str(meta.get("source") or ""), "config.txt")):
+            if cp and os.path.isfile(cp):
+                cfg_text = open(cp, errors="replace").read()
+                break
+        if cfg_text:
+            zero = [[0.0, 0.0], [100000.0, 0.0]]
+            nikbase = [[0.0, 0.75], [100000.0, 0.75]]
+            tlr_name = str(_cfg_regex_value(cfg_text, "tlr_curve") or "none").lower()
+            bcr_name = str(_cfg_regex_value(cfg_text, "bcr_curve") or "none").lower()
+            curves = {
+                "TLR": {"SS": _cfg_points_from_text(cfg_text, "tlr_ss_points", zero),
+                        "TC": _cfg_points_from_text(cfg_text, "tlr_tc_points",
+                                                     PACKAGED_CPG_CURVE if tlr_name == "cpg" else zero)},
+                "BCR": {"SS": _cfg_points_from_text(cfg_text, "bcr_ss_points", zero),
+                        "TC": _cfg_points_from_text(cfg_text, "bcr_tc_points",
+                                                     PACKAGED_BCR_CURVE if bcr_name == "bcr" else zero)},
+                "NIK": {"SS": _cfg_points_from_text(cfg_text, "nik_ss_points", nikbase),
+                        "TC": _cfg_points_from_text(cfg_text, "nik_tc_points", nikbase)},
+            }
+            source = "run config.txt"
+    if not curves:
+        cm = _bulk_sheet_curves_mutations_from_condition(meta.get("condition"))
+        curves = {
+            "TLR": {"SS": cm["tlr_ss"], "TC": cm["tlr_tc"]},
+            "BCR": {"SS": cm["bcr_ss"], "TC": cm["bcr_tc"]},
+            "NIK": {"SS": cm["nik_ss"], "TC": cm["nik_tc"]},
+        }
+        source = "condition metadata"
+    return {
+        "ok": True, "slug": slug, "curves": curves, "source": source,
+        "treatment": meta.get("treatment", ""),
+        "treatment_start_h": meta.get("treatment_start_h", 0.0),
+    }
 
 
 def _generate_spatial_notebook(slug, meta, cfg_text, manifest):

@@ -531,7 +531,17 @@ function bandFromSdPoints(points, sdPoints, factor) {
   return any ? band : null;
 }
 
-/* series: [{label,color,points:[[x,y]],band:[[lo,hi]|null],visible}] ; opts: {xLabel,yLabel,logY,hoverX,small} */
+function normalizeChartVlines(raw) {
+  const arr = Array.isArray(raw) ? raw : (raw === null || raw === undefined ? [] : [raw]);
+  return arr.map(v => {
+    if (typeof v === 'number') return { x: v };
+    if (!v || typeof v !== 'object') return null;
+    const x = Number(v.x !== undefined ? v.x : v.value);
+    if (!Number.isFinite(x)) return null;
+    return { x, label: v.label ? String(v.label) : '', color: v.color ? String(v.color) : '#b45309', dash: v.dash };
+  }).filter(Boolean);
+}
+/* series: [{label,color,points:[[x,y]],band:[[lo,hi]|null],visible}] ; opts: {xLabel,yLabel,logY,hoverX,small,vlines} */
 function drawChart(canvas, series, opts) {
   if (!canvas) return null;
   opts = opts || {};
@@ -639,7 +649,10 @@ function drawChart(canvas, series, opts) {
   });
   /* lines */
   vis.forEach(s => {
-    ctx.strokeStyle = s.color || PALETTE[0]; ctx.lineWidth = opts.small ? 1.8 : 2.2; ctx.lineJoin = 'round'; ctx.beginPath();
+    ctx.save();
+    ctx.strokeStyle = s.color || PALETTE[0]; ctx.lineWidth = s.width || (opts.small ? 1.8 : 2.2); ctx.lineJoin = 'round';
+    if (Array.isArray(s.dash) && s.dash.length) ctx.setLineDash(s.dash);
+    ctx.beginPath();
     let pen = false;
     s.points.forEach(p => {
       const yv = toY(p[1]);
@@ -652,6 +665,30 @@ function drawChart(canvas, series, opts) {
       ctx.fillStyle = s.color || PALETTE[0];
       s.points.forEach(p => { const yv = toY(p[1]); if (yv !== null && Number.isFinite(yv)) { ctx.beginPath(); ctx.arc(X(p[0]), Y(yv), 2.4, 0, 6.2832); ctx.fill(); } });
     }
+    ctx.restore();
+  });
+  /* vertical reference lines (e.g. treatment start), drawn on top of the data */
+  normalizeChartVlines(opts.vlines).forEach(vl => {
+    if (vl.x < xMin || vl.x > xMax) return;
+    const px = X(vl.x);
+    ctx.save();
+    ctx.strokeStyle = vl.color || '#b45309';
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash(Array.isArray(vl.dash) && vl.dash.length ? vl.dash : [6, 4]);
+    ctx.beginPath(); ctx.moveTo(px, padT); ctx.lineTo(px, padT + plotH); ctx.stroke();
+    ctx.setLineDash([]);
+    if (vl.label) {
+      ctx.font = (opts.small ? '10px' : '11px') + ' sans-serif';
+      ctx.fillStyle = vl.color || '#b45309';
+      ctx.textBaseline = 'top';
+      const tw = ctx.measureText(vl.label).width;
+      let lx = px + 4;
+      if (lx + tw > padL + plotW) lx = px - tw - 4;
+      if (lx < padL + 2) lx = padL + 2;
+      ctx.textAlign = 'left';
+      ctx.fillText(vl.label, lx, padT + 3);
+    }
+    ctx.restore();
   });
   if (opts.hoverX !== null && opts.hoverX !== undefined && Number.isFinite(opts.hoverX) && opts.hoverX >= xMin && opts.hoverX <= xMax) {
     ctx.strokeStyle = '#334155'; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
@@ -810,7 +847,20 @@ function chartToSVG(seriesArr, opts) {
       if (yv === null || !Number.isFinite(yv)) return;
       pts.push(fc(X(x)) + ',' + fc(Y(yv)));
     });
-    if (pts.length) parts.push('<polyline fill="none" stroke="' + xmlEscape(s.color || PALETTE[0]) + '" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="' + pts.join(' ') + '"/>');
+    if (pts.length) parts.push('<polyline fill="none" stroke="' + xmlEscape(s.color || PALETTE[0]) + '" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"' + (Array.isArray(s.dash) && s.dash.length ? ' stroke-dasharray="' + xmlEscape(s.dash.join(' ')) + '"' : '') + ' points="' + pts.join(' ') + '"/>');
+  });
+  /* vertical reference lines (drawn on top of the data) */
+  normalizeChartVlines(opts.vlines).forEach(vl => {
+    if (vl.x < xMin || vl.x > xMax) return;
+    const px = X(vl.x);
+    const col = xmlEscape(vl.color || '#b45309');
+    const dash = Array.isArray(vl.dash) && vl.dash.length ? vl.dash.join(' ') : '6 4';
+    parts.push('<line x1="' + fc(px) + '" y1="' + marginT + '" x2="' + fc(px) + '" y2="' + (marginT + plotH) + '" stroke="' + col + '" stroke-width="1.6" stroke-dasharray="' + xmlEscape(dash) + '"/>');
+    if (vl.label) {
+      const anchorEnd = px > marginL + plotW - 130;
+      const tx = anchorEnd ? px - 4 : px + 4;
+      parts.push('<text x="' + fc(tx) + '" y="' + (marginT + 14) + '" font-size="11" fill="' + col + '" text-anchor="' + (anchorEnd ? 'end' : 'start') + '">' + xmlEscape(vl.label) + '</text>');
+    }
   });
   /* legend */
   if (showLegend) {
@@ -837,7 +887,7 @@ function composeExportCanvas(seriesArr, opts) {
   temp.width = chartW; temp.height = chartH;
   try { Object.defineProperty(temp, 'clientWidth', { configurable: true, value: chartW }); } catch (e) { /* ignore */ }
   try { Object.defineProperty(temp, 'clientHeight', { configurable: true, value: chartH }); } catch (e) { /* ignore */ }
-  drawChart(temp, vis, { xLabel: opts.xLabel || '', yLabel: opts.yLabel || '', logY: !!opts.logY, hoverX: null });
+  drawChart(temp, vis, { xLabel: opts.xLabel || '', yLabel: opts.yLabel || '', logY: !!opts.logY, hoverX: null, vlines: opts.vlines || [] });
   /* drawChart scales its backing store by devicePixelRatio; keep final layout proportional */
   const scale = chartW ? ((temp.width / chartW) || 1) : 1;
   const titleBand = Math.round(56 * scale);
@@ -4838,6 +4888,7 @@ async function renderRun(app, slug) {
     '<section class="card"><h2>Time series</h2>' +
       '<div class="toolbar"><label class="field"><span class="lbl">Variable</span><select id="varSelect"></select></label>' +
       '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="logToggle"> Log scale (y)</label>' +
+      '<label class="inline-check hidden-section" id="runTreatLineWrap" title="Overlay the treatment start time as a dashed vertical line on the plot"><input type="checkbox" id="runTreatLine"> Treatment start</label>' +
       '<label class="field run-gen-show" title="Overlay per-generation counts on the cell-number curve (generation 1 = line colour, each generation lighter towards white, semi-transparent)"><span class="lbl">Show generation</span><select id="runGenShow" disabled><option value="off">Off</option></select></label>' +
       '<button type="button" id="runExportCsv">Export data (CSV)</button>' +
       '<span class="export-label">Export plot:</span>' +
@@ -4845,6 +4896,11 @@ async function renderRun(app, slug) {
       '<div id="runExportStatus" class="status-box" style="display:none"></div>' +
       '<canvas id="seriesChart" class="main-chart" width="980" height="360"></canvas>' +
       '<div id="seriesNote" class="chart-note"></div></section>' +
+    '<section class="card hidden-section" id="inputCurvesCard"><h2>Input curves <span id="runInputNote" class="muted" style="font-size:12.5px;font-weight:400"></span></h2>' +
+      '<div class="toolbar"><label class="field"><span class="lbl">Phase</span><select id="runInputPhase"><option value="TC" selected>TC (time course)</option><option value="SS">SS (steady state)</option><option value="both">Both SS &amp; TC</option></select></label></div>' +
+      '<canvas id="runInputChart" class="main-chart" width="980" height="300"></canvas>' +
+      '<div id="runInputLegend" class="legend-row"></div>' +
+      '<div id="runInputStatus" class="chart-note"></div></section>' +
     '<section class="card hidden-section" id="autoAnalysesCard"><h2>Predefined analyses <span id="aaNote" class="muted" style="font-size:13px;font-weight:400"></span></h2>' +
       '<div id="aaStatus" class="status-box" style="display:none"></div>' +
       '<div id="aaBody" class="hidden-section"><div id="aaList" class="aa-list"></div>' +
@@ -5029,6 +5085,15 @@ async function renderRun(app, slug) {
     ['Has snapshots', esc(boolText(meta.has_snapshots))],
     ['Series variables', esc(Array.isArray(meta.series_vars) ? meta.series_vars.join(', ') : '')]
   ]);
+  const runTreatStart = Number(meta.treatment_start_h);
+  const runHasTreatStart = Number.isFinite(runTreatStart) && runTreatStart > 0;
+  const runTreatLineWrap = $('#runTreatLineWrap');
+  const runTreatLineEl = $('#runTreatLine');
+  if (runTreatLineWrap) runTreatLineWrap.classList.toggle('hidden-section', !runHasTreatStart);
+  function runTreatmentVlines() {
+    if (!runHasTreatStart || !runTreatLineEl || !runTreatLineEl.checked) return [];
+    return [{ x: runTreatStart, label: 'Treatment start (' + fmt(runTreatStart) + ' h)', color: '#b45309' }];
+  }
   if (window.initResultsModelGraph) { try { window.initResultsModelGraph($('#runModelGraphHost'), slug, {}); } catch (e) { /* ignore */ } }
   if (window.initAutoAnalysesSection) { try { window.initAutoAnalysesSection(slug, meta); } catch (e) { /* ignore */ } }
   /* downloads */
@@ -5048,8 +5113,10 @@ async function renderRun(app, slug) {
   let runLineageData = null;
   let runHoverT = null;
   let runSeriesDraw = null;
+  let runInputCurvesDraw = null;
   window.__onGenPaletteChange = () => {
     if (runSeriesDraw) runSeriesDraw(runHoverT);
+    if (runInputCurvesDraw) runInputCurvesDraw();
     try { if (currentFrame) drawSnapshot(currentFrame); } catch (e) { /* snapshot not initialised yet */ }
   };
   const runGenShowSel = $('#runGenShow');
@@ -5110,16 +5177,103 @@ async function renderRun(app, slug) {
       const mainSeries = { label: v, color: PALETTE[0], points: pts, visible: true };
       if (sdi !== -1 && bands.some(b => b)) mainSeries.band = bands;
       drawChart($('#seriesChart'), overlays.concat([mainSeries]),
-        { xLabel: columns[timeIdx] || 'time_h', yLabel: v, logY: $('#logToggle').checked, hoverX: hv });
+        { xLabel: columns[timeIdx] || 'time_h', yLabel: v, logY: $('#logToggle').checked, hoverX: hv, vlines: runTreatmentVlines() });
     }
     runSeriesDraw = drawSeries;
     sel.addEventListener('change', () => drawSeries(runHoverT));
     $('#logToggle').addEventListener('change', () => drawSeries(runHoverT));
     if (runGenShowSel) runGenShowSel.addEventListener('change', () => drawSeries(runHoverT));
+    if (runTreatLineEl) runTreatLineEl.addEventListener('change', () => {
+      drawSeries(runHoverT);
+      if (runInputCurvesDraw) runInputCurvesDraw();
+    });
     drawSeries(null);
   } catch (err) {
     $('#seriesNote').innerHTML = '<span class="error-text">Could not load series: ' + esc(err.message) + '</span>';
   }
+
+  /* input curves used by this run */
+  (function initRunInputCurves() {
+    const card = $('#inputCurvesCard');
+    if (!card) return;
+    const phaseSel = $('#runInputPhase');
+    if (phaseSel) phaseSel.addEventListener('change', () => { if (runInputCurvesDraw) runInputCurvesDraw(); });
+    const durationH = Number(meta.duration_h);
+    const t1 = Number.isFinite(durationH) && durationH > 0 ? durationH : null;
+    function curveValueAt(pts, x) {
+      if (!Array.isArray(pts) || !pts.length) return 0;
+      if (x <= pts[0][0]) return pts[0][1];
+      if (x >= pts[pts.length - 1][0]) return pts[pts.length - 1][1];
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i], b = pts[i + 1];
+        if (x >= a[0] && x <= b[0]) {
+          if (b[0] === a[0]) return b[1];
+          const w = (x - a[0]) / (b[0] - a[0]);
+          return a[1] + w * (b[1] - a[1]);
+        }
+      }
+      return pts[pts.length - 1][1];
+    }
+    function clipCurveHours(rawPts, maxH) {
+      const pts = (Array.isArray(rawPts) ? rawPts : []).map(p => [Number(p[0]) / 60, Number(p[1])])
+        .filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]))
+        .sort((a, b) => a[0] - b[0]);
+      if (!pts.length) return [];
+      const end = maxH !== null ? maxH : Math.max(pts[pts.length - 1][0], 0);
+      const out = [];
+      if (pts[0][0] > 0) out.push([0, pts[0][1]]);
+      pts.forEach(p => { if (p[0] >= 0 && p[0] <= end) out.push(p); });
+      if (end > 0 && (!out.length || out[out.length - 1][0] < end)) out.push([end, curveValueAt(pts, end)]);
+      return out;
+    }
+    fetchJSON('/api/runs/' + enc(slug) + '/input_curves').then(data => {
+      const curves = (data && data.curves && typeof data.curves === 'object') ? data.curves : {};
+      const signalNames = Object.keys(curves).filter(s => curves[s] && typeof curves[s] === 'object');
+      if (!signalNames.length) return;
+      card.classList.remove('hidden-section');
+      const noteEl = $('#runInputNote');
+      function drawInputCurves() {
+        const phase = phaseSel ? phaseSel.value : 'TC';
+        const series = [];
+        const usedSignals = [];
+        signalNames.forEach((sig, idx) => {
+          const phases = curves[sig] || {};
+          const color = PALETTE[idx % PALETTE.length];
+          const addPhase = (ph, dashed, labelSuffix) => {
+            const raw = phases[ph];
+            if (!Array.isArray(raw) || !raw.length) return;
+            const pts = clipCurveHours(raw, t1);
+            if (!pts.length) return;
+            const o = { label: sig + ' ' + labelSuffix, color, points: pts, visible: true };
+            if (dashed) { o.dash = [6, 4]; o.width = 1.8; }
+            series.push(o);
+            usedSignals.push({ label: o.label, color, dashed });
+          };
+          if (phase === 'TC' || phase === 'both') addPhase('TC', false, 'TC');
+          if (phase === 'SS' || phase === 'both') addPhase('SS', true, 'SS' + (phase === 'both' ? ' (dashed)' : ''));
+        });
+        const legendEl = $('#runInputLegend');
+        if (legendEl) {
+          legendEl.innerHTML = usedSignals.map(s =>
+            '<span class="legend-chip" style="cursor:default"><span class="swatch" style="background:' +
+            (s.dashed ? 'repeating-linear-gradient(90deg,' + esc(s.color) + ' 0 5px, transparent 5px 9px)' : esc(s.color)) +
+            '"></span>' + esc(s.label) + '</span>').join('');
+        }
+        if (noteEl) {
+          noteEl.textContent = 'Source: ' + (data.source || 'run configuration') +
+            ' · values converted from minutes to hours' + (t1 !== null ? ' · clipped to run duration (' + fmt(t1) + ' h)' : '');
+        }
+        const statusEl2 = $('#runInputStatus');
+        if (statusEl2) statusEl2.textContent = series.length ? 'Input curves in hours — matching the result plot time axis.' : 'No input curve points for this phase.';
+        drawChart($('#runInputChart'), series, {
+          xLabel: 'time (h)', yLabel: 'input value', logY: false, hoverX: null,
+          vlines: runTreatmentVlines()
+        });
+      }
+      runInputCurvesDraw = drawInputCurves;
+      drawInputCurves();
+    }).catch(() => { /* input curves are optional for older results */ });
+  })();
 
   /* time-series exports: read the current selection (#varSelect) at click time */
   (function wireRunExports() {
@@ -5155,7 +5309,7 @@ async function renderRun(app, slug) {
         logY: logToggleEl ? !!logToggleEl.checked : false,
         width: Math.round(pw), height: Math.round(ph),
         pixelWidth: Math.round(pw), pixelHeight: Math.round(ph),
-        legend: false
+        legend: false, vlines: runTreatmentVlines()
       };
       const filenameBase = sanitizeExportBase(slug) + '-' + sanitizeExportBase(v);
       const showGen = runGenShowSel ? runGenShowSel.value : 'off';
@@ -6956,8 +7110,10 @@ async function renderCompare(app, query) {
   const urlVar = String(q.get('var') || '').trim();
   const logParam = String(q.get('log') || '');
   const normParam = String(q.get('norm') || '');
+  const treatParam = String(q.get('treat') || '');
   const wantLog = logParam === '1' || logParam.toLowerCase() === 'true';
   const wantNorm = normParam === '1' || normParam.toLowerCase() === 'true';
+  const wantTreat = treatParam === '1' || treatParam.toLowerCase() === 'true';
   const EMPTY_PROMPT = 'No runs selected. Pick a whole set above or use the filters to tick runs, then press “Plot selected”. You can also go to Previous results, tick “select for compare” on at least two runs, then press “Compare selected”.';
 
   app.innerHTML =
@@ -6981,6 +7137,7 @@ async function renderCompare(app, query) {
         '<label class="field" for="cmpVar"><span class="lbl">Variable</span><select id="cmpVar"></select></label>' +
         '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpLog"> Log scale (y)</label>' +
         '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpNorm"> Per 100 founders</label>' +
+        '<label class="inline-check" style="padding-bottom:8px" title="Overlay treatment start times as dashed vertical lines"><input type="checkbox" id="cmpTreatLine"> Treatment start</label>' +
         '<button type="button" id="cmpShare">Copy share link</button>' +
         '<button type="button" id="cmpExportCsv">Export data (CSV)</button>' +
         '<span class="export-label">Export plot:</span>' +
@@ -7034,6 +7191,8 @@ async function renderCompare(app, query) {
   const varSel = $('#cmpVar');
   const logEl = $('#cmpLog');
   const normEl = $('#cmpNorm');
+  const cmpTreatLineEl = $('#cmpTreatLine');
+  if (cmpTreatLineEl) cmpTreatLineEl.checked = wantTreat;
   const setSel = $('#cmpSet');
   const kindEl = $('#cmpKind');
   const divCVEl = $('#cmpDivCV');
@@ -7203,6 +7362,7 @@ async function renderCompare(app, query) {
     if (v && v !== 'n_tumour') parts.push('var=' + enc(v));
     if (logEl.checked) parts.push('log=1');
     if (normEl.checked) parts.push('norm=1');
+    if (cmpTreatLineEl && cmpTreatLineEl.checked) parts.push('treat=1');
     const hash = '#/compare' + (parts.length ? '?' + parts.join('&') : '');
     try { history.replaceState(null, '', hash); } catch (e) { /* ignore */ }
   }
@@ -7355,6 +7515,18 @@ async function renderCompare(app, query) {
       '<button type="button" class="legend-chip cmp-legend-entry' + (hiddenSlugs.has(s.slug) ? ' off' : '') + '" data-slug="' + esc(s.slug) + '" title="' + esc(s.slug) + '"><span class="swatch" style="background:' + esc(s.color) + '"></span><span class="cmp-legend-label">' + esc(s.label || s.slug) + '</span></button>'
     ).join('');
   }
+  function compareTreatmentVlines() {
+    if (!cmpTreatLineEl || !cmpTreatLineEl.checked) return [];
+    const starts = new Map();
+    (seriesRaw || []).forEach(s => {
+      if (!s || hiddenSlugs.has(s.slug)) return;
+      const t = Number(s.treatment_start_h);
+      if (Number.isFinite(t) && t > 0 && !starts.has(t)) starts.set(t, s);
+    });
+    return Array.from(starts.keys()).sort((a, b) => a - b).map(t => ({
+      x: t, label: 'Treatment start (' + fmt(t) + ' h)', color: '#b45309'
+    }));
+  }
   function drawCompare(hoverX) {
     const v = (varSel && varSel.value) || urlVar || 'n_tumour';
     const normalize = normEl.checked;
@@ -7385,7 +7557,8 @@ async function renderCompare(app, query) {
       xLabel: 'time_h',
       yLabel: v + (normalize ? ' (per 100 founders)' : ''),
       hoverX: (hoverX === undefined ? null : hoverX),
-      logY: logEl.checked
+      logY: logEl.checked,
+      vlines: compareTreatmentVlines()
     });
     renderLegend();
     updateTitle();
@@ -7423,7 +7596,8 @@ async function renderCompare(app, query) {
       logY: logEl.checked,
       width: 1100, height: 520,
       pixelWidth: Math.round(pw), pixelHeight: Math.round(ph),
-      legend: (genOverlays.length + vis.length) > 1
+      legend: (genOverlays.length + vis.length) > 1,
+      vlines: compareTreatmentVlines()
     };
     const filenameBase = sanitizeExportBase('compare-' + v + (normalize ? '-per100' : ''));
     const visEntries = vis.map(s => {
@@ -7476,6 +7650,7 @@ async function renderCompare(app, query) {
       label: String((s && s.label) || (s && s.condition) || (s && s.treatment) || (s && s.title) || (s && s.slug) || ''),
       condition: (s && s.condition) || '',
       treatment: (s && s.treatment) || '',
+      treatment_start_h: s ? s.treatment_start_h : 0,
       kind: (s && s.kind) || '',
       title: (s && s.title) || '',
       n_founders: s ? s.n_founders : undefined,
@@ -7588,6 +7763,7 @@ async function renderCompare(app, query) {
   const redrawOnly = () => { updateHash(); drawCompare(null); };
   logEl.addEventListener('change', redrawOnly);
   normEl.addEventListener('change', redrawOnly);
+  if (cmpTreatLineEl) cmpTreatLineEl.addEventListener('change', redrawOnly);
   shareBtn.addEventListener('click', async () => {
     updateHash();
     const link = location.href;
