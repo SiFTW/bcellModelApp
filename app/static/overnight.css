@@ -1186,7 +1186,7 @@ svg.sbgn-svg polygon, svg.sbgn-svg rect, svg.sbgn-svg circle, svg.sbgn-svg ellip
   stroke-width: 1.6;
   transition: fill 0.12s ease, stroke 0.12s ease, stroke-width 0.12s ease;
 }
-.sbgn-node:hover .sbgn-shape { stroke: var(--primary); fill: var(--primary-light); }
+.sbgn-svg:not(.is-highlight-pinned) .sbgn-node:hover .sbgn-shape { stroke: var(--primary); fill: var(--primary-light); }
 .sbgn-node:focus-visible .sbgn-shape { stroke: var(--focus); stroke-width: 3; }
 .sbgn-node.selected .sbgn-shape, .sbgn-node.is-selected .sbgn-shape {
   stroke: var(--primary-dark);
@@ -1242,7 +1242,7 @@ svg.sbgn-svg polygon, svg.sbgn-svg rect, svg.sbgn-svg circle, svg.sbgn-svg ellip
 
 
 /* Logical module layouts, functional zones, linking route rows */
-.sbgn-node:hover .sbgn-node-shape { filter: drop-shadow(0 2px 3px rgba(16, 24, 40, 0.14)); }
+.sbgn-svg:not(.is-highlight-pinned) .sbgn-node:hover .sbgn-node-shape { filter: drop-shadow(0 2px 3px rgba(16, 24, 40, 0.14)); }
 .sbgn-zone { pointer-events: none; }
 .sbgn-zone-label { font-family: var(--ui-sans, system-ui, sans-serif); letter-spacing: 0.01em; paint-order: stroke; stroke: #ffffff; stroke-width: 5px; stroke-linejoin: round; pointer-events: none; }
 .sbgn-hub-label {
@@ -1255,11 +1255,11 @@ svg.sbgn-svg polygon, svg.sbgn-svg rect, svg.sbgn-svg circle, svg.sbgn-svg ellip
 }
 .sbgn-route-row { cursor: pointer; outline: none; }
 .sbgn-route-row .sbgn-route-bg { fill: transparent; transition: fill 0.12s ease; }
-.sbgn-route-row:hover .sbgn-route-bg { fill: #eef4fb; }
+.sbgn-svg:not(.is-highlight-pinned) .sbgn-route-row:hover .sbgn-route-bg { fill: #eef4fb; }
 .sbgn-route-row.selected .sbgn-route-bg,
 .sbgn-route-row.is-selected .sbgn-route-bg { fill: #dce9f8; }
 .sbgn-route-row:focus-visible .sbgn-route-bg { stroke: var(--focus); stroke-width: 1.6; }
-.sbgn-edge-group:hover .sbgn-edge { opacity: 1 !important; }
+.sbgn-svg:not(.is-highlight-pinned) .sbgn-edge-group:hover .sbgn-edge { opacity: 1 !important; }
 
 /* Inbound linking reactions entering the current module from outside */
 .sbgn-inbound-node { cursor: default; }
@@ -1309,7 +1309,7 @@ svg.sbgn-svg polygon, svg.sbgn-svg rect, svg.sbgn-svg circle, svg.sbgn-svg ellip
 .sbgn-plot-note { font-size: 11.5px; line-height: 1.45; margin: 6px 0 2px; color: #64748b; }
 .sbgn-flux-formula { font-family: var(--ui-mono, monospace); font-size: 11.5px; line-height: 1.45; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 8px; margin: 4px 0 8px; overflow-wrap: anywhere; }
 .sbgn-node .sbgn-chevron { fill: none; stroke: var(--primary); stroke-width: 2; pointer-events: none; }
-.sbgn-node:hover .sbgn-chevron { stroke: var(--primary-dark); }
+.sbgn-svg:not(.is-highlight-pinned) .sbgn-node:hover .sbgn-chevron { stroke: var(--primary-dark); }
 
 /* Module (overview) nodes: larger card-like nodes with expand affordance */
 .sbgn-node.sbgn-module .sbgn-shape {
@@ -1319,7 +1319,7 @@ svg.sbgn-svg polygon, svg.sbgn-svg rect, svg.sbgn-svg circle, svg.sbgn-svg ellip
   rx: 12px;
   filter: drop-shadow(0 1px 2px rgba(16, 24, 40, 0.10));
 }
-.sbgn-node.sbgn-module:hover .sbgn-shape { fill: var(--primary-light); stroke: var(--primary-dark); stroke-width: 2.2; }
+.sbgn-svg:not(.is-highlight-pinned) .sbgn-node.sbgn-module:hover .sbgn-shape { fill: var(--primary-light); stroke: var(--primary-dark); stroke-width: 2.2; }
 .sbgn-node.sbgn-module.selected .sbgn-shape { stroke: var(--primary-dark); stroke-width: 2.6; fill: var(--primary-light); }
 .sbgn-module-title { font-size: 13px; font-weight: 700; fill: var(--primary-dark) !important; }
 .sbgn-module-sub { font-size: 10.5px; fill: var(--text-muted) !important; }
@@ -1331,7 +1331,7 @@ svg.sbgn-svg polygon, svg.sbgn-svg rect, svg.sbgn-svg circle, svg.sbgn-svg ellip
 /* SBGN process nodes (reaction squares/hubs) */
 .sbgn-process { cursor: pointer; outline: none; }
 .sbgn-process .sbgn-process-shape { fill: #ffffff; stroke: #334155; stroke-width: 1.6; rx: 3px; transition: fill 0.12s, stroke 0.12s; }
-.sbgn-process:hover .sbgn-process-shape { stroke: var(--primary); fill: var(--primary-light); }
+.sbgn-svg:not(.is-highlight-pinned) .sbgn-process:hover .sbgn-process-shape { stroke: var(--primary); fill: var(--primary-light); }
 .sbgn-process:focus-visible .sbgn-process-shape { stroke: var(--focus); stroke-width: 3; }
 .sbgn-process.selected .sbgn-process-shape { stroke: var(--primary-dark); stroke-width: 2.6; fill: var(--primary-light); }
 .sbgn-process.dimmed { opacity: 0.25; }
@@ -1353,7 +1353,7 @@ svg.sbgn-svg polygon, svg.sbgn-svg rect, svg.sbgn-svg circle, svg.sbgn-svg ellip
 .sbgn-edge.sbgn-edge--activation { stroke: #1b7a6e; }
 .sbgn-edge.sbgn-edge--input { stroke: #b07a00; stroke-dasharray: 2 3; }
 .sbgn-edge-hit { fill: none; stroke: transparent; stroke-width: 16; stroke-linecap: round; pointer-events: stroke; }
-.sbgn-edge-group:hover .sbgn-edge, .sbgn-edge-group:focus-visible .sbgn-edge { stroke: var(--primary); stroke-width: 2.6; }
+.sbgn-svg:not(.is-highlight-pinned) .sbgn-edge-group:hover .sbgn-edge, .sbgn-edge-group:focus-visible .sbgn-edge { stroke: var(--primary); stroke-width: 2.6; }
 .sbgn-edge-group:focus-visible .sbgn-edge-hit { outline: none; }
 .sbgn-edge-group.selected .sbgn-edge, .sbgn-edge-group.is-selected .sbgn-edge { stroke: var(--primary-dark); stroke-width: 2.8; }
 .sbgn-edge-group.dimmed, .sbgn-edge-group.is-dimmed { opacity: 0.22; }
@@ -1368,10 +1368,10 @@ svg.sbgn-svg polygon, svg.sbgn-svg rect, svg.sbgn-svg circle, svg.sbgn-svg ellip
   pointer-events: none;
 }
 .sbgn-edge-arrow { fill: #475569; stroke: none; pointer-events: none; }
-.sbgn-edge-group:hover .sbgn-edge-arrow, .sbgn-edge-group:focus-visible .sbgn-edge-arrow { fill: var(--primary); }
+.sbgn-svg:not(.is-highlight-pinned) .sbgn-edge-group:hover .sbgn-edge-arrow, .sbgn-edge-group:focus-visible .sbgn-edge-arrow { fill: var(--primary); }
 .sbgn-edge-group.selected .sbgn-edge-arrow { fill: var(--primary-dark); }
 .sbgn-edge-tbar { fill: #334155; stroke: none; pointer-events: none; }
-.sbgn-edge-group:hover .sbgn-edge-tbar, .sbgn-edge-group.selected .sbgn-edge-tbar { fill: var(--primary-dark); }
+.sbgn-svg:not(.is-highlight-pinned) .sbgn-edge-group:hover .sbgn-edge-tbar, .sbgn-edge-group.selected .sbgn-edge-tbar { fill: var(--primary-dark); }
 
 .sbgn-legend {
   display: flex;

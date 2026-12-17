@@ -2048,6 +2048,7 @@
         pinnedEl = el;
         pinnedType = type || '';
         hoverEl = null;
+        svg.classList.add('is-highlight-pinned');
         applyHighlight(pinnedEl, pinnedType);
       }
       function clearPinnedHighlight() {
@@ -2055,6 +2056,7 @@
         pinnedEl = null;
         pinnedType = '';
         hoverEl = null;
+        svg.classList.remove('is-highlight-pinned');
         clearHoverClassesOnly();
         svg.querySelectorAll('.selected').forEach(x => x.classList.remove('selected'));
       }
