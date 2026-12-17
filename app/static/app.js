@@ -4359,6 +4359,29 @@ async function renderRun(app, slug) {
             '<button type="button" class="small" data-cc-export="stack" data-fmt="svg">SVG</button></div></div>' +
             '<canvas id="ccStackCanvas" class="main-chart" style="width:100%;height:360px"></canvas><div id="ccStackNote" class="chart-note"></div></div>' +
         '</div>' +
+        '<div class="card cc-chart-card cc-compare-card" id="ccCompareCard"><div class="aa-head"><h3>Compare phases across regions &amp; time windows</h3><div class="aa-actions">' +
+          '<label class="field cc-inline-field"><span class="lbl">Compare phase</span><select id="ccCmpPhase"><option value="G1" selected>G1</option><option value="S">S</option><option value="G2">G2</option><option value="M">M</option><option value="total">Total cycle</option></select></label>' +
+          '<label class="field cc-inline-field"><span class="lbl">Plot type</span><select id="ccCmpPlotType"><option value="violin" selected>Violin plots</option><option value="box">Box plots</option></select></label>' +
+          '<button type="button" class="small" id="ccCmpExportCsv">Export comparison (CSV)</button>' +
+          '<button type="button" class="small" data-cc-cmp-export="png">PNG</button>' +
+          '<button type="button" class="small" data-cc-cmp-export="tiff">TIFF</button>' +
+          '<button type="button" class="small" data-cc-cmp-export="svg">SVG</button></div></div>' +
+          '<div class="toolbar cc-controls cc-cmp-controls">' +
+            '<div class="field cc-cmp-regions-field"><span class="lbl">Regions to compare</span><div id="ccCmpRegions" class="cc-check-group"></div></div>' +
+            '<div class="field cc-cmp-windows-field"><span class="lbl">Time windows to compare (h)</span><div id="ccCmpWindows" class="cc-windows-list"></div>' +
+              '<div class="btn-row cc-window-actions" style="margin:5px 0 0"><button type="button" class="small" id="ccCmpWinFull">Full timecourse</button><button type="button" class="small" id="ccCmpWinSplit2">Split 2</button><button type="button" class="small" id="ccCmpWinSplit3">Split 3</button><button type="button" class="small" id="ccCmpWinSplit4">Split 4</button><button type="button" class="small" id="ccCmpWinAdd">+ Add window</button></div></div>' +
+            '<button type="button" class="small primary" id="ccCmpApply">Compare selected</button>' +
+          '</div>' +
+          '<div id="ccCmpStatus" class="status-box" style="display:none"></div>' +
+          '<div id="ccCmpBody" class="hidden-section">' +
+            '<div id="ccCmpNote" class="chart-note"></div>' +
+            '<div class="cc-grid cc-cmp-grid">' +
+              '<div class="cc-panel"><div class="cc-panel-head"><h4 class="cc-panel-title">Mean phase split by group</h4></div><canvas id="ccCmpStackCanvas" class="main-chart" style="width:100%;height:380px"></canvas></div>' +
+              '<div class="cc-panel"><div class="cc-panel-head"><h4 class="cc-panel-title" id="ccCmpPhaseTitle">Phase distribution by group</h4></div><canvas id="ccCmpPhaseCanvas" class="main-chart" style="width:100%;height:390px"></canvas></div>' +
+            '</div>' +
+            '<div id="ccCmpTableWrap" class="table-wrap"></div>' +
+          '</div>' +
+        '</div>' +
         '<div class="card cc-chart-card cc-heat-card"><div class="aa-head"><h3>Phase time-course heat map (lineage bands)</h3><div class="aa-actions">' +
           '<button type="button" class="small" data-cc-export="heat" data-fmt="png">PNG</button>' +
           '<button type="button" class="small" data-cc-export="heat" data-fmt="tiff">TIFF</button>' +
@@ -4367,7 +4390,7 @@ async function renderRun(app, slug) {
             '<canvas id="ccHeatCanvas" class="main-chart" style="width:100%;height:420px"></canvas>' +
             '<div id="ccHeatResizeHandle" class="cc-heat-resize-handle" role="separator" aria-label="Drag to resize heat map" title="Drag to resize width and height (double-click resets)"></div>' +
           '</div></div><div id="ccHeatTip" class="cc-heat-tip" style="display:none"></div></div>' +
-        '<p class="muted" style="font-size:12.5px">Phase colours: M (black), G1 (red), S (green), G2 (light green). Switching points are determined per cell from Cdh1/cycA/cycB/cycE/Mass trajectories following the Get_CC_transitions logic. Restrict the analysis by entering a timeframe and/or choosing a region drawn on the spatial plot above.</p>' +
+        '<p class="muted" style="font-size:12.5px">Phase colours: M (black), G1 (red), S (green), G2 (light green). Switching points are determined per cell from Cdh1/cycA/cycB/cycE/Mass trajectories following the Get_CC_transitions logic. Restrict the single-selection views above by entering a timeframe and/or choosing a region drawn on the spatial plot, or use the comparison card to compare multiple regions and time windows simultaneously.</p>' +
       '</div></section>' +
     '<section class="card" id="snapCard"><h2>Snapshots</h2><div id="snapStatus" class="status-box" style="display:none"></div>' +
       '<div id="snapBody" class="hidden-section">' +

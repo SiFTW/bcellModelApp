@@ -1077,6 +1077,38 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         path = u.path
         try:
+            if cellcycle_mod is not None:
+                m = re.match(r"^/api/runs/([^/]+)/cellcycle/compare$", path)
+                if m:
+                    slug = urllib.parse.unquote(m.group(1))
+                    rdir = os.path.join(RESULTS_DIR, slug)
+                    if not slug_ok(slug) or not os.path.isfile(os.path.join(rdir, "metadata.json")):
+                        return self._err(404, "unknown run")
+                    body = self._read_json(cap=2 * 1024 * 1024)
+                    selections = body.get("selections") if isinstance(body, dict) else None
+                    if not isinstance(selections, list) or not selections:
+                        return self._err(400, "selections must be a non-empty list")
+                    if len(selections) > 80:
+                        return self._err(400, "too many comparison groups (maximum 80)")
+                    cleaned = []
+                    for idx, sel in enumerate(selections):
+                        if not isinstance(sel, dict):
+                            return self._err(400, "each selection must be an object")
+                        region = sel.get("region")
+                        if region is not None and not isinstance(region, dict):
+                            return self._err(400, "invalid region specification")
+                        cleaned.append({
+                            "key": str(sel.get("key") or ("group-%d" % (idx + 1))),
+                            "label": str(sel.get("label") or ""),
+                            "t0": sel.get("t0"),
+                            "t1": sel.get("t1"),
+                            "region": region,
+                        })
+                    try:
+                        out = cellcycle_mod.analyze_spatial_selections(rdir, slug=slug, selections=cleaned)
+                    except Exception as e:  # noqa: BLE001
+                        return self._err(500, "cell-cycle comparison failed: " + str(e))
+                    return self._json(out)
             if model_graph_mod is not None:
                 m = re.match(r"^/api/models/([^/]+)/drafts$", path)
                 if m and path.endswith("/drafts"):

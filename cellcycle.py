@@ -21,8 +21,15 @@ import json
 import math
 import os
 import tempfile
+import threading
 
 CYCLE_MARKERS = ("Cdh1", "cycA", "cycB", "cycE", "Mass")
+
+# Parsed base-analysis cache: results can be re-filtered by many regions/time windows
+# without re-reading the large snapshots.csv each time.
+_BASE_CACHE = {}
+_BASE_CACHE_LOCK = threading.Lock()
+_BASE_CACHE_MAX = 4
 PHASES = ("G1", "S", "G2", "M")
 
 # Last-resort reference medians (hours) from the WT trajectory in the Norris notebook
@@ -788,47 +795,64 @@ def _cell_phase_bounds(c):
 
 
 # ------------------------------------------------------------------ main API
-def analyze_spatial_result(result_dir, slug=None, t0=None, t1=None, region=None):
-    """Analyse one spatial result directory and return a JSON-serialisable dict.
+def _file_sig(path):
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (0, 0)
 
-    See module docstring for the phase-transition rules.  The returned dictionary always
-    contains: available, reason, slug, duration_h, cells, singles, summary, frames,
-    heatmap_cells, columns_present, missing_columns, warnings.
+
+def _base_error(reason, slug, columns_present=None, missing=None):
+    return {
+        "ok": False,
+        "reason": reason,
+        "slug": slug,
+        "columns_present": columns_present or [],
+        "missing_columns": missing or [],
+    }
+
+
+def _load_base_analysis(result_dir, slug=None):
+    """Load a spatial result and compute all unfiltered cell-cycle timings once.
+
+    The result is cached against snapshots/events/metadata file signatures so the
+    comparison endpoint can evaluate many region/time-window selections cheaply.
     """
     result_dir = os.fspath(result_dir) if result_dir is not None else ""
     if slug is None:
         slug = os.path.basename(os.path.normpath(result_dir)) if result_dir else None
-
     if not result_dir or not os.path.isdir(result_dir):
-        return _empty_result(
-            "result directory not found: %s" % (result_dir,),
-            slug,
-        )
-
+        return _base_error("result directory not found: %s" % (result_dir,), slug)
     snap_path = os.path.join(result_dir, "snapshots.csv")
     if not os.path.isfile(snap_path):
-        return _empty_result("snapshots.csv not found in result directory", slug)
-
-    warnings = []
+        return _base_error("snapshots.csv not found in result directory", slug)
+    meta_path = os.path.join(result_dir, "metadata.json")
+    ev_path = os.path.join(result_dir, "events.csv")
+    cache_key = (os.path.realpath(result_dir), _file_sig(snap_path), _file_sig(ev_path), _file_sig(meta_path))
+    with _BASE_CACHE_LOCK:
+        cached = _BASE_CACHE.get(cache_key)
+    if cached is not None:
+        out = dict(cached)
+        out["slug"] = slug
+        return out
 
     meta = {}
-    meta_path = os.path.join(result_dir, "metadata.json")
     if os.path.isfile(meta_path):
         try:
             with open(meta_path, encoding="utf-8") as f:
                 meta = json.load(f)
         except Exception:
             meta = {}
-
+    warnings = []
     snap = _load_snapshots(snap_path)
     if not snap.get("ok"):
-        out = _empty_result(
+        return _base_error(
             snap.get("reason", "snapshots.csv could not be read"),
             slug,
             columns_present=snap.get("columns_present"),
             missing=snap.get("missing_columns"),
         )
-        return out
 
     columns_present = snap["columns_present"]
     snapshots_by_id = snap["snapshots_by_id"]
@@ -988,13 +1012,40 @@ def analyze_spatial_result(result_dir, slug=None, t0=None, t1=None, region=None)
     cells.sort(key=lambda c: (c["founder"], c["birth_h"], c["id"]))
     n_cells_all = len(cells)
 
-    # ---- effective timeframe / spatial-region filtering --------------------
-    has_tf = (t0 is not None or t1 is not None)
     duration = _finite_float(meta.get("duration_h"))
     if duration is None or duration <= 0:
         candidates = [float(t) for t in cells_by_time]
         candidates.extend(c["end_h"] for c in cells)
         duration = max(candidates) if candidates else 0.0
+    base = {
+        "ok": True,
+        "slug": slug,
+        "meta": meta,
+        "warnings": warnings,
+        "columns_present": columns_present,
+        "missing_columns": [],
+        "duration": float(duration),
+        "medians": medians,
+        "cells": cells,
+        "positions_by_id": positions_by_id,
+        "cells_by_time": cells_by_time,
+        "step_by_time": step_by_time,
+    }
+    with _BASE_CACHE_LOCK:
+        if len(_BASE_CACHE) >= _BASE_CACHE_MAX:
+            for k in list(_BASE_CACHE.keys())[:max(1, len(_BASE_CACHE) - _BASE_CACHE_MAX + 1)]:
+                _BASE_CACHE.pop(k, None)
+        _BASE_CACHE[cache_key] = base
+    return base
+
+
+def _filter_cells_for_selection(base, t0=None, t1=None, region=None):
+    """Apply timeframe clipping and spatial-region membership to base cell timings."""
+    cells = list(base.get("cells") or [])
+    positions_by_id = base.get("positions_by_id") or {}
+    duration = float(base.get("duration") or 0.0)
+    warnings = []
+    has_tf = (t0 is not None or t1 is not None)
     tf_from = _finite_float(t0) if t0 is not None else 0.0
     if tf_from is None:
         tf_from = 0.0
@@ -1056,13 +1107,22 @@ def analyze_spatial_result(result_dir, slug=None, t0=None, t1=None, region=None)
             % (
                 ("timeframe %.2f–%.2f h" % (tf_from, tf_to)) if has_tf else "the full timeframe",
                 " and the selected region" if region_applied else "",
-                len(cells), n_cells_all,
+                len(cells), len(base.get("cells") or []),
             )
         )
     cells.sort(key=lambda c: (c["founder"], c["birth_h"], c["id"]))
-    cell_by_id = {c["id"]: c for c in cells}
+    return {
+        "cells": cells,
+        "has_tf": bool(has_tf),
+        "tf_from": float(tf_from),
+        "tf_to": float(tf_to),
+        "region_applied": bool(region_applied),
+        "n_cells_all": len(base.get("cells") or []),
+        "warnings": warnings,
+    }
 
-    # ---- summary over complete cells only
+
+def _summary_for_cells(cells, medians):
     summary = {}
     for p in PHASES:
         summary[p] = _stats([c["phases"][p] for c in cells if c["complete"]])
@@ -1078,7 +1138,41 @@ def analyze_spatial_result(result_dir, slug=None, t0=None, t1=None, region=None)
         if c["complete"]:
             d["n_complete"] += 1
     summary["by_founder"] = by_founder
-    summary["median_phase_h"] = dict(medians)
+    summary["median_phase_h"] = dict(medians or {})
+    return summary
+
+
+def analyze_spatial_result(result_dir, slug=None, t0=None, t1=None, region=None):
+    """Analyse one spatial result directory and return a JSON-serialisable dict.
+
+    See module docstring for the phase-transition rules.  The returned dictionary always
+    contains: available, reason, slug, duration_h, cells, singles, summary, frames,
+    heatmap_cells, columns_present, missing_columns, warnings.
+    """
+    base = _load_base_analysis(result_dir, slug)
+    if not base.get("ok"):
+        return _empty_result(
+            base.get("reason", "result unavailable"),
+            slug,
+            columns_present=base.get("columns_present"),
+            missing=base.get("missing_columns"),
+        )
+    warnings = list(base.get("warnings") or [])
+    sel = _filter_cells_for_selection(base, t0=t0, t1=t1, region=region)
+    warnings.extend(sel["warnings"])
+    cells = sel["cells"]
+    has_tf = sel["has_tf"]
+    tf_from = sel["tf_from"]
+    tf_to = sel["tf_to"]
+    region_applied = sel["region_applied"]
+    n_cells_all = sel["n_cells_all"]
+    duration = base["duration"]
+    medians = base["medians"]
+    columns_present = base["columns_present"]
+    cells_by_time = base["cells_by_time"]
+    step_by_time = base["step_by_time"]
+    summary = _summary_for_cells(cells, medians)
+    cell_by_id = {c["id"]: c for c in cells}
 
     # ---- per-snapshot phase count frames (retained for API/backward compatibility)
     times = sorted(cells_by_time.keys())
@@ -1179,6 +1273,68 @@ def analyze_spatial_result(result_dir, slug=None, t0=None, t1=None, region=None)
         },
         "n_cells_all": n_cells_all,
         "region_applied": bool(region_applied),
+    }
+
+
+
+def analyze_spatial_selections(result_dir, slug=None, selections=None):
+    """Analyse multiple region/time-window selections from one parsed snapshot table.
+
+    Returns per-group lightweight cell timings and summaries for the frontend
+    comparison charts.
+    """
+    base = _load_base_analysis(result_dir, slug)
+    if not base.get("ok"):
+        return {
+            "available": False,
+            "reason": base.get("reason", "result unavailable"),
+            "slug": slug,
+            "duration_h": None,
+            "columns_present": base.get("columns_present") or [],
+            "missing_columns": base.get("missing_columns") or [],
+            "warnings": [],
+            "groups": [],
+        }
+    keep_fields = ("id", "founder", "gen", "parent", "birth_h", "end_h", "complete",
+                   "divided", "death_cause", "estimated", "cycle_h", "phases", "transitions",
+                   "windowed", "window_start_h", "window_end_h", "complete_original")
+    groups_out = []
+    for sel in selections or []:
+        if not isinstance(sel, dict):
+            continue
+        region = sel.get("region") if isinstance(sel.get("region"), dict) else None
+        t0 = sel.get("t0")
+        t1 = sel.get("t1")
+        filtered = _filter_cells_for_selection(base, t0=t0, t1=t1, region=region)
+        cells_trimmed = []
+        for c in filtered["cells"]:
+            cells_trimmed.append({k: c.get(k) for k in keep_fields if k in c})
+        groups_out.append({
+            "key": str(sel.get("key") or ""),
+            "label": str(sel.get("label") or ""),
+            "region_applied": filtered["region_applied"],
+            "t0": filtered["tf_from"] if sel.get("t0") is not None else None,
+            "t1": filtered["tf_to"] if sel.get("t1") is not None else None,
+            "timeframe": {
+                "from_h": filtered["tf_from"],
+                "to_h": filtered["tf_to"],
+                "filtered": filtered["has_tf"],
+                "region_applied": filtered["region_applied"],
+            },
+            "n_cells_all": filtered["n_cells_all"],
+            "cells": cells_trimmed,
+            "summary": _summary_for_cells(filtered["cells"], base["medians"]),
+            "warnings": filtered["warnings"],
+        })
+    return {
+        "available": True,
+        "reason": None,
+        "slug": slug,
+        "duration_h": float(base["duration"]),
+        "columns_present": base["columns_present"],
+        "missing_columns": [],
+        "warnings": list(base.get("warnings") or []),
+        "groups": groups_out,
     }
 
 

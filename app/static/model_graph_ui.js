@@ -452,8 +452,79 @@
 
     /* ---------------- Google-Maps-style pan / zoom map behaviour ---------------- */
     function clampScale(v) { return Math.max(MIN_SCALE, Math.min(MAX_SCALE, v)); }
+    /* Semantic zoom: the camera scales the SVG viewport geometry (spreading nodes and
+       lines apart), while nodes, text, arrowheads and stroke widths keep a constant
+       screen size so zoomed-in diagrams become clearer rather than just larger. */
+    function applySemanticZoom() {
+      const svg = stage ? stage.querySelector('#sbgnSvg') : null;
+      if (!svg) return;
+      const s = Math.max(1e-6, Number(state.scale) || 1);
+      const inv = 1 / s;
+      const nearOne = Math.abs(inv - 1) < 1e-6;
+      const around = (cx, cy) => 'translate(' + cx.toFixed(4) + ' ' + cy.toFixed(4) + ') scale(' + inv.toFixed(6) + ') translate(' + (-cx).toFixed(4) + ' ' + (-cy).toFixed(4) + ')';
+      function shapeCenter(primary, fallbackEl) {
+        if (primary) {
+          const tag = String(primary.tagName || '').toLowerCase();
+          if (tag === 'rect') {
+            const x = parseFloat(primary.getAttribute('x')) || 0;
+            const y = parseFloat(primary.getAttribute('y')) || 0;
+            const w = parseFloat(primary.getAttribute('width')) || 0;
+            const h = parseFloat(primary.getAttribute('height')) || 0;
+            return { cx: x + w / 2, cy: y + h / 2 };
+          }
+          try {
+            const bb = primary.getBBox();
+            if (bb && (bb.width || bb.height)) return { cx: bb.x + bb.width / 2, cy: bb.y + bb.height / 2 };
+          } catch (err) { /* ignore */ }
+        }
+        try {
+          const bb = fallbackEl.getBBox();
+          if (bb) return { cx: bb.x + bb.width / 2, cy: bb.y + bb.height / 2 };
+        } catch (err) { /* ignore */ }
+        return { cx: 0, cy: 0 };
+      }
+      svg.querySelectorAll('.sbgn-node, .sbgn-process, .sbgn-inbound-node').forEach(nodeEl => {
+        if (!nodeEl._sbgnSemanticAnchor || nodeEl._sbgnSemanticSvg !== svg) {
+          const shape = nodeEl.querySelector('.sbgn-node-shape, .sbgn-process-shape, .sbgn-inbound-box');
+          nodeEl._sbgnSemanticAnchor = shapeCenter(shape, nodeEl);
+          nodeEl._sbgnSemanticSvg = svg;
+        }
+        const a = nodeEl._sbgnSemanticAnchor;
+        if (nearOne) nodeEl.removeAttribute('transform');
+        else nodeEl.setAttribute('transform', around(a.cx, a.cy));
+      });
+      svg.querySelectorAll('text').forEach(t => {
+        if (t.closest('.sbgn-node, .sbgn-process, .sbgn-inbound-node')) return;
+        if (!t._sbgnSemanticAnchor) {
+          t._sbgnSemanticAnchor = {
+            x: parseFloat(t.getAttribute('x')) || 0,
+            y: parseFloat(t.getAttribute('y')) || 0
+          };
+        }
+        const a = t._sbgnSemanticAnchor;
+        if (nearOne) t.removeAttribute('transform');
+        else t.setAttribute('transform', around(a.x, a.y));
+      });
+      svg.querySelectorAll('polygon').forEach(pg => {
+        if (pg.closest('.sbgn-node, .sbgn-process, .sbgn-inbound-node')) return;
+        if (!pg._sbgnSemanticAnchor) {
+          const pts = String(pg.getAttribute('points') || '').trim().split(/\s+/).map(p => p.split(',').map(Number));
+          if (!pts.length || !Number.isFinite(pts[0][0]) || !Number.isFinite(pts[0][1])) return;
+          pg._sbgnSemanticAnchor = { x: pts[0][0], y: pts[0][1] };
+        }
+        const a = pg._sbgnSemanticAnchor;
+        if (nearOne) pg.removeAttribute('transform');
+        else pg.setAttribute('transform', around(a.x, a.y));
+      });
+    }
     function applyTransform() {
-      if (stage) stage.style.transform = 'translate3d(' + state.tx.toFixed(2) + 'px,' + state.ty.toFixed(2) + 'px,0) scale(' + state.scale.toFixed(4) + ')';
+      if (stage) stage.style.transform = 'none';
+      const svg = stage ? stage.querySelector('#sbgnSvg') : null;
+      const viewport = svg ? svg.querySelector('#sbgnViewport') : null;
+      if (viewport) {
+        viewport.setAttribute('transform', 'translate(' + state.tx.toFixed(2) + ' ' + state.ty.toFixed(2) + ') scale(' + state.scale.toFixed(4) + ')');
+      }
+      applySemanticZoom();
       const zl = el('#sbgnZoomLabel'); if (zl) zl.textContent = Math.round(state.scale * 100) + '%';
     }
     function zoomAt(clientX, clientY, factor) {

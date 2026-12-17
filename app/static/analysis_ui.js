@@ -451,6 +451,9 @@
       heatWidth: (storedHeatSize && Number.isFinite(Number(storedHeatSize.w))) ? clamp(Number(storedHeatSize.w), 320, 2400) : null,
       heatHeight: (storedHeatSize && Number.isFinite(Number(storedHeatSize.h))) ? clamp(Number(storedHeatSize.h), 200, 2400) : null,
       heatTotalUnits: 1,
+      cmpRegions: null, cmpKnownRegionIds: [], cmpAutoRegions: true,
+      cmpWindows: null, cmpPhase: 'G1', cmpPlotType: 'violin',
+      cmpSeq: 0, cmpEntries: [], cmpSelections: [], cmpGroups: [], cmpPhaseOpts: null,
       seq: 0, loading: false
     };
     function setBodyMsg(txt, kind) { setStatus(statusEl, txt, kind || ''); }
@@ -535,6 +538,302 @@
     }
     function cellLabel(c) {
       return 'Cell ' + c.id + (c.founder !== undefined ? ' (F' + c.founder + (c.gen !== undefined ? ', G' + c.gen : '') + ')' : '') + (c.complete === true ? '' : ' [partial/estimated]');
+    }
+
+    /* ---------------- compare regions × time windows ---------------- */
+    function cmpHourLabel(v) {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return '—';
+      return String(Math.round(n * 100) / 100);
+    }
+    function cmpTruncate(str, n) {
+      const s = String(str || '');
+      return s.length > n ? s.slice(0, n - 1) + '…' : s;
+    }
+    function cmpTotalDuration() {
+      const d = state.data;
+      const v = d ? Number(d.duration_h) : NaN;
+      return Number.isFinite(v) && v > 0 ? v : 0;
+    }
+    function ensureCmpWindows() {
+      if (Array.isArray(state.cmpWindows) && state.cmpWindows.length) return;
+      const total = cmpTotalDuration();
+      if (total > 0) state.cmpWindows = [{ from: 0, to: Math.round(total * 50) / 100 }, { from: Math.round(total * 50) / 100, to: total }];
+      else state.cmpWindows = [{ from: 0, to: 1 }];
+    }
+    function renderCmpWindows() {
+      const host = $('#ccCmpWindows');
+      if (!host) return;
+      ensureCmpWindows();
+      host.innerHTML = state.cmpWindows.map((w, i) =>
+        '<div class="cc-window-row" data-win-idx="' + i + '">' +
+          '<input type="number" step="any" class="cc-win-from" value="' + esc(cmpHourLabel(w.from)) + '" aria-label="Time window ' + (i + 1) + ' start (h)">' +
+          '<span>–</span>' +
+          '<input type="number" step="any" class="cc-win-to" value="' + esc(cmpHourLabel(w.to)) + '" aria-label="Time window ' + (i + 1) + ' end (h)">' +
+          '<button type="button" class="small region-del cc-win-del" data-win-idx="' + i + '" title="Remove time window" aria-label="Remove time window">×</button>' +
+        '</div>').join('');
+    }
+    function syncCmpWindowsFromDom() {
+      const host = $('#ccCmpWindows');
+      if (!host) return;
+      ensureCmpWindows();
+      host.querySelectorAll('.cc-window-row').forEach(row => {
+        const idx = Number(row.getAttribute('data-win-idx'));
+        if (!Number.isFinite(idx) || !state.cmpWindows[idx]) return;
+        const fEl = row.querySelector('.cc-win-from'), tEl = row.querySelector('.cc-win-to');
+        const fv = fEl ? parseFloat(fEl.value) : NaN;
+        const tv = tEl ? parseFloat(tEl.value) : NaN;
+        if (Number.isFinite(fv)) state.cmpWindows[idx].from = fv;
+        if (Number.isFinite(tv)) state.cmpWindows[idx].to = tv;
+      });
+    }
+    function renderCmpRegions() {
+      const host = $('#ccCmpRegions');
+      if (!host) return;
+      const regs = opts.getRegions ? opts.getRegions() : [];
+      const selected = Array.isArray(state.cmpRegions) ? state.cmpRegions.map(String) : [];
+      const items = [{ id: '__all', label: 'Whole field (all cells)', color: '#64748b' }].concat(regs.map(r => ({
+        id: String(r.id),
+        label: r.label + (r.shape && r.shape.type ? ' (' + r.shape.type + ')' : ''),
+        color: r.color || '#4c78a8'
+      })));
+      host.innerHTML = items.map(it =>
+        '<label class="cc-check-item"><input type="checkbox" data-cmp-region="' + esc(it.id) + '"' + (selected.indexOf(it.id) !== -1 ? ' checked' : '') + '>' +
+        '<span class="cc-check-swatch" style="background:' + esc(it.color) + '"></span>' + esc(it.label) + '</label>').join('') +
+        (regs.length ? '' : '<span class="muted cc-check-hint">Draw regions in the Snapshots panel to add them here.</span>');
+    }
+    function updateCompareRegionOptions() {
+      const regs = opts.getRegions ? opts.getRegions() : [];
+      const ids = regs.map(r => String(r.id));
+      if (state.cmpRegions === null) {
+        state.cmpRegions = ids.length ? ids.slice() : ['__all'];
+      } else {
+        const prev = state.cmpKnownRegionIds || [];
+        const added = ids.filter(id => prev.indexOf(id) === -1);
+        if (added.length && state.cmpAutoRegions !== false) {
+          if (prev.length === 0 && state.cmpRegions.length === 1 && state.cmpRegions[0] === '__all') state.cmpRegions = added.slice();
+          else state.cmpRegions = state.cmpRegions.concat(added);
+        }
+        state.cmpRegions = state.cmpRegions.filter(id => id === '__all' || ids.indexOf(id) !== -1);
+        if (!state.cmpRegions.length && ids.length) state.cmpRegions = ids.slice();
+      }
+      state.cmpKnownRegionIds = ids;
+      renderCmpRegions();
+    }
+    function cmpGroupColor(i) {
+      const palette = ['#2f6fb0', '#d64545', '#2f9e5f', '#8b6bb8', '#d9822b', '#0e7490', '#b45309', '#be185d', '#4d7c0f', '#7c3aed', '#0369a1', '#a21caf'];
+      return palette[i % palette.length];
+    }
+    function cmpChartLabelParts(entry, meta) {
+      const tf = entry.timeframe || {};
+      const region = meta && meta.regionLabel
+        ? (meta.regionId === '__all' ? 'All cells' : meta.regionLabel)
+        : (entry.region_applied ? 'Region' : 'All cells');
+      const winRaw = meta && meta.windowLabel
+        ? meta.windowLabel
+        : (tf.from_h !== undefined ? cmpHourLabel(tf.from_h) + '–' + cmpHourLabel(tf.to_h) + ' h' : '');
+      const win = winRaw.replace(/\s*h$/, 'h').replace(/\s*–\s*/, '–');
+      return { region: region, window: win };
+    }
+    function buildCmpSelections() {
+      syncCmpWindowsFromDom();
+      const regs = opts.getRegions ? opts.getRegions() : [];
+      const selectedRegions = [];
+      (state.cmpRegions || []).forEach(id => {
+        if (id === '__all') {
+          if (!selectedRegions.some(r => r.id === '__all')) selectedRegions.push({ id: '__all', label: 'Whole field', spec: null });
+          return;
+        }
+        const r = regs.find(x => String(x.id) === String(id));
+        if (!r) return;
+        const spec = opts.getRegionSpec ? opts.getRegionSpec(r.id) : null;
+        selectedRegions.push({ id: String(r.id), label: r.label, spec: spec || null });
+      });
+      const wins = [];
+      (state.cmpWindows || []).forEach((w, i) => {
+        let from = Number(w.from), to = Number(w.to);
+        if (!Number.isFinite(from) || !Number.isFinite(to)) return;
+        if (to < from) { const tmp = from; from = to; to = tmp; }
+        if (!(to > from)) return;
+        wins.push({ index: i + 1, from: from, to: to, label: cmpHourLabel(from) + '–' + cmpHourLabel(to) + ' h' });
+      });
+      if (!selectedRegions.length) return { error: 'Select at least one region (or Whole field).' };
+      if (!wins.length) return { error: 'Add at least one time window with an end later than its start.' };
+      const totalGroups = selectedRegions.length * wins.length;
+      if (totalGroups > 48) return { error: 'Too many region × time-window groups (' + totalGroups + '). Please select at most 48 combinations.' };
+      const selections = [];
+      selectedRegions.forEach(reg => {
+        wins.forEach(w => {
+          selections.push({
+            key: reg.id + '|' + cmpHourLabel(w.from) + '-' + cmpHourLabel(w.to),
+            label: reg.label + ' · ' + w.label,
+            regionLabel: reg.label,
+            windowLabel: w.label,
+            t0: w.from,
+            t1: w.to,
+            region: reg.spec,
+            regionId: reg.id
+          });
+        });
+      });
+      return { selections: selections };
+    }
+    function cmpStatStr(vals) {
+      const v = (vals || []).map(Number).filter(x => Number.isFinite(x));
+      if (!v.length) return '—';
+      const mean = v.reduce((a, b) => a + b, 0) / v.length;
+      const sd = v.length > 1 ? Math.sqrt(v.reduce((a, x) => a + (x - mean) * (x - mean), 0) / (v.length - 1)) : 0;
+      return fmt(mean, 2) + ' ± ' + fmt(sd, 2);
+    }
+    function renderCompare() {
+      const bodyEl = $('#ccCmpBody');
+      const statusEl = $('#ccCmpStatus');
+      const entries = state.cmpEntries || [];
+      if (!bodyEl) return;
+      if (!entries.length) { bodyEl.classList.add('hidden-section'); return; }
+      bodyEl.classList.remove('hidden-section');
+      const metaByKey = new Map((state.cmpSelections || []).map(sel => [String(sel.key), sel]));
+      const timedByEntry = entries.map(e => ccCompleteCells(e.cells || []));
+      const anyTimed = timedByEntry.some(list => list.length > 0);
+      // Stacked mean phase durations per group
+      const stackCanvas = $('#ccCmpStackCanvas');
+      if (stackCanvas) {
+        const bars = entries.map((e, i) => {
+          const timed = timedByEntry[i];
+          const seg = {};
+          CC_PHASES.forEach(ph => {
+            seg[ph] = timed.length ? timed.reduce((sum, c) => sum + Number((c.phases || {})[ph] || 0), 0) / timed.length : 0;
+          });
+          const meta = metaByKey.get(String(e.key));
+          const parts = cmpChartLabelParts(e, meta);
+          const lbl = parts.region + ' ' + parts.window;
+          return {
+            label: cmpTruncate(lbl, 17),
+            sub: 'n=' + timed.length,
+            segments: seg,
+            total: CC_PHASES.reduce((sum, ph) => sum + seg[ph], 0),
+            mean: true
+          };
+        });
+        const setup = ccCanvasSetup(stackCanvas, 380);
+        if (setup) ccDrawStack(setup.ctx, setup.W, setup.H, { bars: bars }, { title: 'Mean phase split by region & time window' });
+      }
+      // Distribution of selected phase across groups
+      const phaseKey = state.cmpPhase === 'total' ? 'total' : (CC_PHASES.indexOf(state.cmpPhase) !== -1 ? state.cmpPhase : 'G1');
+      const plotType = state.cmpPlotType === 'box' ? 'box' : 'violin';
+      const groups = entries.map((e, i) => {
+        const timed = timedByEntry[i];
+        const values = timed.map(c => phaseKey === 'total' ? Number(c.cycle_h) : Number((c.phases || {})[phaseKey]))
+          .filter(v => Number.isFinite(v) && v >= 0);
+        const meta = metaByKey.get(String(e.key));
+        const parts = cmpChartLabelParts(e, meta);
+        const shortReg = parts.region === 'All cells' ? 'All' : cmpTruncate(parts.region, 10);
+        return {
+          label: shortReg + '\n' + parts.window + ' (n=' + values.length + ')',
+          color: cmpGroupColor(i),
+          values: values
+        };
+      });
+      state.cmpGroups = groups;
+      const phaseTitle = (phaseKey === 'total' ? 'Total cell-cycle time' : phaseKey + ' duration') + ' by region & time window — ' + plotType + ' plots (h)';
+      const opts2 = { plotType: plotType, title: phaseTitle };
+      state.cmpPhaseOpts = opts2;
+      const phaseTitleEl = $('#ccCmpPhaseTitle');
+      if (phaseTitleEl) phaseTitleEl.textContent = (phaseKey === 'total' ? 'Total cycle time' : phaseKey + ' duration') + ' by group (' + plotType + ' plots)';
+      const phaseCanvas = $('#ccCmpPhaseCanvas');
+      if (phaseCanvas && typeof drawRegionChartPage === 'function') drawRegionChartPage(phaseCanvas, groups, opts2);
+      const noteEl = $('#ccCmpNote');
+      if (noteEl) {
+        const metas = state.cmpSelections || [];
+        const regionCount = new Set(metas.map(m => m.regionId)).size;
+        const windowCount = new Set(metas.map(m => m.windowLabel)).size;
+        const totalCells = entries.reduce((sum, e) => sum + (e.cells || []).length, 0);
+        const complete = entries.reduce((sum, e) => sum + (e.cells || []).filter(c => c.complete === true).length, 0);
+        noteEl.textContent = regionCount + ' region' + (regionCount === 1 ? '' : 's') + ' × ' + windowCount + ' time window' + (windowCount === 1 ? '' : 's') +
+          ' = ' + entries.length + ' group' + (entries.length === 1 ? '' : 's') + ' · ' + totalCells + ' cell entries (' + complete + ' complete cycles)' +
+          ' · phases are clipped to each time window and region membership is evaluated within that window.';
+      }
+      const tableEl = $('#ccCmpTableWrap');
+      if (tableEl) {
+        let html = '<table class="data cmp-cc-table"><thead><tr><th>Region</th><th>Time window</th><th class="num">Cells</th><th class="num">Complete</th><th class="num">Total cycle (h)</th><th class="num">G1 (h)</th><th class="num">S (h)</th><th class="num">G2 (h)</th><th class="num">M (h)</th></tr></thead><tbody>';
+        entries.forEach((e, i) => {
+          const timed = timedByEntry[i];
+          const meta = metaByKey.get(String(e.key)) || {};
+          const cells = e.cells || [];
+          const totalVals = timed.map(c => Number(c.cycle_h)).filter(v => Number.isFinite(v) && v >= 0);
+          const regLabel = meta.regionLabel || (e.region_applied ? 'Selected region' : 'Whole field');
+          const tf = e.timeframe || {};
+          const winLabel = meta.windowLabel || (tf.from_h !== undefined ? cmpHourLabel(tf.from_h) + '–' + cmpHourLabel(tf.to_h) + ' h' : '');
+          html += '<tr><td><strong>' + esc(regLabel) + '</strong></td><td>' + esc(winLabel) + '</td>' +
+            '<td class="num">' + cells.length + '</td><td class="num">' + cells.filter(c => c.complete === true).length + '</td>' +
+            '<td class="num">' + cmpStatStr(totalVals) + '</td>' +
+            CC_PHASES.map(ph => '<td class="num">' + cmpStatStr(timed.map(c => (c.phases || {})[ph])) + '</td>').join('') + '</tr>';
+        });
+        html += '</tbody></table>';
+        tableEl.innerHTML = html;
+      }
+      if (!anyTimed) {
+        if (statusEl) setStatus(statusEl, 'No timed cells matched the selected region / time-window groups.', 'info');
+      } else if (statusEl) setStatus(statusEl, '', '');
+    }
+    async function runCompare() {
+      const statusEl = $('#ccCmpStatus'), bodyEl = $('#ccCmpBody');
+      if (!state.data || !state.data.available) {
+        if (bodyEl) bodyEl.classList.add('hidden-section');
+        return;
+      }
+      const built = buildCmpSelections();
+      if (built.error) {
+        state.cmpEntries = [];
+        if (statusEl) setStatus(statusEl, built.error, 'info');
+        if (bodyEl) bodyEl.classList.add('hidden-section');
+        return;
+      }
+      const selections = built.selections;
+      const seq = ++state.cmpSeq;
+      state.cmpSelections = selections;
+      if (statusEl) setStatus(statusEl, 'Comparing ' + selections.length + ' region/time-window group' + (selections.length === 1 ? '' : 's') + '…', 'info');
+      try {
+        const res = await fetchJSON('/api/runs/' + encodeURIComponent(slug) + '/cellcycle/compare', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            selections: selections.map(sel => ({ key: sel.key, label: sel.label, t0: sel.t0, t1: sel.t1, region: sel.region }))
+          })
+        });
+        if (seq !== state.cmpSeq) return;
+        if (!res || !res.available) {
+          state.cmpEntries = [];
+          if (bodyEl) bodyEl.classList.add('hidden-section');
+          if (statusEl) setStatus(statusEl, (res && res.reason) || 'Cell-cycle comparison is not available for this run.', 'info');
+          return;
+        }
+        state.cmpEntries = res.groups || [];
+        if (statusEl) setStatus(statusEl, '', '');
+        renderCompare();
+      } catch (err) {
+        if (seq !== state.cmpSeq) return;
+        state.cmpEntries = [];
+        if (bodyEl) bodyEl.classList.add('hidden-section');
+        if (statusEl) setStatus(statusEl, 'Could not compare cell-cycle groups: ' + (err && err.message ? err.message : err), 'error');
+      }
+    }
+    function setCmpWindowsPreset(mode) {
+      const total = cmpTotalDuration() || 1;
+      let wins = [];
+      if (mode === 'full') {
+        wins = [{ from: 0, to: total }];
+      } else {
+        const n = Number(mode) || 2;
+        for (let i = 0; i < n; i++) {
+          const a = Math.round((total * i / n) * 100) / 100;
+          const b = Math.round((total * (i + 1) / n) * 100) / 100;
+          wins.push({ from: a, to: b });
+        }
+      }
+      state.cmpWindows = wins;
+      renderCmpWindows();
+      runCompare();
     }
     function renderAll() {
       const d = state.data;
@@ -650,7 +949,11 @@
         const fromEl = $('#ccTimeFrom'), toEl = $('#ccTimeTo');
         if (fromEl && !fromEl.value) fromEl.placeholder = '0';
         if (toEl && !toEl.value) toEl.placeholder = fmt(d.duration_h || 0) + ' (end)';
+        updateCompareRegionOptions();
+        ensureCmpWindows();
+        renderCmpWindows();
         renderAll();
+        runCompare();
       } catch (err) {
         state.loading = false;
         setBodyMsg('Could not load cell-cycle analysis: ' + (err && err.message ? err.message : err), 'error');
@@ -659,11 +962,18 @@
     }
     function refreshRegions() {
       const changed = updateRegionOptions();
+      updateCompareRegionOptions();
       if (changed && state.data) return loadData();
+      if (state.data && state.data.available) {
+        ensureCmpWindows();
+        renderCmpWindows();
+        runCompare();
+      }
       return Promise.resolve();
     }
     setBodyMsg('Loading cell-cycle analysis from snapshot trajectories…', 'info');
     updateRegionOptions();
+    updateCompareRegionOptions();
     const fsel = $('#ccFounder'), csel = $('#ccCell');
     if (fsel) fsel.addEventListener('change', () => { state.founder = fsel.value; state.cell = 'all'; if (csel) csel.value = 'all'; renderAll(); });
     if (csel) csel.addEventListener('change', () => { state.cell = csel.value; renderAll(); });
@@ -810,7 +1120,115 @@
         setBodyMsg('Export failed: ' + (err && err.message ? err.message : err), 'error');
       }
     }));
-    window.addEventListener('resize', () => { if (state.data && state.data.available && document.body.contains(card)) renderAll(); }, { once: true });
+    // compare card controls
+    const cmpRegionsHost = $('#ccCmpRegions');
+    if (cmpRegionsHost) {
+      cmpRegionsHost.addEventListener('change', e => {
+        const cb = e.target && e.target.closest ? e.target.closest('input[data-cmp-region]') : null;
+        if (!cb) return;
+        state.cmpAutoRegions = false;
+        state.cmpRegions = Array.from(cmpRegionsHost.querySelectorAll('input[data-cmp-region]:checked')).map(x => x.getAttribute('data-cmp-region'));
+        runCompare();
+      });
+    }
+    const cmpWindowsHost = $('#ccCmpWindows');
+    if (cmpWindowsHost) {
+      cmpWindowsHost.addEventListener('change', () => { syncCmpWindowsFromDom(); runCompare(); });
+      cmpWindowsHost.addEventListener('keydown', e => {
+        if (e.key !== 'Enter' || !e.target || !e.target.matches || !e.target.matches('input')) return;
+        e.preventDefault();
+        syncCmpWindowsFromDom();
+        runCompare();
+      });
+      cmpWindowsHost.addEventListener('click', e => {
+        const del = e.target && e.target.closest ? e.target.closest('.cc-win-del') : null;
+        if (!del) return;
+        syncCmpWindowsFromDom();
+        const idx = Number(del.getAttribute('data-win-idx'));
+        if (Number.isFinite(idx)) state.cmpWindows.splice(idx, 1);
+        if (!state.cmpWindows.length) state.cmpWindows = [{ from: 0, to: cmpTotalDuration() || 1 }];
+        renderCmpWindows();
+        runCompare();
+      });
+    }
+    const cmpApplyBtn = $('#ccCmpApply');
+    if (cmpApplyBtn) cmpApplyBtn.addEventListener('click', () => { syncCmpWindowsFromDom(); runCompare(); });
+    [['#ccCmpWinFull', 'full'], ['#ccCmpWinSplit2', '2'], ['#ccCmpWinSplit3', '3'], ['#ccCmpWinSplit4', '4']].forEach(pair => {
+      const b = $(pair[0]);
+      if (b) b.addEventListener('click', () => setCmpWindowsPreset(pair[1]));
+    });
+    const cmpWinAdd = $('#ccCmpWinAdd');
+    if (cmpWinAdd) cmpWinAdd.addEventListener('click', () => {
+      syncCmpWindowsFromDom();
+      ensureCmpWindows();
+      const total = cmpTotalDuration() || 1;
+      const last = state.cmpWindows[state.cmpWindows.length - 1];
+      let from = last ? Number(last.to) : 0;
+      if (!Number.isFinite(from) || from >= total) from = 0;
+      state.cmpWindows.push({ from: from, to: total > from ? total : from + 1 });
+      renderCmpWindows();
+      runCompare();
+    });
+    const cmpPhaseSel = $('#ccCmpPhase');
+    if (cmpPhaseSel) {
+      cmpPhaseSel.value = state.cmpPhase;
+      cmpPhaseSel.addEventListener('change', () => {
+        state.cmpPhase = cmpPhaseSel.value === 'total' ? 'total' : (CC_PHASES.indexOf(cmpPhaseSel.value) !== -1 ? cmpPhaseSel.value : 'G1');
+        if (state.cmpEntries && state.cmpEntries.length) renderCompare();
+      });
+    }
+    const cmpPlotSel = $('#ccCmpPlotType');
+    if (cmpPlotSel) {
+      cmpPlotSel.value = state.cmpPlotType;
+      cmpPlotSel.addEventListener('change', () => {
+        state.cmpPlotType = cmpPlotSel.value === 'box' ? 'box' : 'violin';
+        if (state.cmpEntries && state.cmpEntries.length) renderCompare();
+      });
+    }
+    const cmpExportCsvBtn = $('#ccCmpExportCsv');
+    if (cmpExportCsvBtn) cmpExportCsvBtn.addEventListener('click', () => {
+      const entries = state.cmpEntries || [];
+      if (!entries.length) { setStatus($('#ccCmpStatus'), 'No comparison data to export yet.', 'info'); return; }
+      const metaByKey = new Map((state.cmpSelections || []).map(sel => [String(sel.key), sel]));
+      const lines = ['group_key,group_label,region,time_from_h,time_to_h,cell_id,founder,gen,parent,birth_h,end_h,complete,estimated,windowed,cycle_h,G1_h,S_h,G2_h,M_h,G1S_h,SG2_h,G2M_h,M_t_h'];
+      entries.forEach(e => {
+        const meta = metaByKey.get(String(e.key)) || {};
+        const tf = e.timeframe || {};
+        (e.cells || []).forEach(c => {
+          const p = c.phases || {}, tr = c.transitions || {};
+          const vals = [e.key, meta.label || e.label || '', meta.regionLabel || '', tf.from_h, tf.to_h, c.id, c.founder, c.gen, c.parent,
+            c.birth_h, c.end_h, c.complete, c.estimated, !!c.windowed, c.cycle_h, p.G1, p.S, p.G2, p.M,
+            tr.G1S_t, tr.SG2_t, tr.G2M_t, tr.M_t];
+          lines.push(vals.map(v => {
+            if (v === undefined || v === null) return '';
+            const s = String(v);
+            return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+          }).join(','));
+        });
+      });
+      const base = sanitizeExportBase('cellcycle-compare-' + slug);
+      downloadBlob(new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' }), base + '.csv');
+      setStatus($('#ccCmpStatus'), 'Exported comparison CSV: ' + base + '.csv', 'success');
+    });
+    $$('[data-cc-cmp-export]', card).forEach(btn => btn.addEventListener('click', async () => {
+      const fmtOut = btn.getAttribute('data-cc-cmp-export') || 'png';
+      const groups = state.cmpGroups || [];
+      const opts2 = state.cmpPhaseOpts || { plotType: 'violin', title: 'Phase comparison by region & time window' };
+      if (!groups.length) { setStatus($('#ccCmpStatus'), 'No comparison chart to export yet.', 'info'); return; }
+      const phaseKey = state.cmpPhase === 'total' ? 'total' : state.cmpPhase;
+      const base = sanitizeExportBase('cellcycle-compare-' + slug + '-' + phaseKey + '-' + opts2.plotType);
+      try {
+        if (fmtOut === 'png') await exportRegionPlotPNG(groups, opts2, base);
+        else if (fmtOut === 'tiff') await exportRegionPlotTIFF(groups, opts2, base);
+        else {
+          const geom = buildRegionPlotGeometry(1100, 430, groups, opts2);
+          downloadBlob(regionGeometryToSVG(geom), base + '.svg');
+        }
+      } catch (err) {
+        setStatus($('#ccCmpStatus'), 'Comparison export failed: ' + (err && err.message ? err.message : err), 'error');
+      }
+    }));
+    window.addEventListener('resize', () => { if (state.data && state.data.available && document.body.contains(card)) { renderAll(); if (state.cmpEntries && state.cmpEntries.length) renderCompare(); } }, { once: true });
     loadData();
     return { reload: loadData, refreshRegions: refreshRegions };
   };

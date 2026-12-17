@@ -1056,6 +1056,11 @@ svg.sbgn-svg {
   -webkit-user-select: none;
   font-family: inherit;
 }
+/* Keep line/stroke thickness constant while the camera zooms the layout geometry */
+svg.sbgn-svg path, svg.sbgn-svg line, svg.sbgn-svg polyline,
+svg.sbgn-svg polygon, svg.sbgn-svg rect, svg.sbgn-svg circle, svg.sbgn-svg ellipse {
+  vector-effect: non-scaling-stroke;
+}
 /* Google-Maps-style floating map controls */
 .sbgn-map-controls {
   position: absolute;
@@ -1806,6 +1811,19 @@ details.aa-evidence[open] > summary { margin-bottom: 6px; }
 .cc-inline-field { display: inline-flex; align-items: center; gap: 5px; margin: 0; min-width: 0; }
 .cc-inline-field .lbl { margin: 0; font-size: 11.5px; color: var(--text-muted); white-space: nowrap; }
 .cc-inline-field select { min-height: 28px; padding: 2px 6px; font-size: 12px; }
+.cc-compare-card { margin-top: 16px; }
+.cc-cmp-controls { align-items: flex-start; gap: 12px 18px; }
+.cc-cmp-regions-field { min-width: 250px; }
+.cc-cmp-windows-field { min-width: 260px; }
+.cc-check-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.cc-check-item { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 550; white-space: nowrap; cursor: pointer; }
+.cc-check-swatch { width: 11px; height: 11px; border-radius: 3px; display: inline-block; border: 1px solid rgba(0, 0, 0, 0.2); flex: 0 0 auto; }
+.cc-check-hint { font-size: 11.5px; white-space: normal; }
+.cc-windows-list { display: flex; flex-direction: column; gap: 4px; }
+.cc-window-row { display: flex; align-items: center; gap: 5px; }
+.cc-window-row input { width: 74px; padding: 4px 6px; min-width: 0; }
+.cc-window-actions { flex-wrap: wrap; gap: 5px; }
+.cc-cmp-grid .cc-panel { box-shadow: none; }
 .cmp-cc-table { width: 100%; font-size: 12.5px; margin: 4px 0 10px; }
 .cmp-cc-table th, .cmp-cc-table td { padding: 5px 7px; vertical-align: top; }
 .cc-tiles {
