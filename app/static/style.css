@@ -572,7 +572,8 @@ canvas.main-chart {
   display: block;
 }
 canvas.compare-chart { height: 520px; }
-canvas.main-chart.lineage-chart { height: 460px; }
+canvas.main-chart.lineage-chart { height: 460px; touch-action: none; cursor: grab; }
+canvas.main-chart.lineage-chart.lineage-dragging { cursor: grabbing; }
 @media (max-width: 720px) { canvas.main-chart.lineage-chart { height: 340px; } }
 .lineage-resize-wrap { position: relative; width: 100%; }
 .lineage-resize-wrap canvas.main-chart.lineage-chart { display: block; }

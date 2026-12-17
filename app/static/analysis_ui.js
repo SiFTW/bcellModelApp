@@ -237,11 +237,111 @@
 
   function ccHeatLayout(W, H, rows, maxT, title) {
     const legendRight = W >= 660;
-    const padL = 46, padR = legendRight ? 96 : 20, padB = 40;
+    const padL = 46, padR = legendRight ? 132 : 20, padB = 40;
     const legendY = title ? 42 : 14;
     const padT = legendRight ? (title ? 46 : 22) : (title ? 74 : 46);
     const plotW = Math.max(20, W - padL - padR), plotH = Math.max(20, H - padT - padB);
     return { padL, padR, padT, padB, plotW, plotH, maxT: Math.max(0.1, maxT), title: title || '', rows: rows || [], legendRight, legendY };
+  }
+  /* Arrange heat-map rows as a lineage tree (icicle bands):
+     each cell spans its lifetime horizontally in the vertical band inherited from its
+     mother; when it divides, daughters follow immediately in time and split that band
+     into equal-by-leaf-count thinner sub-bands.  The founder of a 3-division clone of
+     8 cells is 8 units high, daughters 4, granddaughters 2, great-granddaughters 1. */
+  function ccHeatLineageLayout(rows, cellsMeta) {
+    const metaById = new Map();
+    (cellsMeta || []).forEach(c => {
+      if (c && c.id !== undefined && c.id !== null) metaById.set(String(c.id), c);
+    });
+    const nodes = (rows || []).map(r => {
+      const m = metaById.get(String(r.id)) || {};
+      const parentRaw = (r.parent !== undefined && r.parent !== null) ? r.parent : m.parent;
+      const hasParent = parentRaw !== undefined && parentRaw !== null && parentRaw !== '' && Number(parentRaw) !== 0;
+      return Object.assign({}, r, {
+        parent: hasParent ? parentRaw : null,
+        founder: (r.founder !== undefined && r.founder !== null) ? r.founder : m.founder,
+        gen: (r.gen !== undefined && r.gen !== null) ? r.gen : m.gen
+      });
+    });
+    const byId = new Map(nodes.map(n => [String(n.id), n]));
+    const childMap = new Map();
+    const roots = [];
+    nodes.forEach(n => {
+      const pid = n.parent === null ? null : String(n.parent);
+      if (pid && pid !== String(n.id) && byId.has(pid)) {
+        if (!childMap.has(pid)) childMap.set(pid, []);
+        childMap.get(pid).push(n);
+      } else {
+        roots.push(n);
+      }
+    });
+    const sortKids = (a, b) => ((Number(a.birth_h) || 0) - (Number(b.birth_h) || 0)) || ((Number(a.id) || 0) - (Number(b.id) || 0));
+    roots.sort((a, b) => ((Number(a.founder) || 0) - (Number(b.founder) || 0)) || ((Number(a.birth_h) || 0) - (Number(b.birth_h) || 0)) || ((Number(a.id) || 0) - (Number(b.id) || 0)));
+    childMap.forEach(list => list.sort(sortKids));
+    const visiting = new Set();
+    function weight(n) {
+      if (n.weight !== undefined) return n.weight;
+      const key = String(n.id);
+      if (visiting.has(key)) return 1;
+      visiting.add(key);
+      const kids = childMap.get(key) || [];
+      let w = 0;
+      if (kids.length) kids.forEach(k => { w += weight(k); });
+      else w = 1;
+      visiting.delete(key);
+      n.weight = Math.max(1, w);
+      return n.weight;
+    }
+    roots.forEach(weight);
+    const ordered = [];
+    const placed = new Set();
+    let cursor = 0;
+    function assign(n, top) {
+      const key = String(n.id);
+      if (placed.has(key)) return top;
+      placed.add(key);
+      const kids = (childMap.get(key) || []).filter(k => !placed.has(String(k.id)));
+      n.top = top;
+      n.weight = kids.length ? kids.reduce((s, k) => s + weight(k), 0) : 1;
+      ordered.push(n);
+      let off = top;
+      kids.forEach(k => {
+        const kw = weight(k);
+        assign(k, off);
+        off += kw;
+      });
+      return off;
+    }
+    roots.forEach(r => { cursor = assign(r, cursor); });
+    nodes.forEach(n => {
+      if (!placed.has(String(n.id))) cursor = assign(n, cursor);
+    });
+    const totalUnits = Math.max(1, cursor);
+    ordered.forEach(n => { if (n.weight === undefined) n.weight = 1; n.totalUnits = totalUnits; });
+    return { rows: ordered, roots: roots, totalUnits: totalUnits };
+  }
+  function ccHeatRowGeometry(rows, plotH) {
+    const list = rows || [];
+    let hasLayout = false;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] && Number.isFinite(Number(list[i].top)) && Number.isFinite(Number(list[i].weight))) { hasLayout = true; break; }
+    }
+    let total = hasLayout ? 0 : Math.max(1, list.length);
+    if (hasLayout) {
+      list.forEach(r => { total = Math.max(total, Number(r.top) + Number(r.weight)); });
+      total = Math.max(1, total);
+    }
+    const rowH = plotH / total;
+    return {
+      hasLayout: hasLayout,
+      total: total,
+      rowH: rowH,
+      band: (r, i) => {
+        const top = hasLayout ? Number(r.top) : i;
+        const wt = hasLayout ? Math.max(1e-9, Number(r.weight)) : 1;
+        return { y0: top * rowH, y1: (top + wt) * rowH, h: wt * rowH };
+      }
+    };
   }
   function ccDrawHeat(ctx, W, H, rows, maxT, opts) {
     opts = opts || {};
@@ -252,25 +352,44 @@
     if (title) { ctx.fillStyle = '#17202a'; ctx.font = '600 ' + (W < 390 ? 11.5 : (W < 460 ? 13 : 15)) + 'px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(title, 14, 24); }
     const X = t => g.padL + (t / g.maxT) * g.plotW;
     const n = rows.length;
-    const rowH = n ? Math.max(1, g.plotH / n) : g.plotH;
-    // time grid backgrounds
+    const rg = ccHeatRowGeometry(rows, g.plotH);
     const xticks = niceTicks(0, g.maxT, 6);
+    /* everything inside the plot rectangle is clipped so thin rows can never spill below/outside the axes */
+    ctx.save();
+    ctx.beginPath(); ctx.rect(g.padL, g.padT, g.plotW, g.plotH); ctx.clip();
     ctx.font = '11px sans-serif';
     xticks.forEach(t => {
       const x = X(t);
       ctx.strokeStyle = '#eef1f5'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x, g.padT); ctx.lineTo(x, g.padT + g.plotH); ctx.stroke();
-      ctx.fillStyle = '#5d6b7a'; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText(fmtTick(t) + ' h', x, g.padT + g.plotH + 8);
     });
+    const rowBands = [];
     rows.forEach((c, i) => {
-      const y = g.padT + i * rowH;
+      const b = rg.band(c, i);
+      const y0 = g.padT + b.y0;
+      const h = Math.max(0.2, b.h);
+      let minStart = Infinity, maxEnd = -Infinity;
       (c.segments || []).forEach(seg => {
         const st = Math.max(0, Number(seg.start_h)), en = Math.min(g.maxT, Number(seg.end_h));
         if (!(en > st) || !CC_COLORS[seg.phase]) return;
         ctx.fillStyle = CC_COLORS[seg.phase];
-        ctx.fillRect(X(st), y, Math.max(0.7, X(en) - X(st)), Math.max(1, rowH + 0.4));
+        ctx.fillRect(X(st), y0, Math.max(0.35, X(en) - X(st)), h);
+        if (st < minStart) minStart = st;
+        if (en > maxEnd) maxEnd = en;
       });
+      if (maxEnd > minStart) {
+        ctx.strokeStyle = 'rgba(15,23,42,0.28)'; ctx.lineWidth = 0.6;
+        const x0 = X(minStart), w = Math.max(0.5, X(maxEnd) - x0);
+        ctx.strokeRect(x0 + 0.3, y0 + 0.3, Math.max(0.4, w - 0.6), Math.max(0.4, h - 0.6));
+      }
+      rowBands.push({ row: c, y0: y0, y1: y0 + h, h: h });
     });
+    ctx.restore();
     ctx.strokeStyle = '#8a99aa'; ctx.lineWidth = 1; ctx.strokeRect(g.padL, g.padT, g.plotW, g.plotH);
+    ctx.font = '11px sans-serif';
+    xticks.forEach(t => {
+      const x = X(t);
+      ctx.fillStyle = '#5d6b7a'; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText(fmtTick(t) + ' h', x, g.padT + g.plotH + 8);
+    });
     // legend: right column on wide canvases, dedicated row under title on narrow ones
     if (g.legendRight) {
       const lx = g.padL + g.plotW + 14;
@@ -283,6 +402,7 @@
       });
       ctx.fillStyle = '#5d6b7a'; ctx.font = '11px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
       ctx.fillText(n + ' cells', lx, ly + 6);
+      ctx.fillText(rg.total + ' leaf lanes', lx, ly + 20);
     } else {
       const step = Math.max(44, Math.min(56, (W - 2 * g.padL) / CC_PHASES.length));
       CC_PHASES.forEach((ph, i) => {
@@ -298,7 +418,7 @@
     }
     // store geometry for hover
     if (opts.canvas) {
-      opts.canvas._heatGeom = { g, rows, rowH, X, dpr };
+      opts.canvas._heatGeom = { g, rows, rowBands, rowH: rg.rowH, total: rg.total, hasLayout: rg.hasLayout, X, dpr };
     }
   }
   function ccHeatSvg(rows, maxT, title, W, H) {
@@ -306,16 +426,41 @@
     const g = ccHeatLayout(W, H, rows, maxT, title);
     const padL = g.padL, padT = g.padT, plotW = g.plotW, plotH = g.plotH;
     const X = t => padL + (t / Math.max(0.1, maxT)) * plotW;
-    const parts = ['<?xml version="1.0" encoding="UTF-8"?>', '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" font-family="sans-serif">', '<rect width="100%" height="100%" fill="#ffffff"/>'];
+    const rg = ccHeatRowGeometry(rows, plotH);
+    const n = rows.length;
+    const parts = ['<?xml version="1.0" encoding="UTF-8"?>', '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" font-family="sans-serif">',
+      '<defs><clipPath id="ccHeatPlotClip"><rect x="' + padL + '" y="' + padT + '" width="' + plotW + '" height="' + plotH + '"/></clipPath></defs>',
+      '<rect width="100%" height="100%" fill="#ffffff"/>'];
     if (title) parts.push('<text x="14" y="24" font-size="' + (W < 390 ? 11.5 : (W < 460 ? 13 : 15)) + '" font-weight="600" fill="#17202a">' + xe(title) + '</text>');
-    niceTicks(0, maxT, 6).forEach(t => { const x = X(t); parts.push('<line x1="' + fc(x) + '" y1="' + padT + '" x2="' + fc(x) + '" y2="' + (padT + plotH) + '" stroke="#eef1f5"/><text x="' + fc(x) + '" y="' + fc(padT + plotH + 20) + '" font-size="11" fill="#5d6b7a" text-anchor="middle">' + xe(fmtTick(t) + ' h') + '</text>'); });
-    const n = rows.length, rowH = n ? Math.max(1, plotH / n) : plotH;
-    rows.forEach((c, i) => { const y = padT + i * rowH; (c.segments || []).forEach(seg => { const st = Math.max(0, Number(seg.start_h)), en = Math.min(maxT, Number(seg.end_h)); if (!(en > st) || !CC_COLORS[seg.phase]) return; parts.push('<rect x="' + fc(X(st)) + '" y="' + fc(y) + '" width="' + fc(Math.max(0.7, X(en) - X(st))) + '" height="' + fc(Math.max(1, rowH + 0.4)) + '" fill="' + CC_COLORS[seg.phase] + '"/>'); }); });
+    niceTicks(0, maxT, 6).forEach(t => {
+      const x = X(t);
+      parts.push('<line x1="' + fc(x) + '" y1="' + padT + '" x2="' + fc(x) + '" y2="' + (padT + plotH) + '" stroke="#eef1f5"/>');
+      parts.push('<text x="' + fc(x) + '" y="' + fc(padT + plotH + 20) + '" font-size="11" fill="#5d6b7a" text-anchor="middle">' + xe(fmtTick(t) + ' h') + '</text>');
+    });
+    parts.push('<g clip-path="url(#ccHeatPlotClip)">');
+    rows.forEach((c, i) => {
+      const b = rg.band(c, i);
+      const y0 = padT + b.y0, h = Math.max(0.2, b.h);
+      let minStart = Infinity, maxEnd = -Infinity;
+      (c.segments || []).forEach(seg => {
+        const st = Math.max(0, Number(seg.start_h)), en = Math.min(maxT, Number(seg.end_h));
+        if (!(en > st) || !CC_COLORS[seg.phase]) return;
+        parts.push('<rect x="' + fc(X(st)) + '" y="' + fc(y0) + '" width="' + fc(Math.max(0.35, X(en) - X(st))) + '" height="' + fc(h) + '" fill="' + CC_COLORS[seg.phase] + '"/>');
+        if (st < minStart) minStart = st;
+        if (en > maxEnd) maxEnd = en;
+      });
+      if (maxEnd > minStart) {
+        const x0 = X(minStart), w = Math.max(0.5, X(maxEnd) - x0);
+        parts.push('<rect x="' + fc(x0 + 0.3) + '" y="' + fc(y0 + 0.3) + '" width="' + fc(Math.max(0.4, w - 0.6)) + '" height="' + fc(Math.max(0.4, h - 0.6)) + '" fill="none" stroke="rgba(15,23,42,0.28)" stroke-width="0.6"/>');
+      }
+    });
+    parts.push('</g>');
     parts.push('<rect x="' + padL + '" y="' + padT + '" width="' + plotW + '" height="' + plotH + '" fill="none" stroke="#8a99aa"/>');
     if (g.legendRight) {
       const lx = padL + plotW + 14; let ly = padT + 4;
       CC_PHASES.forEach(ph => { parts.push('<rect x="' + lx + '" y="' + ly + '" width="16" height="15" fill="' + CC_COLORS[ph] + '"/><text x="' + (lx + 22) + '" y="' + (ly + 12) + '" font-size="12" fill="#334155">' + ph + '</text>'); ly += 25; });
       parts.push('<text x="' + lx + '" y="' + (ly + 16) + '" font-size="11" fill="#5d6b7a">' + n + ' cells</text>');
+      parts.push('<text x="' + lx + '" y="' + (ly + 30) + '" font-size="11" fill="#5d6b7a">' + rg.total + ' leaf lanes</text>');
     } else {
       const step = Math.max(44, Math.min(56, (W - 2 * padL) / CC_PHASES.length));
       CC_PHASES.forEach((ph, i) => { const x = padL + i * step; parts.push('<rect x="' + fc(x) + '" y="' + g.legendY + '" width="12" height="12" fill="' + CC_COLORS[ph] + '"/><text x="' + fc(x + 16) + '" y="' + (g.legendY + 10) + '" font-size="11" fill="#334155">' + ph + '</text>'); });
@@ -373,9 +518,17 @@
     if (!card) return null;
     const statusEl = $('#ccStatus');
     const body = $('#ccBody');
+    let storedHeatSize = null;
+    try {
+      const rawSize = localStorage.getItem('bcellapp.ccHeatSize');
+      if (rawSize) storedHeatSize = JSON.parse(rawSize);
+    } catch (e) { /* ignore */ }
     const state = {
       data: null, cells: [], subset: [], founder: 'all', cell: 'all', frameIdx: 0,
       t0: null, t1: null, regionId: '', phasePlotType: 'violin', groups: [], stackData: null,
+      heatWidth: (storedHeatSize && Number.isFinite(Number(storedHeatSize.w))) ? clamp(Number(storedHeatSize.w), 320, 2400) : null,
+      heatHeight: (storedHeatSize && Number.isFinite(Number(storedHeatSize.h))) ? clamp(Number(storedHeatSize.h), 200, 2400) : null,
+      heatTotalUnits: 1,
       seq: 0, loading: false
     };
     function setBodyMsg(txt, kind) { setStatus(statusEl, txt, kind || ''); }
@@ -517,10 +670,13 @@
       const frames = d.frames || [];
       let maxT = 0;
       frames.forEach(f => { maxT = Math.max(maxT, Number(f.time_h) || 0); });
-      const heat = ccHeatRows(heatRowsForSubset(), frames);
+      const rawHeat = ccHeatRows(heatRowsForSubset(), frames);
+      const heatLineage = ccHeatLineageLayout(rawHeat.rows, state.cells);
+      const heat = { rows: heatLineage.rows, maxT: rawHeat.maxT, totalUnits: heatLineage.totalUnits };
       maxT = Math.max(maxT, heat.maxT, 0.1);
       state.maxT = maxT;
       state.heatRows = heat.rows;
+      state.heatTotalUnits = heat.totalUnits || 1;
       const slider = $('#ccTimeSlider');
       if (slider) {
         slider.max = String(Math.max(0, frames.length ? frames.length - 1 : 0));
@@ -539,16 +695,20 @@
         }
       }
       const heatCanvas = $('#ccHeatCanvas');
+      const heatWrap = $('#ccHeatWrap');
+      if (heatWrap) heatWrap.style.width = state.heatWidth ? (Math.round(state.heatWidth) + 'px') : '100%';
       if (heatCanvas) {
-        const rowCount = Math.max(1, heat.rows.length);
-        const cssH = clamp(rowCount * (rowCount > 120 ? 3 : 6) + 110, 260, 1600);
+        const units = Math.max(1, heat.totalUnits || 1);
+        const autoH = clamp(units * (units > 80 ? 4 : 14) + 126, 280, 1700);
+        state.heatAutoH = autoH;
+        const cssH = state.heatHeight ? clamp(Math.round(state.heatHeight), 200, 2400) : autoH;
         const setup = ccCanvasSetup(heatCanvas, cssH);
         if (setup) {
           if (!heat.rows.length) {
             setup.ctx.fillStyle = '#ffffff'; setup.ctx.fillRect(0, 0, setup.W, setup.H);
             setup.ctx.fillStyle = '#5d6b7a'; setup.ctx.font = '13px sans-serif'; setup.ctx.textAlign = 'center';
             setup.ctx.fillText('No phase trajectories available for this selection.', setup.W / 2, setup.H / 2);
-          } else ccDrawHeat(setup.ctx, setup.W, setup.H, heat.rows, maxT, { title: 'Cell-cycle phase time course (rows = individual cells)', canvas: heatCanvas, dpr: setup.dpr });
+          } else ccDrawHeat(setup.ctx, setup.W, setup.H, heat.rows, maxT, { title: 'Cell-cycle phase time course — lineage bands (parent → daughters)', canvas: heatCanvas, dpr: setup.dpr });
         }
       }
       updateFilterNote();
@@ -623,28 +783,88 @@
       phaseSel.value = state.phasePlotType;
       phaseSel.addEventListener('change', () => { state.phasePlotType = phaseSel.value === 'box' ? 'box' : 'violin'; if (state.data && state.data.available) renderAll(); });
     }
-    // heatmap hover tooltip
+    // heatmap hover tooltip (lineage bands: pick the cell whose band and lifetime contain the pointer)
     const heatCanvas = $('#ccHeatCanvas');
+    const heatWrap = $('#ccHeatWrap');
+    const heatResizeHandle = $('#ccHeatResizeHandle');
     const tip = $('#ccHeatTip');
     if (heatCanvas && tip) {
       heatCanvas.addEventListener('mousemove', e => {
         const geom = heatCanvas._heatGeom;
-        if (!geom || !geom.rows) { tip.style.display = 'none'; return; }
+        if (!geom || !geom.rows || !geom.rowBands) { tip.style.display = 'none'; return; }
         const rect = heatCanvas.getBoundingClientRect();
         const x = (e.clientX - rect.left) * (heatCanvas.width / rect.width) / geom.dpr;
         const y = (e.clientY - rect.top) * (heatCanvas.height / rect.height) / geom.dpr;
         const g = geom.g;
         if (x < g.padL || x > g.padL + g.plotW || y < g.padT || y > g.padT + g.plotH) { tip.style.display = 'none'; return; }
-        const i = clamp(Math.floor((y - g.padT) / geom.rowH), 0, geom.rows.length - 1);
-        const row = geom.rows[i];
         const tH = ((x - g.padL) / g.plotW) * g.maxT;
-        const seg = (row.segments || []).find(s => tH >= s.start_h && tH <= s.end_h);
-        tip.textContent = 'Cell ' + row.id + (row.founder !== undefined ? ' · founder ' + row.founder : '') + ' · t=' + fmt(tH, 1) + ' h' + (seg ? ' · ' + seg.phase : '');
+        let hit = null, fallback = null;
+        geom.rowBands.forEach(band => {
+          if (y < band.y0 || y > band.y1) return;
+          if (!fallback || band.h < fallback.h) fallback = band;
+          const segs = band.row.segments || [];
+          let minS = Infinity, maxE = -Infinity;
+          segs.forEach(sg => {
+            const st = Number(sg.start_h), en = Number(sg.end_h);
+            if (Number.isFinite(st) && st < minS) minS = st;
+            if (Number.isFinite(en) && en > maxE) maxE = en;
+          });
+          if (tH + 1e-6 >= minS && tH <= maxE + 1e-6) {
+            if (!hit || band.h < hit.h) hit = band;
+          }
+        });
+        const band = hit || fallback;
+        if (!band) { tip.style.display = 'none'; return; }
+        const row = band.row;
+        const seg = (row.segments || []).find(s => tH >= Number(s.start_h) && tH <= Number(s.end_h));
+        tip.textContent = 'Cell ' + row.id + (row.founder !== undefined ? ' · founder ' + row.founder : '') +
+          (row.gen !== undefined && row.gen !== null ? ' · gen ' + row.gen : '') +
+          ' · t=' + fmt(tH, 1) + ' h' + (seg ? ' · ' + seg.phase : '');
         tip.style.display = 'block';
         tip.style.left = Math.round(e.clientX + 12) + 'px';
         tip.style.top = Math.round(e.clientY + 12) + 'px';
       });
       heatCanvas.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+    }
+    // corner resize handle for the heat map (width + height, persisted; double-click resets)
+    if (heatResizeHandle && heatCanvas && heatWrap) {
+      let drag = null;
+      const applyHeatSize = (nw, nh) => {
+        state.heatWidth = Math.round(clamp(nw, 320, 2400));
+        state.heatHeight = Math.round(clamp(nh, 200, 2400));
+        if (state.data && state.data.available) renderAll();
+      };
+      const onHeatMove = e => {
+        if (!drag) return;
+        applyHeatSize(drag.startW + (e.clientX - drag.x), drag.startH + (e.clientY - drag.y));
+      };
+      const endHeatDrag = e => {
+        if (!drag) return;
+        drag = null;
+        try { if (e && e.pointerId !== undefined) heatResizeHandle.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+        window.removeEventListener('pointermove', onHeatMove);
+        window.removeEventListener('pointerup', endHeatDrag);
+        window.removeEventListener('pointercancel', endHeatDrag);
+        try { localStorage.setItem('bcellapp.ccHeatSize', JSON.stringify({ w: state.heatWidth, h: state.heatHeight })); } catch (err) { /* ignore */ }
+      };
+      heatResizeHandle.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        drag = {
+          x: e.clientX, y: e.clientY,
+          startW: heatWrap.getBoundingClientRect().width,
+          startH: heatCanvas.getBoundingClientRect().height
+        };
+        try { heatResizeHandle.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+        window.addEventListener('pointermove', onHeatMove);
+        window.addEventListener('pointerup', endHeatDrag);
+        window.addEventListener('pointercancel', endHeatDrag);
+      });
+      heatResizeHandle.addEventListener('dblclick', () => {
+        state.heatWidth = null;
+        state.heatHeight = null;
+        try { localStorage.removeItem('bcellapp.ccHeatSize'); } catch (err) { /* ignore */ }
+        if (state.data && state.data.available) renderAll();
+      });
     }
     // export handlers
     $$('[data-cc-export]', card).forEach(btn => btn.addEventListener('click', async () => {
@@ -681,9 +901,11 @@
           if (fmtOut === 'png') await ccDownloadPng(c, base); else await ccDownloadTiff(c, base);
         } else if (what === 'heat') {
           const rows = state.heatRows || [], maxT = state.maxT || 1;
-          const title = 'Cell-cycle phase time course (rows = individual cells)';
-          if (fmtOut === 'svg') return ccDownloadSvgText(ccHeatSvg(rows, maxT, title, 1000, 460), base);
-          const c = ccOffscreen(1000, 460, (ctx, W, H) => ccDrawHeat(ctx, W, H, rows, maxT, { title }));
+          const title = 'Cell-cycle phase time course — lineage bands';
+          const units = Math.max(1, state.heatTotalUnits || 1);
+          const expH = clamp(units * (units > 100 ? 4 : 14) + 130, 300, 1800);
+          if (fmtOut === 'svg') return ccDownloadSvgText(ccHeatSvg(rows, maxT, title, 1000, expH), base);
+          const c = ccOffscreen(1000, expH, (ctx, W, H) => ccDrawHeat(ctx, W, H, rows, maxT, { title }));
           if (fmtOut === 'png') await ccDownloadPng(c, base); else await ccDownloadTiff(c, base);
         } else if (what === 'csv') {
           const lines = ['cell_id,founder,gen,parent,birth_h,end_h,complete,estimated,windowed,cycle_h,G1_h,S_h,G2_h,M_h,G1S_h,SG2_h,G2M_h,M_transition_h'];

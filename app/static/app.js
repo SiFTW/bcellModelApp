@@ -158,16 +158,69 @@ function hexToRgb(hex) {
 }
 function rgbStr(rgb) { return 'rgb(' + rgb.map(v => Math.round(clamp(v, 0, 255))).join(',') + ')'; }
 function lerpRgb(a, b, t) { return rgbStr([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]); }
-const GEN_STOPS = [[0, [49, 54, 149]], [0.25, [116, 173, 209]], [0.5, [224, 243, 248]], [0.75, [254, 224, 144]], [0.92, [244, 109, 67]], [1, [165, 0, 38]]];
-function generationColor(t) {
+/* Selectable generation colour palettes / gradients (shared by lineage trees, snapshot
+   generation colouring and generation overlay curves). */
+const GEN_PALETTES = {
+  'blue-red': { label: 'Blue → Red (default)', hex: ['#313695', '#74add1', '#e0f3f8', '#fee090', '#f46d43', '#a50026'] },
+  'viridis': { label: 'Viridis', hex: ['#440154', '#482878', '#3e4989', '#31688e', '#26828e', '#1f9e89', '#35b779', '#6ece58', '#b5de2b', '#fde725'] },
+  'plasma': { label: 'Plasma', hex: ['#0d0887', '#46039f', '#7201a8', '#9c179e', '#bd3786', '#d8576b', '#ed7953', '#fb9f3a', '#fdca26', '#f0f921'] },
+  'inferno': { label: 'Inferno', hex: ['#000004', '#1b0c41', '#4a0c6b', '#781c6d', '#a52c60', '#cf4446', '#ed6925', '#fb9b06', '#f7d13d', '#fcffa4'] },
+  'magma': { label: 'Magma / Sunset', hex: ['#000004', '#1c1044', '#4f127b', '#812581', '#b5367a', '#e55964', '#fb8761', '#fec287', '#fcfdbf'] },
+  'turbo': { label: 'Turbo (rainbow)', hex: ['#30123b', '#4662d7', '#36aafc', '#1ae4b6', '#72fe5e', '#c7ef34', '#f8ba27', '#fa7a21', '#d93806', '#7a0403'] },
+  'ocean': { label: 'Ocean → Sand', hex: ['#08306b', '#08519c', '#2171b5', '#4292c6', '#6baed6', '#9ecae1', '#c6dbef', '#f0e6b2', '#f4a582'] },
+  'forest': { label: 'Forest → Amber', hex: ['#0b3d2e', '#15664a', '#2f8f5b', '#6fb36b', '#b7d27a', '#e6d27a', '#f0a04b', '#d95f02'] },
+  'cool-warm': { label: 'Cool → Warm', hex: ['#3b4cc0', '#6788ee', '#9abbff', '#c9d7f0', '#edd1c2', '#f7a889', '#e26952', '#b40426'] },
+  'greyscale': { label: 'Greyscale', hex: ['#111827', '#374151', '#6b7280', '#9ca3af', '#d1d5db', '#f9fafb'] }
+};
+let activeGenPalette = 'blue-red';
+try {
+  const storedPal = localStorage.getItem('bcellapp.genPalette');
+  if (storedPal && GEN_PALETTES[storedPal]) activeGenPalette = storedPal;
+} catch (e) { /* ignore */ }
+function genPaletteStops(key) {
+  const pal = GEN_PALETTES[key] || GEN_PALETTES[activeGenPalette] || GEN_PALETTES['blue-red'];
+  if (!pal._stops) {
+    const n = pal.hex.length;
+    pal._stops = pal.hex.map((hx, i) => [n <= 1 ? 0 : i / (n - 1), hexToRgb(hx)]);
+  }
+  return pal._stops;
+}
+function generationColor(t, paletteKey) {
   t = clamp(t || 0, 0, 1);
-  for (let i = 1; i < GEN_STOPS.length; i++) {
-    if (t <= GEN_STOPS[i][0]) {
-      const p = (t - GEN_STOPS[i - 1][0]) / Math.max(1e-12, GEN_STOPS[i][0] - GEN_STOPS[i - 1][0]);
-      return lerpRgb(GEN_STOPS[i - 1][1], GEN_STOPS[i][1], p);
+  const stops = genPaletteStops(paletteKey || activeGenPalette);
+  for (let i = 1; i < stops.length; i++) {
+    if (t <= stops[i][0]) {
+      const p = (t - stops[i - 1][0]) / Math.max(1e-12, stops[i][0] - stops[i - 1][0]);
+      return lerpRgb(stops[i - 1][1], stops[i][1], p);
     }
   }
-  return rgbStr(GEN_STOPS[GEN_STOPS.length - 1][1]);
+  return rgbStr(stops[stops.length - 1][1]);
+}
+function generationGradientCss(dir, paletteKey) {
+  const stops = genPaletteStops(paletteKey || activeGenPalette);
+  return 'linear-gradient(' + (dir || '90deg') + ', ' + stops.map(st => rgbStr(st[1]) + ' ' + (st[0] * 100).toFixed(1) + '%').join(', ') + ')';
+}
+function populateGenPaletteSelect(sel) {
+  if (!sel) return;
+  if (!sel._genPalettePopulated) {
+    sel.innerHTML = Object.keys(GEN_PALETTES).map(k => '<option value="' + esc(k) + '">' + esc(GEN_PALETTES[k].label) + '</option>').join('');
+    sel._genPalettePopulated = true;
+  }
+  sel.value = activeGenPalette;
+}
+function refreshGenerationGradients() {
+  $$('.gradient-legend .gradient-bar').forEach(el => {
+    el.style.background = generationGradientCss('90deg');
+  });
+}
+function setGenerationPalette(key) {
+  if (!GEN_PALETTES[key]) return;
+  activeGenPalette = key;
+  try { localStorage.setItem('bcellapp.genPalette', key); } catch (e) { /* ignore */ }
+  $$('.gen-palette-select').forEach(sel => { sel.value = key; });
+  refreshGenerationGradients();
+  $$('canvas.lineage-chart').forEach(c => { try { if (typeof c._lineageRedraw === 'function') c._lineageRedraw(); } catch (e) { /* ignore */ } });
+  if (typeof window.__onGenPaletteChange === 'function') { try { window.__onGenPaletteChange(); } catch (e) { /* ignore */ } }
 }
 function divergingColor(z) {
   const t = clamp((z || 0) / 2, -1, 1);
@@ -937,6 +990,36 @@ function buildLineageLayout(data, founderFilter) {
   return { all: all, original: original, roots: roots, leaves: leafCount, gmin: gmin, gmax: gmax, tmax: tmax,
            nNodes: original.length, clones: cloneCount, nFounders: founders.size, founder: want };
 }
+function lineageFullView(layout) {
+  return { t0: 0, t1: Math.max(1e-9, Number(layout.tmax) || 1), y0: 0, y1: Math.max(1, Number(layout.leaves) || 1) };
+}
+function clampLineageView(v, full) {
+  const out = {
+    t0: Number.isFinite(Number(v && v.t0)) ? Number(v.t0) : full.t0,
+    t1: Number.isFinite(Number(v && v.t1)) ? Number(v.t1) : full.t1,
+    y0: Number.isFinite(Number(v && v.y0)) ? Number(v.y0) : full.y0,
+    y1: Number.isFinite(Number(v && v.y1)) ? Number(v.y1) : full.y1
+  };
+  let tspan = out.t1 - out.t0;
+  if (!(tspan > 0) || tspan >= full.t1 - full.t0) { out.t0 = full.t0; out.t1 = full.t1; }
+  else {
+    const minT = Math.max((full.t1 - full.t0) / 500, 1e-4);
+    if (tspan < minT) { const c = (out.t0 + out.t1) / 2; tspan = minT; out.t0 = c - tspan / 2; out.t1 = c + tspan / 2; }
+    if (out.t0 < full.t0) { out.t1 += full.t0 - out.t0; out.t0 = full.t0; }
+    if (out.t1 > full.t1) { out.t0 -= out.t1 - full.t1; out.t1 = full.t1; }
+    if (out.t0 < full.t0) out.t0 = full.t0;
+  }
+  let yspan = out.y1 - out.y0;
+  if (!(yspan > 0) || yspan >= full.y1 - full.y0) { out.y0 = full.y0; out.y1 = full.y1; }
+  else {
+    const minY = Math.max((full.y1 - full.y0) / 500, 0.25);
+    if (yspan < minY) { const c = (out.y0 + out.y1) / 2; yspan = minY; out.y0 = c - yspan / 2; out.y1 = c + yspan / 2; }
+    if (out.y0 < full.y0) { out.y1 += full.y0 - out.y0; out.y0 = full.y0; }
+    if (out.y1 > full.y1) { out.y0 -= out.y1 - full.y1; out.y1 = full.y1; }
+    if (out.y0 < full.y0) out.y0 = full.y0;
+  }
+  return out;
+}
 function drawLineageCore(ctx, W, H, layout, opts) {
   opts = opts || {};
   const title = opts.title ? String(opts.title) : '';
@@ -951,23 +1034,23 @@ function drawLineageCore(ctx, W, H, layout, opts) {
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     ctx.fillText(title, 16, 30);
   }
-  const tmax = layout.tmax || 1;
-  const X = t => padL + clamp(t / tmax, 0, 1) * plotW;
-  const L = Math.max(1, layout.leaves);
-  const Y = y => padT + ((y + 0.5) / L) * plotH;
+  const full = lineageFullView(layout);
+  const view = clampLineageView(opts.view || full, full);
+  const vt0 = view.t0, vt1 = view.t1, vy0 = view.y0, vy1 = view.y1;
+  const tSpan = Math.max(1e-9, vt1 - vt0), ySpan = Math.max(1e-9, vy1 - vy0);
+  const X = t => padL + ((t - vt0) / tSpan) * plotW;
+  const Y = y => padT + (((y + 0.5) - vy0) / ySpan) * plotH;
+  const visibleTicks = niceTicks(vt0, vt1, 6).map(tk => ({ tk: tk, x: X(tk) })).filter(o => o.x >= padL - 0.5 && o.x <= padL + plotW + 0.5);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(padL, padT, plotW, plotH); ctx.clip();
   ctx.font = '12px sans-serif';
-  niceTicks(0, tmax, 6).forEach(tk => {
-    const x = X(tk);
+  visibleTicks.forEach(o => {
     ctx.strokeStyle = '#eef1f5'; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + plotH); ctx.stroke();
-    ctx.fillStyle = '#5d6b7a'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    ctx.fillText(fmtTick(tk), x, padT + plotH + 6);
+    ctx.beginPath(); ctx.moveTo(o.x, padT); ctx.lineTo(o.x, padT + plotH); ctx.stroke();
   });
-  ctx.strokeStyle = '#8a99aa'; ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, padT + plotH); ctx.lineTo(padL + plotW, padT + plotH); ctx.stroke();
-  ctx.fillStyle = '#334155'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-  ctx.fillText('time (h)', padL + plotW / 2, H - 4);
-  const lw = layout.leaves > 1500 ? 0.55 : (layout.leaves > 500 ? 0.8 : 1.1);
+  const lwBase = layout.leaves > 1500 ? 0.55 : (layout.leaves > 500 ? 0.8 : 1.1);
+  const zoomT = full.t1 / tSpan, zoomY = (full.y1 - full.y0) / ySpan;
+  const lw = lwBase * clamp(Math.pow(Math.min(zoomT, zoomY), 0.30), 1, 3.2);
   const col = g => lineageGenColor(g, layout.gmin, layout.gmax);
   ctx.lineCap = 'butt';
   layout.all.forEach(n => {
@@ -981,6 +1064,16 @@ function drawLineageCore(ctx, W, H, layout, opts) {
     ctx.strokeStyle = col(n.gen); ctx.lineWidth = lw;
     n.children.forEach(c => { ctx.beginPath(); ctx.moveTo(x, Y(n.y)); ctx.lineTo(x, Y(c.y)); ctx.stroke(); });
   });
+  ctx.restore();
+  ctx.font = '12px sans-serif';
+  visibleTicks.forEach(o => {
+    ctx.fillStyle = '#5d6b7a'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.fillText(fmtTick(o.tk), o.x, padT + plotH + 6);
+  });
+  ctx.strokeStyle = '#8a99aa'; ctx.lineWidth = 1;
+  ctx.strokeRect(padL, padT, plotW, plotH);
+  ctx.fillStyle = '#334155'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+  ctx.fillText('time (h)', padL + plotW / 2, H - 4);
   if (showLegend) {
     const gx = padL + plotW + 30;
     const barW = 26, barTop = padT + 24, barH = Math.max(40, Math.min(plotH - 34, 320));
@@ -997,22 +1090,24 @@ function drawLineageCore(ctx, W, H, layout, opts) {
   }
   /* shared-hover time highlight */
   if (opts.hoverT !== null && opts.hoverT !== undefined && Number.isFinite(Number(opts.hoverT))) {
-    const ht = clamp(Number(opts.hoverT), 0, tmax);
-    const hx = X(ht);
-    ctx.save();
-    ctx.strokeStyle = '#d62728'; ctx.lineWidth = 1.3; ctx.setLineDash([5, 4]);
-    ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, padT + plotH); ctx.stroke();
-    ctx.setLineDash([]);
-    const label = 't = ' + fmt(ht, 2) + ' h';
-    ctx.font = '11px sans-serif';
-    const tw = ctx.measureText(label).width;
-    const lx = clamp(hx + 6, padL + 2, (showLegend ? padL + plotW : W) - tw - 8);
-    ctx.fillStyle = 'rgba(255,255,255,0.88)'; ctx.fillRect(lx - 3, padT + 2, tw + 6, 15);
-    ctx.fillStyle = '#b91c1c'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-    ctx.fillText(label, lx, padT + 14);
-    ctx.restore();
+    const ht = Number(opts.hoverT);
+    if (ht >= vt0 - 1e-9 && ht <= vt1 + 1e-9) {
+      const hx = X(clamp(ht, vt0, vt1));
+      ctx.save();
+      ctx.strokeStyle = '#d62728'; ctx.lineWidth = 1.3; ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, padT + plotH); ctx.stroke();
+      ctx.setLineDash([]);
+      const label = 't = ' + fmt(ht, 2) + ' h';
+      ctx.font = '11px sans-serif';
+      const tw = ctx.measureText(label).width;
+      const lx = clamp(hx + 6, padL + 2, (showLegend ? padL + plotW : W) - tw - 8);
+      ctx.fillStyle = 'rgba(255,255,255,0.88)'; ctx.fillRect(lx - 3, padT + 2, tw + 6, 15);
+      ctx.fillStyle = '#b91c1c'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.fillText(label, lx, padT + 14);
+      ctx.restore();
+    }
   }
-  return { padL: padL, padR: padR, padT: padT, padB: padB, plotW: plotW, plotH: plotH, tmax: tmax, W: W, H: H };
+  return { padL: padL, padR: padR, padT: padT, padB: padB, plotW: plotW, plotH: plotH, tmax: full.t1, view: view, W: W, H: H };
 }
 function lineageToSVG(layout, opts) {
   opts = opts || {};
@@ -1205,7 +1300,7 @@ function drawLineageOnPage(canvas, layout) {
   const hoverT = (arguments.length > 2) ? arguments[2] : null;
   canvas._lineageLayout = layout;
   canvas._lineageGeom = drawLineageCore(ctx, cssW, cssH, layout,
-    { title: '', legend: false, background: '#ffffff', hoverT: hoverT });
+    { title: '', legend: false, background: '#ffffff', hoverT: hoverT, view: canvas._lineageView || null });
   canvas._lineageGeom.cssW = cssW; canvas._lineageGeom.cssH = cssH;
 }
 /* Populate a founder selector from lineage data. */
@@ -1303,7 +1398,7 @@ function wireLineageUI(cfg) {
     const mirror = layout.clones > 0 ? ' · divCV=0 representative lineage mirrored to both daughters' : '';
     return layout.nNodes + ' cells · ' + layout.leaves + ' leaves · generations ' + Math.round(layout.gmin) + '–' + Math.round(layout.gmax) +
       ' · ' + ((layout.founder === null) ? (layout.nFounders + ' founder lineages') : ('founder ' + layout.founder)) +
-      ' · ordered by max generation reached (shallow top → deep bottom)' + mirror + note;
+      ' · ordered by max generation reached (shallow top → deep bottom) · scroll to zoom, drag to pan, double-click to reset' + mirror + note;
   }
   function redraw() {
     const canvas = $(cfg.canvasSel);
@@ -1311,14 +1406,107 @@ function wireLineageUI(cfg) {
     drawLineageOnPage(canvas, layout, cfg.getHoverT ? cfg.getHoverT() : null);
     const legend = $(cfg.legendSel);
     if (legend) legend.classList.toggle('hidden-section', !layout.nNodes);
+    refreshGenerationGradients();
     const mn = $(cfg.minSel), mx = $(cfg.maxSel);
     if (mn) mn.textContent = 'generation ' + Math.round(layout.gmin || 0);
     if (mx) mx.textContent = 'generation ' + Math.round(layout.gmax || 0);
     const info = $(cfg.infoSel);
     if (info) info.textContent = infoText();
   }
+  function fullViewNow() {
+    if (!layout) return { t0: 0, t1: 1, y0: 0, y1: 1 };
+    return lineageFullView(layout);
+  }
+  function resetView() {
+    const c = $(cfg.canvasSel);
+    if (!c) return;
+    c._lineageView = null;
+    redraw();
+  }
+  /* ---- generation colour palette selector ---- */
+  const paletteSel = cfg.paletteSel ? $(cfg.paletteSel) : null;
+  if (paletteSel) {
+    populateGenPaletteSelect(paletteSel);
+    paletteSel.addEventListener('change', () => setGenerationPalette(paletteSel.value));
+  }
+  refreshGenerationGradients();
+  /* ---- interactive zoom (wheel) and pan (drag) on the tree canvas ---- */
+  const resetViewBtn = cfg.resetViewSel ? $(cfg.resetViewSel) : null;
+  if (resetViewBtn) resetViewBtn.addEventListener('click', resetView);
+  const zoomCanvas = $(cfg.canvasSel);
+  if (zoomCanvas) {
+    zoomCanvas._lineageRedraw = redraw;
+    zoomCanvas.style.touchAction = 'none';
+    zoomCanvas.title = 'Scroll to zoom, drag to pan, double-click to reset zoom';
+    let pan = null;
+    zoomCanvas.addEventListener('pointerdown', e => {
+      if (!layout || (e.button !== undefined && e.button !== 0)) return;
+      const g = zoomCanvas._lineageGeom;
+      if (!g) return;
+      pan = { id: e.pointerId, x: e.clientX, y: e.clientY, view: Object.assign({}, g.view || fullViewNow()) };
+      zoomCanvas._lineageDragging = true;
+      zoomCanvas.classList.add('lineage-dragging');
+      try { zoomCanvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      e.preventDefault();
+    });
+    zoomCanvas.addEventListener('pointermove', e => {
+      if (!pan || e.pointerId !== pan.id) return;
+      const g = zoomCanvas._lineageGeom;
+      if (!g) return;
+      const rect = zoomCanvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const dx = (e.clientX - pan.x) * (g.cssW / rect.width);
+      const dy = (e.clientY - pan.y) * (g.cssH / rect.height);
+      const tspan = pan.view.t1 - pan.view.t0, yspan = pan.view.y1 - pan.view.y0;
+      const shiftT = (dx / g.plotW) * tspan, shiftY = (dy / g.plotH) * yspan;
+      const v = {
+        t0: pan.view.t0 - shiftT, t1: pan.view.t1 - shiftT,
+        y0: pan.view.y0 - shiftY, y1: pan.view.y1 - shiftY
+      };
+      zoomCanvas._lineageView = clampLineageView(v, fullViewNow());
+      redraw();
+    });
+    const endPan = e => {
+      if (!pan) return;
+      const id = pan.id;
+      pan = null;
+      zoomCanvas._lineageDragging = false;
+      zoomCanvas.classList.remove('lineage-dragging');
+      try { zoomCanvas.releasePointerCapture(id); } catch (err) { /* ignore */ }
+    };
+    zoomCanvas.addEventListener('pointerup', endPan);
+    zoomCanvas.addEventListener('pointercancel', endPan);
+    zoomCanvas.addEventListener('wheel', e => {
+      if (!layout) return;
+      const g = zoomCanvas._lineageGeom;
+      if (!g) return;
+      const rect = zoomCanvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const px = (e.clientX - rect.left) * (g.cssW / rect.width);
+      const py = (e.clientY - rect.top) * (g.cssH / rect.height);
+      if (px < g.padL || px > g.padL + g.plotW || py < g.padT || py > g.padT + g.plotH) return;
+      e.preventDefault();
+      const full = fullViewNow();
+      const cur = clampLineageView(g.view || full, full);
+      const fx = clamp((px - g.padL) / Math.max(1e-9, g.plotW), 0, 1);
+      const fy = clamp((py - g.padT) / Math.max(1e-9, g.plotH), 0, 1);
+      const tx = cur.t0 + fx * (cur.t1 - cur.t0);
+      const ty = cur.y0 + fy * (cur.y1 - cur.y0);
+      const factor = Math.exp(clamp(e.deltaY, -400, 400) * 0.0016);
+      const fullTSpan = full.t1 - full.t0, fullYSpan = full.y1 - full.y0;
+      const nt = Math.min(fullTSpan, (cur.t1 - cur.t0) * factor);
+      const ny = Math.min(fullYSpan, (cur.y1 - cur.y0) * factor);
+      const t0 = nt >= fullTSpan - 1e-9 ? full.t0 : tx - fx * nt;
+      const y0 = ny >= fullYSpan - 1e-9 ? full.y0 : ty - fy * ny;
+      zoomCanvas._lineageView = clampLineageView({ t0: t0, t1: t0 + nt, y0: y0, y1: y0 + ny }, full);
+      redraw();
+    }, { passive: false });
+    zoomCanvas.addEventListener('dblclick', () => resetView());
+  }
   function rebuild() {
     if (!data) return;
+    const c = $(cfg.canvasSel);
+    if (c) c._lineageView = null;
     const fsel = $(cfg.founderSel);
     layout = buildLineageLayout(data, fsel ? fsel.value : 'all');
     redraw();
@@ -4132,6 +4320,8 @@ async function renderRun(app, slug) {
     '<section class="card" id="lineageCard"><h2>Lineage tree</h2>' +
       '<div class="toolbar"><label class="field"><span class="lbl">Founder lineage</span><select id="lineageFounder"><option value="all">All founders</option></select></label>' +
       '<label class="field lineno-height-field" title="Plot height in pixels (or drag the handle in the bottom-right corner of the tree)"><span class="lbl">Tree height (px)</span><input type="number" id="lineageHeight" min="200" max="1600" step="20" value="460"></label>' +
+      '<label class="field cc-inline-field"><span class="lbl">Generation colours</span><select id="lineagePalette" class="gen-palette-select" title="Colour palette/gradient for generation colouring"></select></label>' +
+      '<button type="button" id="lineageResetView" class="small" title="Reset zoom and pan to show the full tree">Reset zoom</button>' +
       '<button type="button" id="lineageExportCsv">Export data (CSV)</button>' +
       '<span class="export-label">Export plot:</span>' +
       '<button type="button" id="lineageExportPng">PNG</button><button type="button" id="lineageExportTiff">TIFF</button><button type="button" id="lineageExportSvg">SVG</button></div>' +
@@ -4175,11 +4365,14 @@ async function renderRun(app, slug) {
             '<div class="cc-slider-row"><label for="ccTimeSlider">Sample time</label><input type="range" id="ccTimeSlider" min="0" max="0" value="0" step="1"><span id="ccTimeLabel" class="frame-display">—</span></div>' +
             '<canvas id="ccHistCanvas" class="main-chart" style="width:100%;height:300px"></canvas></div>' +
         '</div>' +
-        '<div class="card cc-chart-card cc-heat-card"><div class="aa-head"><h3>Phase time-course heat map (rows = individual cells)</h3><div class="aa-actions">' +
+        '<div class="card cc-chart-card cc-heat-card"><div class="aa-head"><h3>Phase time-course heat map (lineage bands)</h3><div class="aa-actions">' +
           '<button type="button" class="small" data-cc-export="heat" data-fmt="png">PNG</button>' +
           '<button type="button" class="small" data-cc-export="heat" data-fmt="tiff">TIFF</button>' +
           '<button type="button" class="small" data-cc-export="heat" data-fmt="svg">SVG</button></div></div>' +
-          '<canvas id="ccHeatCanvas" class="main-chart" style="width:100%;height:420px"></canvas><div id="ccHeatTip" class="cc-heat-tip" style="display:none"></div></div>' +
+          '<div class="cc-heat-resize-shell"><div id="ccHeatWrap" class="cc-heat-resize-wrap">' +
+            '<canvas id="ccHeatCanvas" class="main-chart" style="width:100%;height:420px"></canvas>' +
+            '<div id="ccHeatResizeHandle" class="cc-heat-resize-handle" role="separator" aria-label="Drag to resize heat map" title="Drag to resize width and height (double-click resets)"></div>' +
+          '</div></div><div id="ccHeatTip" class="cc-heat-tip" style="display:none"></div></div>' +
         '<p class="muted" style="font-size:12.5px">Phase colours: M (black), G1 (red), S (green), G2 (light green). Switching points are determined per cell from Cdh1/cycA/cycB/cycE/Mass trajectories following the Get_CC_transitions logic; virtual PI samples show cells in each phase over time. Restrict the analysis by entering a timeframe and/or choosing a region drawn on the spatial plot above.</p>' +
       '</div></section>' +
     '<section class="card" id="snapCard"><h2>Snapshots</h2><div id="snapStatus" class="status-box" style="display:none"></div>' +
@@ -4303,6 +4496,10 @@ async function renderRun(app, slug) {
   let runLineageData = null;
   let runHoverT = null;
   let runSeriesDraw = null;
+  window.__onGenPaletteChange = () => {
+    if (runSeriesDraw) runSeriesDraw(runHoverT);
+    try { if (currentFrame) drawSnapshot(currentFrame); } catch (e) { /* snapshot not initialised yet */ }
+  };
   const runGenShowSel = $('#runGenShow');
   function updateRunGenShowOptions(data) {
     if (!runGenShowSel) return;
@@ -4471,6 +4668,7 @@ async function renderRun(app, slug) {
     const lineageUI = wireLineageUI({
       canvasSel: '#lineageChart', founderSel: '#lineageFounder', infoSel: '#lineageInfo',
       heightSel: '#lineageHeight', handleSel: '#lineageResizeHandle',
+      paletteSel: '#lineagePalette', resetViewSel: '#lineageResetView',
       legendSel: '#lineageLegend', minSel: '#lineageGenMin', maxSel: '#lineageGenMax',
       statusSel: '#lineageStatus', csvSel: '#lineageExportCsv', pngSel: '#lineageExportPng',
       tiffSel: '#lineageExportTiff', svgSel: '#lineageExportSvg',
@@ -4510,10 +4708,12 @@ async function renderRun(app, slug) {
     if (lc) {
       lc.addEventListener('mousemove', e => {
         const lg = lc._lineageGeom; if (!lg) return;
+        if (lc._lineageDragging) { if (runHoverT !== null) applyRunHover(null); return; }
         const rect = lc.getBoundingClientRect(); if (!rect.width) return;
         const px = (e.clientX - rect.left) * (lg.cssW / rect.width);
         if (px < lg.padL || px > lg.padL + lg.plotW) { if (runHoverT !== null) applyRunHover(null); return; }
-        const tc = clamp(((px - lg.padL) / lg.plotW) * lg.tmax, 0, lg.tmax);
+        const vw = lg.view || { t0: 0, t1: lg.tmax };
+        const tc = clamp(vw.t0 + ((px - lg.padL) / lg.plotW) * (vw.t1 - vw.t0), vw.t0, vw.t1);
         if (runHoverT === null || Math.abs(tc - runHoverT) > 1e-5) applyRunHover(tc);
       });
       lc.addEventListener('mouseleave', () => { if (runHoverT !== null) applyRunHover(null); });
@@ -6199,6 +6399,8 @@ async function renderCompare(app, query) {
       '<div class="toolbar"><label class="field"><span class="lbl">Run</span><select id="cmpLineageRun"><option value="">No runs plotted</option></select></label>' +
       '<label class="field"><span class="lbl">Founder lineage</span><select id="cmpLineageFounder"><option value="all">All founders</option></select></label>' +
       '<label class="field lineno-height-field" title="Plot height in pixels (or drag the handle in the bottom-right corner of the tree)"><span class="lbl">Tree height (px)</span><input type="number" id="cmpLineageHeight" min="200" max="1600" step="20" value="460"></label>' +
+      '<label class="field cc-inline-field"><span class="lbl">Generation colours</span><select id="cmpLineagePalette" class="gen-palette-select" title="Colour palette/gradient for generation colouring"></select></label>' +
+      '<button type="button" id="cmpLineageResetView" class="small" title="Reset zoom and pan to show the full tree">Reset zoom</button>' +
       '<button type="button" id="cmpLineageExportCsv">Export data (CSV)</button>' +
       '<span class="export-label">Export plot:</span>' +
       '<button type="button" id="cmpLineageExportPng">PNG</button><button type="button" id="cmpLineageExportTiff">TIFF</button><button type="button" id="cmpLineageExportSvg">SVG</button></div>' +
@@ -6261,6 +6463,7 @@ async function renderCompare(app, query) {
   const cmpLineageUI = wireLineageUI({
     canvasSel: '#cmpLineageChart', founderSel: '#cmpLineageFounder', infoSel: '#cmpLineageInfo',
     heightSel: '#cmpLineageHeight', handleSel: '#cmpLineageResizeHandle',
+    paletteSel: '#cmpLineagePalette', resetViewSel: '#cmpLineageResetView',
     legendSel: '#cmpLineageLegend', minSel: '#cmpLineageGenMin', maxSel: '#cmpLineageGenMax',
     statusSel: '#cmpLineageStatus', csvSel: '#cmpLineageExportCsv', pngSel: '#cmpLineageExportPng',
     tiffSel: '#cmpLineageExportTiff', svgSel: '#cmpLineageExportSvg',
@@ -6888,17 +7091,20 @@ async function renderCompare(app, query) {
     updateCompareHover(dataX);
   });
   canvasEl.addEventListener('mouseleave', () => updateCompareHover(null));
+  window.__onGenPaletteChange = () => { try { drawCompare(null); } catch (e) { /* ignore */ } };
   const cmpLineageCanvasEl = document.querySelector('#cmpLineageChart');
   if (cmpLineageCanvasEl) {
     cmpLineageCanvasEl.addEventListener('mousemove', e => {
       const lg = cmpLineageCanvasEl._lineageGeom;
       if (!lg || !activeSlugs.length) return;
+      if (cmpLineageCanvasEl._lineageDragging) { updateCompareHover(null); return; }
       const rect = cmpLineageCanvasEl.getBoundingClientRect();
       if (!rect.width) return;
       const px = (e.clientX - rect.left) * (lg.cssW / rect.width);
       if (px < lg.padL || px > lg.padL + lg.plotW) { updateCompareHover(null); return; }
-      const t = ((px - lg.padL) / lg.plotW) * lg.tmax;
-      updateCompareHover(clamp(t, 0, lg.tmax));
+      const vw = lg.view || { t0: 0, t1: lg.tmax };
+      const t = clamp(vw.t0 + ((px - lg.padL) / lg.plotW) * (vw.t1 - vw.t0), vw.t0, vw.t1);
+      updateCompareHover(t);
     });
     cmpLineageCanvasEl.addEventListener('mouseleave', () => updateCompareHover(null));
   }
