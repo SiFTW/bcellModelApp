@@ -2202,13 +2202,32 @@
           });
           relatedSpecies.forEach(sName => svg.querySelectorAll('.sbgn-species[data-species="' + cssEsc(sName) + '"]').forEach(addRelated));
         }
+        function highlightReactionNetwork(rxId, addRelated) {
+          if (!rxId) return;
+          svg.querySelectorAll('.sbgn-process[data-reaction-node="' + cssEsc(rxId) + '"]').forEach(addRelated);
+          const relatedSpecies = new Set();
+          svg.querySelectorAll('.sbgn-edge-group[data-reaction-node="' + cssEsc(rxId) + '"]').forEach(ed => {
+            addRelated(ed);
+            const sName = ed.getAttribute('data-species');
+            if (sName) relatedSpecies.add(sName);
+          });
+          relatedSpecies.forEach(sName => {
+            svg.querySelectorAll('.sbgn-species[data-species="' + cssEsc(sName) + '"]').forEach(addRelated);
+            svg.querySelectorAll('.sbgn-inbound-edge[data-inbound-to="' + cssEsc(sName) + '"]').forEach(ie => {
+              const id = ie.getAttribute('data-inbound-id');
+              if (!id) return;
+              svg.querySelectorAll('[data-inbound-id="' + cssEsc(id) + '"]').forEach(addRelated);
+            });
+          });
+        }
         el.classList.add('is-hover');
         if (state.currentModule) {
           if (type === 'module-edge') {
             const spName = el.getAttribute('data-species');
             const rxId = el.getAttribute('data-reaction-node');
             if (spName) svg.querySelectorAll('.sbgn-species[data-species="' + cssEsc(spName) + '"]').forEach(addRel);
-            if (rxId) svg.querySelectorAll('.sbgn-process[data-reaction-node="' + cssEsc(rxId) + '"]').forEach(addRel);
+            if (rxId) highlightReactionNetwork(rxId, addRel);
+            else if (spName) highlightSpeciesNetwork(spName, addRel);
           } else if (type === 'species') {
             const spName = el.getAttribute('data-species');
             highlightSpeciesNetwork(spName, addRel);
@@ -2375,17 +2394,26 @@
     /* ---------------- load / init ---------------- */
     function isNetworkFetchError(err) {
       const msg = String(err && err.message ? err.message : err || '');
-      return /failed to fetch|networkerror|load failed|network request failed|connection/i.test(msg);
+      if (/HTTP\s+\d+/i.test(msg)) return false; // an HTTP response arrived; not a network failure
+      return /failed to fetch|networkerror|load failed|network request failed|fetch failed|econnrefused|econnreset|networkerror when attempting/i.test(msg);
+    }
+    function isTransientFetchError(err) {
+      if (isNetworkFetchError(err)) return true;
+      const msg = String(err && err.message ? err.message : err || '');
+      const m = /HTTP\s+(\d+)/i.exec(msg);
+      return !!m && ['408', '425', '429', '500', '502', '503', '504'].indexOf(m[1]) !== -1;
     }
     async function fetchJSONRetry(url, opts, tries) {
-      const n = tries || 3;
+      const n = tries || 5;
       let lastErr = null;
       for (let attempt = 0; attempt < n; attempt++) {
         try { return await fetchJSON(url, opts); }
         catch (err) {
           lastErr = err;
-          if (!isNetworkFetchError(err) || attempt === n - 1) throw err;
-          await new Promise(resolve => setTimeout(resolve, 350 * Math.pow(2, attempt)));
+          if (!isTransientFetchError(err) || attempt === n - 1) throw err;
+          const waitMs = Math.min(2400, 300 * Math.pow(2, attempt));
+          setSvgStatus('Server temporarily unavailable — retrying (' + (attempt + 1) + '/' + (n - 1) + ')…', 'info');
+          await new Promise(resolve => setTimeout(resolve, waitMs));
         }
       }
       throw lastErr;
@@ -2401,17 +2429,17 @@
           if (!state.draftId) {
             const res = await fetchJSONRetry('/api/models/' + encodeURIComponent(state.modelId) + '/drafts', {
               method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
-            }, 3);
+            }, 5);
             state.draftId = res.draft_id;
             state.baseManifest = res.base_manifest || null;
             state.overview = { overview: res.overview && (res.overview.overview || res.overview), model: (res.overview && res.overview.overview && res.overview.overview.model) || res.overview && res.overview.model || { id: state.modelId, name: state.modelId } };
             if (res.base_manifest) state.baseManifest = res.base_manifest;
           } else {
-            const res = await fetchJSONRetry('/api/drafts/' + encodeURIComponent(state.draftId) + '/graph', undefined, 3);
+            const res = await fetchJSONRetry('/api/drafts/' + encodeURIComponent(state.draftId) + '/graph', undefined, 5);
             state.overview = res;
           }
         } else {
-          const res = await fetchJSONRetry('/api/models/' + encodeURIComponent(state.modelId) + '/graph', undefined, 3);
+          const res = await fetchJSONRetry('/api/models/' + encodeURIComponent(state.modelId) + '/graph', undefined, 5);
           state.overview = res;
         }
         const ov = state.overview.overview || state.overview;
@@ -2421,18 +2449,17 @@
         setSvgStatus('', '');
       } catch (err) {
         const msg = err && err.message ? err.message : String(err);
-        const hint = isNetworkFetchError(err)
-          ? 'The server could not be reached (it may be restarting or temporarily offline).'
+        const net = isNetworkFetchError(err);
+        const hint = net
+          ? 'The server could not be reached after several retries (it may be restarting or temporarily offline).' + (msg ? ' (' + msg + ')' : '')
           : msg;
         setSvgStatus('Could not ' + (state.mode === 'edit' && !state.draftId ? 'start an editing draft' : 'load model graph') + ': ' + hint, 'error');
-        if (isNetworkFetchError(err)) {
-          const btn = document.createElement('button');
-          btn.type = 'button'; btn.id = 'sbgnRetryLoad'; btn.className = 'small'; btn.textContent = 'Retry';
-          btn.style.marginLeft = '8px';
-          statusEl.appendChild(btn);
-          wireRetryButton();
-        }
-        stage.innerHTML = '<p class="error-text">Model graph unavailable. ' + (isNetworkFetchError(err) ? 'Check the server connection and press Retry above.' : '') + '</p>';
+        const btn = document.createElement('button');
+        btn.type = 'button'; btn.id = 'sbgnRetryLoad'; btn.className = 'small'; btn.textContent = 'Retry';
+        btn.style.marginLeft = '8px';
+        statusEl.appendChild(btn);
+        wireRetryButton();
+        stage.innerHTML = '<p class="error-text">Model graph unavailable.' + (net ? ' The server did not respond — press Retry above.' : '') + '</p>';
       }
     }
     el('#sbgnCrumb').addEventListener('click', e => {

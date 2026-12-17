@@ -1027,13 +1027,13 @@ function lineageNodeColour(n, layout, opts) {
     const key = String(n.regionSourceId !== undefined ? n.regionSourceId : n.id);
     const rid = rc.assignment ? rc.assignment[key] : null;
     if (rid !== null && rid !== undefined && rc.colors && rc.colors[String(rid)]) return rc.colors[String(rid)];
-    return rc.fallback || '#94a3b8';
+    return rc.fallback || 'rgba(148,163,184,0.28)';
   }
   return lineageGenColor(n.gen, layout.gmin, layout.gmax);
 }
 function lineageRegionLegendItems(rc) {
   const items = (rc && Array.isArray(rc.legend)) ? rc.legend.slice() : [];
-  items.push({ id: '__unassigned', label: 'Outside regions', color: (rc && rc.fallback) || '#94a3b8' });
+  items.push({ id: '__unassigned', label: 'Outside regions (faded)', color: (rc && rc.fallback) || 'rgba(148,163,184,0.28)' });
   return items;
 }
 function drawLineageCore(ctx, W, H, layout, opts) {
@@ -1499,7 +1499,7 @@ function wireLineageUI(cfg) {
         colors[String(r.id)] = col;
         return { id: String(r.id), label: r.label || ('R' + r.id), color: col };
       });
-      regionColouring = { assignment: assignment, colors: colors, fallback: '#94a3b8', legend: legend };
+      regionColouring = { assignment: assignment, colors: colors, fallback: 'rgba(148,163,184,0.28)', legend: legend };
       regionSig = sig;
       setStatus(statusEl, '', '');
       redraw();
