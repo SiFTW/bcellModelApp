@@ -872,7 +872,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/" or path == "/index.html":
                 p = os.path.join(STATIC_DIR, "index.html")
-                return self._send(200, open(p, "rb").read(), "text/html")
+                html = open(p, encoding="utf-8").read()
+                # Cache-bust local assets by mtime so a browser that kept an old SPA bundle
+                # reloads the matching JS/CSS after server updates.
+                for fn in ("style.css", "overnight.css", "analysis_ui.js", "model_graph_ui.js", "app.js"):
+                    try:
+                        ver = int(os.path.getmtime(os.path.join(STATIC_DIR, fn)))
+                    except OSError:
+                        ver = 0
+                    html = html.replace('"%s"' % fn, '"%s?v=%d"' % (fn, ver))
+                return self._send(200, html.encode("utf-8"), "text/html")
             # Assets are linked relative to "/" (index.html sits at the root),
             # so serve them at the root as well as under /static/.
             _asset = path.lstrip("/")

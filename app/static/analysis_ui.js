@@ -1978,9 +1978,17 @@
       state.markerGroups = markerGroups;
       state.markerOpts = markerOpts;
       const markerCanvasEl = $('#cmpCCMarkerCanvas');
-      if (markerCanvasEl && markerGroups.length) {
+      if (markerCanvasEl) {
         const setupM = ccCanvasSetup(markerCanvasEl, 430);
-        if (setupM) ccDrawMarkerPlot(setupM.ctx, setupM.W, setupM.H, markerGroups, markerOpts);
+        if (setupM) {
+          if (markerGroups.length) {
+            ccDrawMarkerPlot(setupM.ctx, setupM.W, setupM.H, markerGroups, markerOpts);
+          } else {
+            setupM.ctx.fillStyle = '#ffffff'; setupM.ctx.fillRect(0, 0, setupM.W, setupM.H);
+            setupM.ctx.fillStyle = '#5d6b7a'; setupM.ctx.font = '13px sans-serif'; setupM.ctx.textAlign = 'center';
+            setupM.ctx.fillText('No cell-cycle marker trajectories available for the selected runs.', setupM.W / 2, setupM.H / 2);
+          }
+        }
       }
       const markerLegendEl = $('#cmpCCMarkerLegend');
       if (markerLegendEl) markerLegendEl.innerHTML = markerGroups.length ? ccMarkerLegendHtml(markerGroups) : '';
