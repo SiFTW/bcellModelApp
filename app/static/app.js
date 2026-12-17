@@ -4994,7 +4994,8 @@ async function renderRun(app, slug) {
         '</div>' +
         '<div id="ccFilterNote" class="chart-note"></div>' +
         '<div id="ccSummaryTiles" class="cc-tiles"></div>' +
-        '<div class="card cc-chart-card" id="ccMarkerCard"><div class="aa-head"><h3>Cell-cycle phase line graphs — marker trajectories synchronised to cell birth (mean ± SD)</h3><div class="aa-actions">' +
+        '<div class="card cc-chart-card" id="ccMarkerCard"><div class="aa-head"><h3>Cell-cycle phase line graphs — average cell trajectories (mean ± SD)</h3><div class="aa-actions">' +
+          '<label class="field cc-inline-field"><span class="lbl">Averaging</span><select id="ccMarkerMode"><option value="normalized">Average cell (phase-normalised)</option><option value="birth">Time since birth (raw mean)</option></select></label>' +
           '<label class="inline-check" style="padding-bottom:0"><input type="checkbox" id="ccMarkerSd" checked> ± SD bands</label>' +
           '<button type="button" class="small" data-cc-export="markers" data-fmt="csv">CSV</button>' +
           '<button type="button" class="small" data-cc-export="markers" data-fmt="png">PNG</button>' +
@@ -7297,7 +7298,8 @@ async function renderCompare(app, query) {
           '<div class="card cc-chart-card"><div class="aa-head"><h3>Phase split by run</h3></div><canvas id="cmpCCStackCanvas" class="main-chart" style="width:100%;height:360px"></canvas></div>' +
           '<div class="card cc-chart-card"><div class="aa-head"><h3>Total cell-cycle time by run</h3></div><canvas id="cmpCCPhaseCanvas" class="main-chart" style="width:100%;height:390px"></canvas></div>' +
         '</div>' +
-        '<div class="card cc-chart-card" id="cmpCCMarkerCard"><div class="aa-head"><h3>Cell-cycle phase line graphs — marker trajectories overlaid by run (mean ± SD)</h3><div class="aa-actions">' +
+        '<div class="card cc-chart-card" id="cmpCCMarkerCard"><div class="aa-head"><h3>Cell-cycle phase line graphs — average cell trajectories overlaid by run (mean ± SD)</h3><div class="aa-actions">' +
+          '<label class="field cc-inline-field"><span class="lbl">Averaging</span><select id="cmpCCMarkerMode"><option value="normalized">Average cell (phase-normalised)</option><option value="birth">Time since birth (raw mean)</option></select></label>' +
           '<label class="inline-check" style="padding-bottom:0"><input type="checkbox" id="cmpCCMarkerSd"> ± SD bands</label>' +
           '<button type="button" class="small" data-cmp-marker-export="csv">CSV</button>' +
           '<button type="button" class="small" data-cmp-marker-export="png">PNG</button>' +

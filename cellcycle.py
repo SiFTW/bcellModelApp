@@ -25,7 +25,7 @@ import threading
 
 CORE_CYCLE_MARKERS = ("Cdh1", "cycA", "cycB", "cycE", "Mass")
 CYCLE_MARKERS = ("Cdh1", "cycA", "cycB", "cycE", "cycD", "Mass")
-PLOT_MARKERS = ("Cdh1", "cycA", "cycE", "cycB", "cycD")
+PLOT_MARKERS = ("Cdh1", "cycA", "cycE", "cycB", "cycD", "Mass")
 
 # Parsed base-analysis cache: results can be re-filtered by many regions/time windows
 # without re-reading the large snapshots.csv each time.
@@ -1325,7 +1325,7 @@ def _default_marker_max_time(cells, bin_width_h):
     return 24.0
 
 
-def _marker_curves_from_trajs(trajs_by_id, cells, available_markers=None, bin_width_h=0.5,
+def _marker_curves_from_trajs(trajs_by_id, cells, available_markers=None, bin_width_h=1.0,
                               relative_to_birth=True, max_time_h=None):
     """Bin per-cell marker trajectories into mean ± SD vs time (birth-synchronized by default)."""
     markers = [m for m in PLOT_MARKERS if (available_markers is None or m in available_markers)]
@@ -1403,12 +1403,157 @@ def _marker_curves_from_trajs(trajs_by_id, cells, available_markers=None, bin_wi
     }
 
 
-def _marker_curves_for_spatial_cells(base, cells, bin_width_h=0.5):
-    return _marker_curves_from_trajs(
+def _normalized_average_cell_curves(trajs_by_id, cells, available_markers=None, n_grid=81):
+    """Phase-normalised average cell-cycle marker trajectories.
+
+    Only cells with a complete cycle ending in division are used (arrested or
+    non-dividing cells otherwise flatten the average). Each cell's G1, S, G2
+    and M intervals are mapped onto the mean phase durations of the selected
+    cells (aligning G1/S, S/G2 and G2/M transitions), then marker values are
+    linearly interpolated onto a common canonical cell-cycle grid and averaged
+    as mean ± SD.
+    """
+    markers = [m for m in PLOT_MARKERS if (available_markers is None or m in available_markers)]
+    if not markers:
+        return {"available": False, "mode": "phase_normalized", "markers": [], "series": {}}
+    use_cells = []
+    for c in cells or []:
+        if not c or not c.get("complete") or not c.get("divided"):
+            continue
+        cid = c.get("id")
+        traj = trajs_by_id.get(cid) if trajs_by_id else None
+        if not traj:
+            continue
+        ph = c.get("phases") or {}
+        tr = c.get("transitions") or {}
+        try:
+            durs = [float(ph.get(p) or 0.0) for p in PHASES]
+            bounds = [0.0, float(tr.get("G1S_t") or 0.0), float(tr.get("SG2_t") or 0.0),
+                      float(tr.get("G2M_t") or 0.0), float(tr.get("M_t") or 0.0)]
+        except (TypeError, ValueError):
+            continue
+        if min(durs) <= 0 or bounds[-1] <= _EPS or any(bounds[i] <= bounds[i - 1] - 1e-9 for i in range(1, 5)):
+            continue
+        birth = _finite_float(c.get("birth_h"))
+        if birth is None:
+            birth = 0.0
+        pts = []
+        for t_abs, marks in traj:
+            tv = _finite_float(t_abs)
+            if tv is None or not isinstance(marks, dict):
+                continue
+            pts.append((tv - birth, marks))
+        pts.sort(key=lambda p: p[0])
+        if len(pts) < 2:
+            continue
+        use_cells.append((cid, birth, durs, bounds, pts))
+    if not use_cells:
+        return {"available": False, "mode": "phase_normalized", "markers": markers, "series": {},
+                "n_cells": 0, "note": "No complete dividing cells with marker trajectories are available for a phase-normalised average cell."}
+    canon_durs = []
+    for pi in range(4):
+        vals = [uc[2][pi] for uc in use_cells if uc[2][pi] > 0]
+        st = _stats(vals)
+        canon_durs.append(float(st.get("mean") or 0.0))
+    total = sum(canon_durs)
+    if total <= _EPS:
+        return {"available": False, "mode": "phase_normalized", "markers": markers, "series": {}}
+    canon_bounds = [0.0]
+    for d in canon_durs:
+        canon_bounds.append(canon_bounds[-1] + d)
+
+    def canon_to_cell_time(t, cell_bounds):
+        if t <= 0:
+            return 0.0
+        if t >= canon_bounds[-1]:
+            return cell_bounds[-1]
+        for pi in range(4):
+            if t <= canon_bounds[pi + 1] + 1e-12:
+                cd = canon_bounds[pi + 1] - canon_bounds[pi]
+                frac = 0.0 if cd <= _EPS else (t - canon_bounds[pi]) / cd
+                frac = min(max(frac, 0.0), 1.0)
+                return cell_bounds[pi] + frac * (cell_bounds[pi + 1] - cell_bounds[pi])
+        return cell_bounds[-1]
+
+    def interp_marks(pts, xrel):
+        if xrel <= pts[0][0]:
+            m0 = pts[0][1]
+            return {m: m0.get(m) for m in markers}
+        if xrel >= pts[-1][0]:
+            m1 = pts[-1][1]
+            return {m: m1.get(m) for m in markers}
+        # linear scan (trajectories are short hourly series)
+        for i in range(len(pts) - 1):
+            x0, m0 = pts[i]
+            x1, m1 = pts[i + 1]
+            if x0 <= xrel <= x1:
+                w = 0.0 if x1 <= x0 else (xrel - x0) / (x1 - x0)
+                out = {}
+                for m in markers:
+                    v0 = _finite_float(m0.get(m))
+                    v1 = _finite_float(m1.get(m))
+                    if v0 is not None and v1 is not None:
+                        out[m] = v0 + w * (v1 - v0)
+                    elif v0 is not None:
+                        out[m] = v0
+                    elif v1 is not None:
+                        out[m] = v1
+                    else:
+                        out[m] = None
+                return out
+        return {m: None for m in markers}
+
+    series = {m: {"t_h": [], "progress": [], "mean": [], "sd": [], "n": []} for m in markers}
+    for gi in range(n_grid):
+        prog = gi / float(n_grid - 1) if n_grid > 1 else 0.0
+        t_canon = prog * total
+        buckets = {m: [] for m in markers}
+        for cid, birth, durs, bounds, pts in use_cells:
+            xrel = canon_to_cell_time(t_canon, bounds)
+            vals = interp_marks(pts, xrel)
+            for m in markers:
+                v = vals.get(m)
+                if v is not None and math.isfinite(v):
+                    buckets[m].append(v)
+        for m in markers:
+            arr = buckets[m]
+            if not arr:
+                continue
+            st = _stats(arr)
+            if st.get("mean") is None:
+                continue
+            series[m]["t_h"].append(round(float(t_canon), 4))
+            series[m]["progress"].append(round(float(prog), 6))
+            series[m]["mean"].append(round(float(st["mean"]), 6))
+            series[m]["sd"].append(round(float(st.get("sd") or 0.0), 6))
+            series[m]["n"].append(int(st.get("n") or 0))
+    available = [m for m in markers if series[m]["t_h"]]
+    return {
+        "available": bool(available),
+        "mode": "phase_normalized",
+        "markers": available,
+        "bin_width_h": None,
+        "max_time_h": round(float(total), 4),
+        "mean_cycle_h": round(float(total), 4),
+        "phase_durations": {p: round(float(canon_durs[i]), 4) for i, p in enumerate(PHASES)},
+        "phase_fractions": {p: round(float(canon_durs[i] / total), 6) for i, p in enumerate(PHASES)},
+        "series": {m: series[m] for m in available},
+        "n_cells": len(use_cells),
+        "note": ("Average cell aligned at G1/S, S/G2 and G2/M transitions and averaged over %d complete dividing cells (mean cycle %.2f h)." % (len(use_cells), total)),
+    }
+
+
+def _marker_curves_for_spatial_cells(base, cells, bin_width_h=1.0):
+    res = _marker_curves_from_trajs(
         base.get("snapshots_by_id") or {}, cells,
         available_markers=base.get("available_markers"), bin_width_h=bin_width_h,
         relative_to_birth=True,
     )
+    res["normalized"] = _normalized_average_cell_curves(
+        base.get("snapshots_by_id") or {}, cells,
+        available_markers=base.get("available_markers"),
+    )
+    return res
 
 
 def analyze_spatial_result(result_dir, slug=None, t0=None, t1=None, region=None):
@@ -1726,11 +1871,16 @@ def _population_marker_curves(base, t0=None, t1=None):
 
 def _marker_curves_for_bulk_base(base, cells, t0=None, t1=None):
     if base.get("cell_marker_trajs"):
-        return _marker_curves_from_trajs(
-            base.get("cell_marker_trajs") or {}, cells,
-            available_markers=base.get("available_markers"), bin_width_h=0.5,
+        trajs = base.get("cell_marker_trajs") or {}
+        res = _marker_curves_from_trajs(
+            trajs, cells,
+            available_markers=base.get("available_markers"), bin_width_h=1.0,
             relative_to_birth=True,
         )
+        res["normalized"] = _normalized_average_cell_curves(
+            trajs, cells, available_markers=base.get("available_markers"),
+        )
+        return res
     return _population_marker_curves(base, t0=t0, t1=t1)
 
 

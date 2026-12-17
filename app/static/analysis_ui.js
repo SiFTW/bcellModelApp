@@ -181,13 +181,14 @@
   }
 
   /* ---------------- birth-synchronised marker trajectory plots ---------------- */
-  const CC_MARKER_ORDER = ['Cdh1', 'cycA', 'cycE', 'cycB', 'cycD'];
+  const CC_MARKER_ORDER = ['Cdh1', 'cycA', 'cycE', 'cycB', 'cycD', 'Mass'];
   const CC_MARKER_META = {
     Cdh1: { label: 'Cdh1', color: '#2f9e5f' },
     cycA: { label: 'CycA', color: '#7b3fa0' },
     cycE: { label: 'CycE', color: '#c7b019' },
     cycB: { label: 'CycB', color: '#d64545' },
-    cycD: { label: 'CycD', color: '#2f6fb0' }
+    cycD: { label: 'CycD', color: '#2f6fb0' },
+    Mass: { label: 'Mass', color: '#d9822b' }
   };
   const CC_MARKER_GROUP_DASHES = [[], [8, 4], [2, 3], [10, 4, 2, 4], [4, 3], [12, 4, 2, 4, 2, 4]];
   const CC_MARKER_PHASE_BG = {
@@ -225,6 +226,103 @@
       }
     });
     return bands;
+  }
+  function ccPrepareMarkerGroups(rawGroups, wantedMode, baseOpts) {
+    const groups = (rawGroups || []).filter(g => g && g.curves);
+    const normOk = groups.length > 0 && groups.every(g => g.curves.normalized && g.curves.normalized.available);
+    const eff = (wantedMode === 'normalized' && normOk) ? 'normalized' : 'birth';
+    if (!groups.length) return { groups: [], phaseBands: [], xLabel: 'Time since birth (h)', mode: eff, normalizedAvailable: normOk, noteBits: [] };
+    if (eff === 'normalized') {
+      const phases = ['G1', 'S', 'G2', 'M'];
+      const norms = groups.map(g => g.curves.normalized);
+      const commonCycle = norms.reduce((s, n) => s + (Number(n.mean_cycle_h) || 0), 0) / norms.length || 1;
+      const avgFrac = {};
+      phases.forEach(ph => { avgFrac[ph] = norms.reduce((s, n) => s + (Number((n.phase_fractions || {})[ph]) || 0), 0) / norms.length; });
+      const sumF = phases.reduce((s, ph) => s + avgFrac[ph], 0) || 1;
+      phases.forEach(ph => { avgFrac[ph] = avgFrac[ph] / sumF; });
+      const cumAvg = [0];
+      phases.forEach(ph => cumAvg.push(cumAvg[cumAvg.length - 1] + avgFrac[ph]));
+      let npts = 81;
+      norms.forEach(n => {
+        const ss = n.series || {};
+        Object.keys(ss).forEach(m => { const pr = ss[m] && ss[m].progress; if (Array.isArray(pr) && pr.length > npts) npts = pr.length; });
+      });
+      const grid = [];
+      for (let i = 0; i < npts; i++) grid.push(i / (npts - 1));
+      function mapProgress(p, frac) {
+        let targetPhase = 3, q = 1;
+        for (let pi = 0; pi < 4; pi++) {
+          if (p <= cumAvg[pi + 1] + 1e-12) {
+            targetPhase = pi;
+            const cd = cumAvg[pi + 1] - cumAvg[pi];
+            q = cd > 1e-12 ? (p - cumAvg[pi]) / cd : 0;
+            q = Math.max(0, Math.min(1, q));
+            break;
+          }
+        }
+        let gs = 0;
+        for (let pi = 0; pi < targetPhase; pi++) gs += Number(frac[phases[pi]]) || 0;
+        const gd = Number(frac[phases[targetPhase]]) || 0;
+        return Math.max(0, Math.min(1, gs + q * gd));
+      }
+      function interp(xs, ys, x) {
+        if (!Array.isArray(xs) || !Array.isArray(ys) || !xs.length || !ys.length) return NaN;
+        if (x <= xs[0]) return Number(ys[0]);
+        if (x >= xs[xs.length - 1]) return Number(ys[ys.length - 1]);
+        for (let i = 0; i < xs.length - 1; i++) {
+          if (x <= xs[i + 1] + 1e-12) {
+            const w = xs[i + 1] > xs[i] ? (x - xs[i]) / (xs[i + 1] - xs[i]) : 0;
+            const a = Number(ys[i]), b = Number(ys[i + 1]);
+            if (Number.isFinite(a) && Number.isFinite(b)) return a + w * (b - a);
+            return Number.isFinite(a) ? a : b;
+          }
+        }
+        return Number(ys[ys.length - 1]);
+      }
+      const outGroups = groups.map((g, gi) => {
+        const n = norms[gi];
+        const frac = n.phase_fractions || avgFrac;
+        const seriesOut = {};
+        Object.keys(n.series || {}).forEach(m => {
+          const sr = n.series[m];
+          const progArr = (Array.isArray(sr.progress) && sr.progress.length) ? sr.progress.map(Number) : (sr.t_h || []).map(t => Number(t) / (Number(n.mean_cycle_h) || 1));
+          const tOut = [], pOut = [], meanOut = [], sdOut = [], nOut = [];
+          grid.forEach(p => {
+            const gp = mapProgress(p, frac);
+            const mv = interp(progArr, sr.mean || [], gp);
+            if (!Number.isFinite(mv)) return;
+            const sdv = interp(progArr, sr.sd || [], gp);
+            const nv = interp(progArr, sr.n || [], gp);
+            tOut.push(Number((p * commonCycle).toFixed(4)));
+            pOut.push(Number(p.toFixed(6)));
+            meanOut.push(Number(mv.toFixed(6)));
+            sdOut.push(Number.isFinite(sdv) && sdv >= 0 ? Number(sdv.toFixed(6)) : 0);
+            nOut.push(Number.isFinite(nv) ? Math.round(nv) : 0);
+          });
+          seriesOut[m] = { t_h: tOut, progress: pOut, mean: meanOut, sd: sdOut, n: nOut };
+        });
+        return { label: g.label, curves: { series: seriesOut, mode: 'phase_normalized', mean_cycle_h: commonCycle } };
+      });
+      const phaseBands = [];
+      let st = 0;
+      phases.forEach(ph => {
+        const en = st + avgFrac[ph] * commonCycle;
+        if (en > st + 1e-9) phaseBands.push({ phase: ph, label: ph, start_h: st, end_h: en });
+        st = en;
+      });
+      const noteBits = [];
+      if (groups.length === 1) {
+        const n0 = norms[0];
+        noteBits.push((n0.note || ('Average cell over ' + (n0.n_cells || 0) + ' complete dividing cells.')) + ' Phase background shows mean phase durations.');
+      } else {
+        noteBits.push('Average cell: individual cells aligned at G1/S, S/G2 and G2/M transitions and averaged per run; common average-cycle axis uses the mean cycle duration across runs (' + fmt(commonCycle, 2) + ' h).');
+        noteBits.push('Complete dividing cells per run: ' + norms.map(n => (n.n_cells || 0)).join(', ') + '.');
+      }
+      return { groups: outGroups, phaseBands: phaseBands, xLabel: 'Average cell-cycle time (h)', mode: eff, normalizedAvailable: true, noteBits: noteBits, commonCycle: commonCycle };
+    }
+    const mode0 = (groups[0].curves && groups[0].curves.mode) || 'birth_synchronized';
+    const xLabel = (mode0 === 'population_mean' || mode0 === 'mixed') ? 'Time (h)' : 'Time since birth (h)';
+    return { groups: groups, phaseBands: [], xLabel: xLabel, mode: eff, normalizedAvailable: normOk, noteBits: [] };
   }
   function ccMarkerPresent(groups, opts) {
     const present = [];
@@ -808,7 +906,7 @@
       cmpRegions: null, cmpKnownRegionIds: [], cmpAutoRegions: true,
       cmpWindows: null, cmpPhase: 'G1', cmpPlotType: 'violin',
       cmpSeq: 0, cmpEntries: [], cmpSelections: [], cmpGroups: [], cmpPhaseOpts: null,
-      markerShowSd: true, markerGroups: [], markerOpts: null,
+      markerShowSd: true, markerMode: 'normalized', markerGroups: [], markerOpts: null,
       cmpMarkerSd: false, cmpMarkerGroups: [], cmpMarkerOpts: null,
       seq: 0, loading: false
     };
@@ -1291,15 +1389,26 @@
           ? ('All cells in selection (n=' + stackData.n_cells + ') · mean phase durations per cell over the ' + when + (tf.region_applied ? ' · region filter applied' : '') + '.')
           : 'No timed cells in this selection/timeframe.';
       }
-      // birth-synchronised marker trajectories (mean ± SD)
+      // marker trajectories (phase-normalised average cell by default, or raw time-since-birth)
       const markerCanvas = $('#ccMarkerCanvas');
       const mc = d.marker_curves;
-      const markerGroups = (mc && mc.available) ? [{ label: 'Selected cells', curves: mc }] : [];
-      const markerBands = ccMarkerPhaseBands(subset);
+      const rawMarkerGroups = (mc && mc.available) ? [{ label: 'Selected cells', curves: mc }] : [];
+      const normAvailable = !!(mc && mc.normalized && mc.normalized.available);
+      const modeSel = $('#ccMarkerMode');
+      if (modeSel) {
+        const wrap = modeSel.closest('.field');
+        if (wrap) wrap.classList.toggle('hidden-section', !normAvailable);
+        if (!normAvailable) state.markerMode = 'birth';
+        else if (state.markerMode !== 'birth') state.markerMode = 'normalized';
+        modeSel.value = state.markerMode;
+      }
+      const prep = ccPrepareMarkerGroups(rawMarkerGroups, state.markerMode === 'normalized' ? 'normalized' : 'birth', { showSd: !!state.markerShowSd });
+      const markerGroups = prep.groups;
+      const markerBands = prep.mode === 'normalized' ? prep.phaseBands : ccMarkerPhaseBands(subset);
       const markerOpts = {
         showSd: !!state.markerShowSd,
         phaseBands: markerBands,
-        xLabel: mc && mc.mode === 'population_mean' ? 'Time (h)' : 'Time since birth (h)',
+        xLabel: prep.xLabel,
         yLabel: 'Simulated abundance (AU)'
       };
       state.markerGroups = markerGroups;
@@ -1322,7 +1431,9 @@
       if (mNote) {
         const bits = [];
         if (markerGroups.length) {
-          if (mc.mode === 'population_mean') {
+          if (prep.mode === 'normalized' && mc.normalized) {
+            bits.push.apply(bits, prep.noteBits);
+          } else if (mc.mode === 'population_mean') {
             bits.push(mc.note || 'Population mean ± SD vs absolute time (birth-synchronised per-cell markers unavailable for this bulk result).');
           } else {
             bits.push('Mean ± SD across ' + (mc.n_cells || 0) + ' cells, synchronised to each cell\'s birth (t = 0 at birth); phase background uses mean phase durations.');
@@ -1450,6 +1561,11 @@
     if (markerSdChk) {
       markerSdChk.checked = !!state.markerShowSd;
       markerSdChk.addEventListener('change', () => { state.markerShowSd = !!markerSdChk.checked; if (state.data && state.data.available) renderAll(); });
+    }
+    const markerModeSel = $('#ccMarkerMode');
+    if (markerModeSel) {
+      markerModeSel.value = state.markerMode;
+      markerModeSel.addEventListener('change', () => { state.markerMode = markerModeSel.value === 'birth' ? 'birth' : 'normalized'; if (state.data && state.data.available) renderAll(); });
     }
     // heatmap hover tooltip (lineage bands: pick the cell whose band and lifetime contain the pointer)
     const heatCanvas = $('#ccHeatCanvas');
@@ -1872,7 +1988,7 @@
     let state = card._cmpCCState;
     if (!state) {
       state = { seq: 0, plotType: 'violin', entries: [], skipped: [], t0: null, t1: null, runs: [],
-                markerShowSd: false, markerGroups: [], markerOpts: null };
+                markerShowSd: false, markerMode: 'normalized', markerGroups: [], markerOpts: null };
       card._cmpCCState = state;
     }
     state.runs = runs;
@@ -1962,17 +2078,28 @@
           title: 'Total cell-cycle time by run — ' + (pt === 'box' ? 'box plots' : 'violin plots') + ' (h)'
         });
       }
-      // overlay birth-synchronised marker trajectories for each run/condition
-      const markerGroups = entries.map((e, i) => ({ label: e.label, curves: e.data.marker_curves }))
+      // overlay marker trajectories (phase-normalised average cell by default, or raw time-since-birth)
+      const rawMarkerGroups = entries.map((e, i) => ({ label: e.label, curves: e.data.marker_curves }))
         .filter(g => g && g.curves && g.curves.available);
-      const markerBands = ccMarkerPhaseBands((entries[0] && entries[0].data && entries[0].data.cells) || []);
-      const cmpRunModes = markerGroups.map(g => g.curves && g.curves.mode).filter(Boolean);
-      const markerMode = cmpRunModes.includes('population_mean')
-        ? (cmpRunModes.every(m => m === 'population_mean') ? 'population_mean' : 'mixed') : 'birth_synchronized';
+      const normAvail = rawMarkerGroups.length > 0 && rawMarkerGroups.every(g => g.curves.normalized && g.curves.normalized.available);
+      const cmpModeSel = $('#cmpCCMarkerMode');
+      if (cmpModeSel) {
+        const wrap = cmpModeSel.closest('.field');
+        if (wrap) wrap.classList.toggle('hidden-section', !normAvail);
+        if (!normAvail) state.markerMode = 'birth';
+        else if (state.markerMode !== 'birth') state.markerMode = 'normalized';
+        cmpModeSel.value = state.markerMode;
+      }
+      const prepM = ccPrepareMarkerGroups(rawMarkerGroups, state.markerMode === 'normalized' ? 'normalized' : 'birth', { showSd: !!state.markerShowSd });
+      const markerGroups = prepM.groups;
+      const markerBands = prepM.mode === 'normalized' ? prepM.phaseBands : ccMarkerPhaseBands((entries[0] && entries[0].data && entries[0].data.cells) || []);
+      const cmpRunModes = rawMarkerGroups.map(g => g.curves && g.curves.mode).filter(Boolean);
+      const markerMode = prepM.mode === 'normalized' ? 'phase_normalized' : (cmpRunModes.includes('population_mean')
+        ? (cmpRunModes.every(m => m === 'population_mean') ? 'population_mean' : 'mixed') : 'birth_synchronized');
       const markerOpts = {
         showSd: !!state.markerShowSd,
         phaseBands: markerBands,
-        xLabel: markerMode === 'population_mean' ? 'Time (h)' : (markerMode === 'mixed' ? 'Time (h)' : 'Time since birth (h)'),
+        xLabel: prepM.xLabel,
         yLabel: 'Simulated abundance (AU)'
       };
       state.markerGroups = markerGroups;
@@ -1996,9 +2123,15 @@
       if (markerNoteEl) {
         if (markerGroups.length) {
           const mb = [];
-          if (markerMode === 'population_mean') mb.push('Population mean ± SD vs absolute time (bulk fallback; per-cell markers not stored for these bulk results).');
-          else if (markerMode === 'mixed') mb.push('Overlay contains both birth-synchronised runs and population-mean bulk fallback runs (absolute-time x-axis).');
-          else mb.push('Mean trajectories overlaid per run/condition, synchronised to each cell\'s birth; same marker colour, line style distinguishes runs.');
+          if (markerMode === 'phase_normalized') {
+            mb.push.apply(mb, prepM.noteBits);
+          } else if (markerMode === 'population_mean') {
+            mb.push('Population mean ± SD vs absolute time (bulk fallback; per-cell markers not stored for these bulk results).');
+          } else if (markerMode === 'mixed') {
+            mb.push('Overlay contains both birth-synchronised runs and population-mean bulk fallback runs (absolute-time x-axis).');
+          } else {
+            mb.push('Mean trajectories overlaid per run/condition, synchronised to each cell\'s birth; same marker colour, line style distinguishes runs.');
+          }
           if (state.markerShowSd) mb.push('Shaded bands = mean ± SD.');
           markerNoteEl.textContent = mb.join(' · ');
         } else markerNoteEl.textContent = 'No marker trajectories available for the selected runs.';
@@ -2087,6 +2220,12 @@
       if (markerSdSel) markerSdSel.addEventListener('change', () => {
         const st = card._cmpCCState; if (!st) return;
         st.markerShowSd = !!markerSdSel.checked;
+        if (st.render) st.render();
+      });
+      const cmpMarkerModeSel = $('#cmpCCMarkerMode');
+      if (cmpMarkerModeSel) cmpMarkerModeSel.addEventListener('change', () => {
+        const st = card._cmpCCState; if (!st) return;
+        st.markerMode = cmpMarkerModeSel.value === 'birth' ? 'birth' : 'normalized';
         if (st.render) st.render();
       });
       $$('[data-cmp-marker-export]', card).forEach(btn => btn.addEventListener('click', () => {
