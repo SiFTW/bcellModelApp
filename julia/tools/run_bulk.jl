@@ -268,6 +268,9 @@ const TC_ALG = make_strategyA_solver(tcSolverAlg; autodiff = useAutodiff)
 # exist, so mean-species indexes are looked up in `syms` (as spatial.jl).
 const KEY_SPECIES_BULK = CFG_STORE_ALL ? String.(collect(syms)) : (CFG_STORE_SPECIES === nothing ? ["cMyc", "Bcl2c", "BclxL", "Mcl1", "RelAnp50n", "cRelnp50n", "RelBnp52n", "CPARP"] : [String(s) for s in CFG_STORE_SPECIES])
 const KEY_IDX_BULK = Dict(s => findfirst(==(s), syms) for s in KEY_SPECIES_BULK)
+# Full-model population mean ± SD series for on-demand diagram concentration/flux plots.
+const ALL_SPECIES_BULK = String.(collect(syms))
+const ALL_IDX_BULK = [findfirst(==(s), syms) for s in ALL_SPECIES_BULK]
 for s in KEY_SPECIES_BULK
     KEY_IDX_BULK[s] === nothing && println("WARNING: species $s not in syms; mean_$s will be NaN")
 end
@@ -533,9 +536,12 @@ const NEXT_ID = Threads.Atomic{Int}(CFG_NFOUNDERS + 1)
 
 # ---------------- recording ----------------
 series_io = open(joinpath(OUTDIR, "series.csv"), "w")
+species_io = open(joinpath(OUTDIR, "species_series.csv"), "w")
 ev_io = open(joinpath(OUTDIR, "events.csv"), "w")
 println(series_io, "time_h,n_tumour,n_genmax,births,deaths_mito,deaths_other," *
         join(["mean_" * s for s in KEY_SPECIES_BULK], ","))
+println(species_io, "time_h," * join(["mean_" * s for s in ALL_SPECIES_BULK], ",") * "," *
+        join(["sd_" * s for s in ALL_SPECIES_BULK], ","))
 println(ev_io, "time_h,id,parent,event,cause,gen,founder")
 
 function bulk_means(alive_now)
@@ -550,12 +556,34 @@ function bulk_means(alive_now)
     end
     return vals
 end
+function bulk_all_stats(alive_now)
+    nsp = length(ALL_SPECIES_BULK)
+    means = Vector{Float64}(undef, nsp)
+    sds = Vector{Float64}(undef, nsp)
+    if isempty(alive_now)
+        fill!(means, NaN); fill!(sds, NaN)
+        return means, sds
+    end
+    for k in 1:nsp
+        j = ALL_IDX_BULK[k]
+        if j === nothing
+            means[k] = NaN; sds[k] = NaN
+        else
+            vals = [c.y[j] for c in alive_now]
+            means[k] = mean(vals)
+            sds[k] = length(vals) > 1 ? std(vals) : 0.0
+        end
+    end
+    return means, sds
+end
 function bulk_write_series(t_h, births, deaths_mito, deaths_other)
     alive_now = [c for c in cells if c.alive]
     gmax = isempty(alive_now) ? 0 : maximum(c.gen for c in alive_now)
     println(series_io, "$t_h,$(length(alive_now)),$gmax,$births,$deaths_mito,$deaths_other," *
             join(string.(bulk_means(alive_now)), ","))
-    flush(series_io)
+    means, sds = bulk_all_stats(alive_now)
+    println(species_io, "$t_h," * join(string.(means), ",") * "," * join(string.(sds), ","))
+    flush(series_io); flush(species_io)
     return alive_now
 end
 
@@ -642,7 +670,7 @@ for step in 1:nsteps
             "births=$births deaths_mito=$deaths_mito deaths_other=$deaths_other")
     flush(stdout)
 end
-close(series_io); close(ev_io)
+close(series_io); close(species_io); close(ev_io)
 
 open(joinpath(OUTDIR, "timing.txt"), "w") do io
     println(io, "wall_seconds=", round(time() - T_START_WALL, digits = 1))

@@ -45,6 +45,10 @@ try:
     import model_graph as model_graph_mod
 except Exception:
     model_graph_mod = None
+try:
+    import diagram_analysis as diagram_analysis_mod
+except Exception:
+    diagram_analysis_mod = None
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -716,6 +720,61 @@ class Handler(BaseHTTPRequestHandler):
                 if err or payload is None:
                     return self._err(404, err or "unknown run")
                 return self._json(payload)
+            m = re.match(r"^/api/runs/([^/]+)/diagram/species/(.+)$", path)
+            if m:
+                if diagram_analysis_mod is None:
+                    return self._err(500, "diagram analysis module unavailable")
+                slug = urllib.parse.unquote(m.group(1))
+                species = urllib.parse.unquote(m.group(2))
+                rdir = os.path.join(RESULTS_DIR, slug)
+                if not slug_ok(slug) or not os.path.isdir(rdir):
+                    return self._err(404, "unknown run")
+                return self._json(diagram_analysis_mod.species_payload(rdir, slug, species))
+            m = re.match(r"^/api/runs/([^/]+)/diagram/flux$", path)
+            if m:
+                if diagram_analysis_mod is None:
+                    return self._err(500, "diagram analysis module unavailable")
+                if model_graph_mod is None:
+                    return self._err(500, "model graph module unavailable")
+                slug = urllib.parse.unquote(m.group(1))
+                rdir = os.path.join(RESULTS_DIR, slug)
+                if not slug_ok(slug) or not os.path.isfile(os.path.join(rdir, "metadata.json")):
+                    return self._err(404, "unknown run")
+                qs = urllib.parse.parse_qs(u.query)
+                module = qs.get("module", [""])[0]
+                row_index = qs.get("row_index", [""])[0]
+                edge_type = qs.get("edge_type", [""])[0]
+                edge_species = qs.get("edge_species", [""])[0]
+                try:
+                    meta = json.load(open(os.path.join(rdir, "metadata.json")))
+                except Exception:
+                    meta = {}
+                spec, _jid = _load_job_spec(slug)
+                mid = (spec or {}).get("model_id") or meta.get("model_id") or "tf7-combined"
+                man = _model_for_id_or_none(mid) or _model_for_id_or_none("tf7-combined")
+                if not man:
+                    return self._err(404, "model not found for run")
+                try:
+                    files = model_graph_mod.load_model_files(man)
+                except Exception as e:  # noqa: BLE001
+                    return self._json({"available": False, "reason": "Could not load model files: " + str(e)})
+                try:
+                    payload, _perr = recreate_payload(slug)
+                except Exception:
+                    payload = None
+                if not isinstance(payload, dict):
+                    spec2 = spec if isinstance(spec, dict) else {}
+                    treat = spec2.get("treatment") or {}
+                    payload = {
+                        "curves": spec2.get("curves") or {},
+                        "mutations": spec2.get("mutations") or [],
+                        "treatment": treat if isinstance(treat, dict) else {},
+                        "model_id": mid,
+                    }
+                res = diagram_analysis_mod.flux_payload(
+                    rdir, slug, module, row_index, files, payload,
+                    edge_type=edge_type, edge_species=edge_species)
+                return self._json(res)
             m = re.match(r"^/api/runs/([^/]+)/series$", path)
             if m:
                 slug = m.group(1)

@@ -4228,7 +4228,7 @@ async function renderRun(app, slug) {
       '<canvas id="regionChart" class="main-chart region-chart" width="1000" height="460"></canvas>' +
       '<div id="regionStats" class="region-stats"></div>' +
     '</section>' +
-    '<section class="card" id="runModelCard"><h2>Model diagram <span class="muted" style="font-size:13px;font-weight:400">click a module then a species node to plot mean ± SD concentration</span></h2>' +
+    '<section class="card" id="runModelCard"><h2>Model diagram <span class="muted" style="font-size:13px;font-weight:400">click a module, then a species node for concentration mean ± SD or an arrow for its rate-law flux</span></h2>' +
       '<div id="runModelGraphHost"><p class="muted">Loading model diagram…</p></div></section>' +
     '<section class="card"><h2>Downloads</h2><div id="downloadsWrap"><p class="muted">Loading…</p></div></section>';
 

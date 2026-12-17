@@ -737,6 +737,11 @@ summ_io = open(joinpath(RUNDIR, "summary.csv"), _rec_append ? "a" : "w")
 _rec_append || println(summ_io, "time_h,n_tumour,n_genmax,births,deaths_mito,deaths_other,suppressed_div," *
     join(["mean_" * s for s in KEY_SPECIES], ",") * "," * join(["sd_" * s for s in KEY_SPECIES], ",") *
     ",n_stromal")
+# Full-model population mean ± SD series for on-demand diagram concentration/flux plots.
+const ALL_SPECIES_SP = String.(collect(syms))
+species_io = open(joinpath(RUNDIR, "species_series.csv"), _rec_append ? "a" : "w")
+_rec_append || println(species_io, "time_h," * join(["mean_" * s for s in ALL_SPECIES_SP], ",") * "," *
+    join(["sd_" * s for s in ALL_SPECIES_SP], ","))
 ev_io = open(joinpath(RUNDIR, "events.csv"), _rec_append ? "a" : "w")
 _rec_append || println(ev_io, "time_h,id,parent,event,cause,gen,founder")
 
@@ -910,6 +915,18 @@ for step in (step0 + 1):nsteps
     gmax = isempty(alive_now) ? 0 : maximum(c.gen for c in alive_now)
     println(summ_io, "$(step*DT_MIN/60),$(length(alive_now)),$gmax,$births,$deaths_mito,$deaths_other,$suppressed," *
         join(means, ",") * "," * join(sds, ",") * ",$(length(stromal))")
+    all_means = Float64[]; all_sds = Float64[]
+    for j in 1:length(syms)
+        if isempty(alive_now)
+            push!(all_means, 0.0); push!(all_sds, 0.0)
+        else
+            vals = [c.y[j] for c in alive_now]
+            push!(all_means, mean(vals))
+            push!(all_sds, length(vals) > 1 ? std(vals) : 0.0)
+        end
+    end
+    println(species_io, "$(step*DT_MIN/60)," * join(all_means, ",") * "," * join(all_sds, ","))
+    flush(species_io)
     if get(ENV, "SPATIAL_NO_RECORD", "0") != "1"  # diagnostic toggle: skip snapshot/summary IO
         flush(snap_io); flush(summ_io); flush(ev_io)
         write_snapshot(step, step * DT_MIN / 60, cells, stromal)
@@ -929,7 +946,7 @@ for step in (step0 + 1):nsteps
         println("step $step/$nsteps t=$(step*DT_MIN/60)h alive=$(length(alive_now)) births=$births deaths_mito=$deaths_mito")
     end
 end
-close(snap_io); close(summ_io); close(ev_io)
+close(snap_io); close(summ_io); close(species_io); close(ev_io)
 if CKPT_EVERY_H > 0
     # final checkpoint at the chunk boundary even if the population went extinct mid-chunk
     save_checkpoint(joinpath(RUNDIR, "checkpoint_$(Int(nsteps * DT_MIN / 60))h.bin"))

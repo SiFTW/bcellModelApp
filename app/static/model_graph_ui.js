@@ -628,7 +628,9 @@
           '<span class="sbgn-legend-item"><span class="ui-dot" style="background:#f5f3ff;border:1px solid #5b4b9a"></span> Shared / exported</span>' +
           '<span class="sbgn-legend-item"><span class="ui-dot" style="background:#ffffff;border:2px solid #334155"></span> Reaction</span>' +
           '<span class="sbgn-legend-item"><span style="display:inline-block;width:22px;border-top:2px dashed #1b7a6e"></span> Modulation</span>' +
-          '<span class="muted" style="margin-left:auto">Click a species node, reaction square or arrow to inspect' + (state.mode === 'edit' ? ' and edit its CSV rows.' : ' its reactions and parameters.') + '</span>' +
+          '<span class="muted" style="margin-left:auto">' + (state.opts && state.opts.slug && state.mode !== 'edit'
+            ? 'Click a species node for its concentration mean ± SD; click an arrow or reaction square for rate-law flux.'
+            : 'Click a species node, reaction square or arrow to inspect' + (state.mode === 'edit' ? ' and edit its CSV rows.' : ' its reactions and parameters.')) + '</span>' +
           '</div>';
       }
       return '<div class="sbgn-legend">' +
@@ -1264,7 +1266,8 @@
         (g.shared_species && g.shared_species.length ? '<p class="muted" style="font-size:12px">Shared/exported: ' + esc(g.shared_species.slice(0, 12).join(', ')) + (g.shared_species.length > 12 ? '…' : '') + '</p>' : '') +
         '<p class="muted" style="font-size:12.5px">' + (isLink
           ? 'Species are grouped into functional zones by the module they feed or regulate. Each zone backdrop labels its target module; click any species, reaction square or arrow to inspect it.'
-          : 'Species are arranged in functional zones (receptor, cytoplasm, nucleus, phase modules, etc.) with orthogonal routed reactions. Click a species node, reaction square or any arrow to inspect its CSV/rate-law/parameter rows' + (state.mode === 'edit' ? ' and edit them.' : '.')) + '</p>' +
+          : 'Species are arranged in functional zones (receptor, cytoplasm, nucleus, phase modules, etc.) with orthogonal routed reactions. Click a species node, reaction square or any arrow to inspect its CSV/rate-law/parameter rows' + (state.mode === 'edit' ? ' and edit them.' : '.')) +
+        (state.opts && state.opts.slug && state.mode !== 'edit' ? ' In this result view, clicking a species node plots its concentration mean ± SD and clicking an arrow plots its rate-law flux.' : '') + '</p>' +
         (state.mode === 'edit' ? '<div class="btn-row"><button type="button" class="small primary" id="sbgnInspAddBtn">+ Add reaction</button></div>' : '') +
         '</div>' +
         routeListHtml(relevant, isLink ? 'Cross-module regulation routes (species → target)' : 'Cross-module regulation involving this module');
@@ -1347,40 +1350,96 @@
       const wrap = $('#sbgnSpeciesPlotWrap', inspector);
       if (!wrap) return;
       if (!state.opts || !state.opts.slug) return;
-      wrap.innerHTML = '<p class="muted" style="font-size:12.5px">Loading time course for ' + xesc(spName) + '…</p>';
+      wrap.innerHTML = '<p class="muted" style="font-size:12.5px">Loading concentration time course for ' + xesc(spName) + '…</p>';
       try {
-        if (!state.seriesCache) state.seriesCache = await fetchJSON('/api/runs/' + encodeURIComponent(state.opts.slug) + '/series');
-        const sd = state.seriesCache || {};
-        const cols = sd.columns || [], rows = sd.rows || [];
-        const lower = cols.map(c => String(c).toLowerCase());
-        let meanIdx = lower.indexOf(('mean_' + spName).toLowerCase());
-        if (meanIdx === -1) meanIdx = lower.indexOf(spName.toLowerCase());
-        if (meanIdx === -1) {
-          wrap.innerHTML = '<p class="muted" style="font-size:12.5px">Species ' + xesc(spName) + ' was not stored in this run’s series (store it via Species storage or “Store all species” when submitting a run to see its time course here).</p>';
+        const res = await fetchJSON('/api/runs/' + encodeURIComponent(state.opts.slug) + '/diagram/species/' + encodeURIComponent(spName));
+        if (!res || !res.available) {
+          wrap.innerHTML = '<h4>Concentration over time</h4><p class="muted" style="font-size:12.5px">' + xesc((res && res.reason) || ('Species ' + spName + ' is not available in this result.')) + '</p>';
           return;
         }
-        let sdIdx = lower.indexOf(('sd_' + spName).toLowerCase());
-        if (sdIdx === -1 && String(cols[meanIdx]).toLowerCase().indexOf('mean_') === 0) sdIdx = lower.indexOf(('sd_' + String(cols[meanIdx]).slice(5)).toLowerCase());
-        const tIdx = lower.indexOf('time_h') !== -1 ? lower.indexOf('time_h') : 0;
+        const times = res.time || [], means = res.mean || [], sds = res.sd || null;
         const pts = [], bands = [];
-        rows.forEach(r => {
-          const t = Number(r[tIdx]), v = Number(r[meanIdx]);
-          if (!Number.isFinite(t) || !Number.isFinite(v)) return;
+        for (let i = 0; i < times.length; i++) {
+          const t = Number(times[i]), v = Number(means[i]);
+          if (!Number.isFinite(t) || !Number.isFinite(v)) continue;
           pts.push([t, v]);
-          if (sdIdx !== -1) { const sdv = Number(r[sdIdx]); bands.push(Number.isFinite(sdv) && sdv >= 0 ? [v - sdv, v + sdv] : null); }
-        });
-        wrap.innerHTML = '<h4>Mean ± SD concentration over time</h4><canvas id="sbgnRunSpeciesCanvas" style="width:100%;height:210px" class="main-chart"></canvas>';
+          if (sds && sds[i] !== null && sds[i] !== undefined && Number.isFinite(Number(sds[i]))) {
+            const sdv = Number(sds[i]);
+            bands.push([v - sdv, v + sdv]);
+          } else bands.push(null);
+        }
+        if (!pts.length) {
+          wrap.innerHTML = '<h4>Concentration over time</h4><p class="muted" style="font-size:12.5px">No finite concentration points were stored for ' + xesc(spName) + '.</p>';
+          return;
+        }
+        const hasSd = bands.some(Boolean);
+        const heading = 'Concentration over time — ' + (hasSd ? 'mean ± SD' : 'mean');
+        wrap.innerHTML = '<h4>' + heading + '</h4>' +
+          '<canvas id="sbgnRunSpeciesCanvas" style="width:100%;height:220px" class="main-chart"></canvas>' +
+          '<p class="muted sbgn-plot-note">' + xesc(res.note || '') + '</p>';
         const canvas = $('#sbgnRunSpeciesCanvas', wrap);
         if (canvas && typeof drawChart === 'function') {
           const series = { label: spName, color: PALETTE[0], points: pts, visible: true };
-          if (bands.some(Boolean)) series.band = bands;
-          drawChart(canvas, [series], { xLabel: cols[tIdx] || 'time_h', yLabel: spName, width: 300, height: 210, small: true });
+          if (hasSd) series.band = bands;
+          drawChart(canvas, [series], { xLabel: res.time_label || 'time_h', yLabel: spName, width: 300, height: 220, small: true });
         }
         if (state.opts && typeof state.opts.onSpeciesClick === 'function') {
           try { state.opts.onSpeciesClick(spName, moduleName, pts); } catch (e) { /* ignore */ }
         }
       } catch (err) {
-        wrap.innerHTML = '<p class="muted" style="font-size:12.5px">Could not load species time course: ' + xesc(err && err.message ? err.message : err) + '</p>';
+        wrap.innerHTML = '<h4>Concentration over time</h4><p class="muted" style="font-size:12.5px">Could not load species time course: ' + xesc(err && err.message ? err.message : err) + '</p>';
+      }
+    }
+
+    async function plotRunFlux(rowIndex, edgeInfo) {
+      const wrap = $('#sbgnFluxPlotWrap', inspector);
+      if (!wrap) return;
+      if (!state.opts || !state.opts.slug || !state.currentModule) return;
+      wrap.innerHTML = '<p class="muted" style="font-size:12.5px">Evaluating flux from the rate-law terms…</p>';
+      try {
+        const qs = new URLSearchParams();
+        qs.set('module', state.currentModule);
+        qs.set('row_index', String(rowIndex));
+        if (edgeInfo && edgeInfo.edgeType) qs.set('edge_type', edgeInfo.edgeType);
+        if (edgeInfo && edgeInfo.species) qs.set('edge_species', edgeInfo.species);
+        const res = await fetchJSON('/api/runs/' + encodeURIComponent(state.opts.slug) + '/diagram/flux?' + qs.toString());
+        if (!res || !res.available) {
+          wrap.innerHTML = '<p class="muted" style="font-size:12.5px">' + xesc((res && res.reason) || 'Flux is not available for this arrow.') + '</p>';
+          return;
+        }
+        const times = res.time || [], flux = res.flux || [];
+        const pts = [];
+        for (let i = 0; i < times.length; i++) {
+          const t = Number(times[i]), v = Number(flux[i]);
+          if (Number.isFinite(t) && Number.isFinite(v)) pts.push([t, v]);
+        }
+        if (!pts.length) { wrap.innerHTML = '<p class="muted" style="font-size:12.5px">No finite flux values were produced for this arrow.</p>'; return; }
+        const roleNames = { consumption: 'consumption arrow (species → reaction)', production: 'production arrow (reaction → species)', modulation: 'modulation arrow (modifier → reaction rate)' };
+        let roleLine = '';
+        if (edgeInfo && edgeInfo.edgeType) {
+          roleLine = '<p class="muted sbgn-plot-note">Arrow: ' + xesc((edgeInfo.species ? edgeInfo.species + ' · ' : '') + (roleNames[edgeInfo.edgeType] || edgeInfo.edgeType)) + '</p>';
+        }
+        const rs = res.effective_reactions || [];
+        let exprHtml = '';
+        if (rs.length === 1) {
+          const r = rs[0];
+          exprHtml = '<p class="sbgn-flux-formula"><strong>' + xesc(r.kinetic_law || res.kinetic_law || 'rate law') + '</strong> = ' + xesc(r.resolved_definition || r.law_definition || res.law_definition || '') + '</p>';
+        } else if (rs.length > 1) {
+          exprHtml = '<details class="ui-details" style="margin:4px 0"><summary>Effective rate laws (' + rs.length + ' linking reactions summed)</summary><div class="sbgn-param-list" style="margin-top:6px">' +
+            rs.map(r => '<div class="sbgn-param-row"><span class="sbgn-param-name">' + xesc((r.substrate || '∅') + ' → ' + (r.products || '∅')) + '</span><span class="muted">' + xesc(r.kinetic_law || '') + (r.resolved_definition ? ' = ' + xesc(r.resolved_definition) : '') + '</span></div>').join('') + '</div></details>';
+        }
+        const peakTxt = res.peak ? ('Peak |flux| = ' + fmt(res.peak.value) + ' at t = ' + fmt(res.peak.time) + ' h') : '';
+        wrap.innerHTML = roleLine + exprHtml +
+          '<canvas id="sbgnFluxCanvas" style="width:100%;height:220px" class="main-chart"></canvas>' +
+          '<p class="muted sbgn-plot-note">' + xesc(res.method || '') + (peakTxt ? ' · ' + xesc(peakTxt) : '') + '</p>';
+        const canvas = $('#sbgnFluxCanvas', wrap);
+        if (canvas && typeof drawChart === 'function') {
+          const palette = (typeof PALETTE !== 'undefined' && PALETTE.length > 2) ? PALETTE[2] : '#2f9e5f';
+          drawChart(canvas, [{ label: 'reaction flux', color: palette, points: pts, visible: true }],
+            { xLabel: res.time_label || 'time_h', yLabel: 'reaction flux', width: 300, height: 220, small: true });
+        }
+      } catch (err) {
+        wrap.innerHTML = '<p class="muted" style="font-size:12.5px">Could not evaluate flux: ' + xesc(err && err.message ? err.message : err) + '</p>';
       }
     }
 
@@ -1395,13 +1454,14 @@
         '<datalist id="sbgnLawList">' + laws.sort().map(s => '<option value="' + xesc(s) + '"></option>').join('') + '</datalist>' +
         '<datalist id="sbgnParamList">' + params.sort().map(s => '<option value="' + xesc(s) + '"></option>').join('') + '</datalist>';
     }
-    function renderReactionInspector(rowIndex, isAdd) {
+    function renderReactionInspector(rowIndex, isAdd, edgeInfo) {
       showInspector();
       const g = state.moduleGraph; if (!g) return;
       const rx = isAdd ? { row_index: -1, substrate: '', products: '', kinetic_law: '', modifiers: '', parameters: '' } : findReaction(rowIndex);
       if (!rx) { inspector.innerHTML = '<p class="muted">Reaction not found.</p>'; return; }
       state.selection = { type: 'reaction', row_index: rx.row_index };
       const editing = state.mode === 'edit';
+      const showFlux = !isAdd && !editing && state.opts && state.opts.slug;
       const lawName = String(rx.kinetic_law || '');
       const lawObj = (g.rate_laws || {})[lawName];
       const lawDef = rx.law_definition !== undefined ? rx.law_definition : (lawObj ? lawObj.definition : '');
@@ -1428,6 +1488,10 @@
         (editing ? '<div class="btn-row"><button type="button" class="small primary" id="sbrSaveReaction">' + (isAdd ? 'Add reaction' : 'Save reaction changes') + '</button>' +
           (!isAdd ? '<button type="button" class="small danger-ghost" id="sbrDeleteReaction">Delete reaction</button>' : '<button type="button" class="small" id="sbrCancelAdd">Cancel</button>') + '</div>' : '') +
         '</div></div>';
+      if (showFlux) {
+        const fluxHeading = (edgeInfo && edgeInfo.edgeType) ? 'Flux through arrow' : 'Reaction flux over time';
+        html += '<div class="ui-inspector-section sbgn-flux-section" id="sbgnFluxSection"><h4>' + fluxHeading + '</h4><div id="sbgnFluxPlotWrap"><p class="muted" style="font-size:12.5px">Evaluating flux from the rate-law terms…</p></div></div>';
+      }
       if (!isAdd) {
         html += '<div class="ui-inspector-section"><h4>Rate law definition</h4>';
         if (!lawName) html += '<p class="muted" style="font-size:12.5px">No kinetic law selected.</p>';
@@ -1458,6 +1522,7 @@
       }
       inspector.innerHTML = html;
       wireReactionHandlers(rx, isAdd, paramRows, lawName, lawModule);
+      if (showFlux) plotRunFlux(rx.row_index, edgeInfo || null).catch(() => {});
     }
 
     function wireReactionHandlers(rx, isAdd, paramRows, lawName, lawModule) {
@@ -1527,12 +1592,12 @@
       }));
     }
 
-    function selectReaction(rowIndex, scrollToInspector) {
+    function selectReaction(rowIndex, scrollToInspector, edgeInfo) {
       if (!state.moduleGraph) return;
       const rx = findReaction(rowIndex);
       if (!rx) return;
       markSelectedSvg({ reactionRow: rx.row_index });
-      renderReactionInspector(rx.row_index, false);
+      renderReactionInspector(rx.row_index, false, edgeInfo || null);
       if (scrollToInspector) { try { inspector.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) { /* ignore */ } }
     }
     function markSelectedSvg(sel) {
@@ -1718,6 +1783,15 @@
           const spName = fateG.getAttribute('data-species');
           if (spName) { markSelectedSvg({ species: spName }); renderSpeciesInspector(spName, ''); }
           return;
+        }
+        const edgeEl = t.closest('.sbgn-edge-group');
+        if (edgeEl && state.currentModule) {
+          const rowAttr = edgeEl.getAttribute('data-reaction-row');
+          const row = parseInt(rowAttr, 10);
+          if (Number.isFinite(row)) {
+            selectReaction(row, true, { species: edgeEl.getAttribute('data-species') || '', edgeType: edgeEl.getAttribute('data-edge-type') || '' });
+            return;
+          }
         }
         const rxEl = t.closest('[data-reaction-row]');
         if (rxEl) {
@@ -1929,7 +2003,7 @@
     return (async () => {
       try {
         const res = await fetchJSON('/api/runs/' + encodeURIComponent(slug) + '/modelgraph');
-        host.innerHTML = '<p class="muted" style="font-size:12.5px">Model: <strong>' + esc((res.model_name || res.model_id || 'TF7 combined')) + '</strong>' + (res.fallback_default ? ' (original model unavailable; showing default)' : '') + '. Click a module to open its reaction map; click a species node to plot its mean ± SD time course.</p><div id="runGraphHost"></div>';
+        host.innerHTML = '<p class="muted" style="font-size:12.5px">Model: <strong>' + esc((res.model_name || res.model_id || 'TF7 combined')) + '</strong>' + (res.fallback_default ? ' (original model unavailable; showing default)' : '') + '. Click a module to open its reaction map; click any species node for its concentration mean ± SD time course, or any arrow for its rate-law flux.</p><div id="runGraphHost"></div>';
         const inner = host.querySelector('#runGraphHost');
         return createDiagram(inner, Object.assign({}, opts || {}, { mode: 'view', modelId: res.model_id || 'tf7-combined', slug: slug, overviewData: res }));
       } catch (err) {
