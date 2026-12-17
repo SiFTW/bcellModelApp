@@ -595,6 +595,71 @@ function normalizeChartVlines(raw) {
     return { x, label: v.label ? String(v.label) : '', color: v.color ? String(v.color) : '#b45309', dash: v.dash };
   }).filter(Boolean);
 }
+function foldChangePoints(points, band) {
+  const src = Array.isArray(points) ? points : [];
+  let base = null;
+  for (let i = 0; i < src.length; i++) {
+    const t = Number(src[i] && src[i][0]), y = Number(src[i] && src[i][1]);
+    if (!Number.isFinite(t) || !Number.isFinite(y)) continue;
+    if (Math.abs(t) < 1e-9) { base = y; break; }
+    if (base === null && t > 0) base = y;
+  }
+  if (base === null || !Number.isFinite(base) || Math.abs(base) < 1e-300) {
+    return { points: [], band: Array.isArray(band) ? band.map(() => null) : null, baseline: base, ok: false };
+  }
+  const pts = [];
+  for (let i = 0; i < src.length; i++) {
+    const t = Number(src[i] && src[i][0]), y = Number(src[i] && src[i][1]);
+    if (Number.isFinite(t) && Number.isFinite(y)) pts.push([t, y / base]);
+  }
+  let outBand = band;
+  if (Array.isArray(band)) {
+    outBand = band.map(b => {
+      if (!Array.isArray(b)) return null;
+      const lo = Number(b[0]), hi = Number(b[1]);
+      if (!Number.isFinite(lo) || !Number.isFinite(hi)) return null;
+      const a = lo / base, c = hi / base;
+      return [Math.min(a, c), Math.max(a, c)];
+    });
+  }
+  return { points: pts, band: outBand, baseline: base, ok: true };
+}
+function prependSteadyState(points, band) {
+  const src = Array.isArray(points) ? points : [];
+  if (!src.length) return { points: src, band: Array.isArray(band) ? band : band };
+  const firstT = Number(src[0] && src[0][0]);
+  if (!Number.isFinite(firstT) || firstT <= -1 + 1e-9) return { points: src, band };
+  let baseVal = Number(src[0][1]);
+  let baseBand = Array.isArray(band) ? band[0] : null;
+  for (let i = 0; i < src.length; i++) {
+    const t = Number(src[i] && src[i][0]);
+    if (!Number.isFinite(t)) continue;
+    if (Math.abs(t) < 1e-9) {
+      baseVal = Number(src[i][1]);
+      baseBand = Array.isArray(band) ? band[i] : null;
+      break;
+    }
+    if (t > 0) break;
+  }
+  const outPts = [[-1, baseVal]].concat(src.map(p => [Number(p[0]), Number(p[1])]));
+  let outBand = band;
+  if (Array.isArray(band)) {
+    outBand = [Array.isArray(baseBand) ? [Number(baseBand[0]), Number(baseBand[1])] : null]
+      .concat(band.map(b => Array.isArray(b) ? [Number(b[0]), Number(b[1])] : null));
+  }
+  return { points: outPts, band: outBand };
+}
+function applyValuePresentation(points, band, foldMode) {
+  let pts = Array.isArray(points) ? points : [];
+  let bnd = Array.isArray(band) ? band : null;
+  let baseline = null, ok = true;
+  if (foldMode) {
+    const f = foldChangePoints(pts, bnd);
+    pts = f.points; bnd = f.band; baseline = f.baseline; ok = f.ok;
+  }
+  const lead = prependSteadyState(pts, bnd);
+  return { points: lead.points, band: lead.band, baseline, ok };
+}
 /* series: [{label,color,points:[[x,y]],band:[[lo,hi]|null],visible}] ; opts: {xLabel,yLabel,logY,hoverX,small,vlines} */
 function drawChart(canvas, series, opts) {
   if (!canvas) return null;
@@ -654,7 +719,9 @@ function drawChart(canvas, series, opts) {
   ctx.textAlign = 'center'; ctx.textBaseline = 'top';
   niceTicks(xMin, xMax, opts.small ? 4 : 6).forEach(tx => {
     ctx.strokeStyle = '#eef1f5'; ctx.beginPath(); ctx.moveTo(X(tx), padT); ctx.lineTo(X(tx), padT + plotH); ctx.stroke();
-    ctx.fillStyle = '#5d6b7a'; ctx.fillText(fmtTick(tx), X(tx), padT + plotH + 4);
+    ctx.fillStyle = '#5d6b7a';
+    const txLabel = (opts.hideNegXLabels && tx < -1e-9) ? '' : fmtTick(tx);
+    ctx.fillText(txLabel, X(tx), padT + plotH + 4);
   });
   ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
   let yTicks;
@@ -858,7 +925,8 @@ function chartToSVG(seriesArr, opts) {
   xTicks.forEach(tx => {
     const px = fc(X(tx));
     parts.push('<line x1="' + px + '" y1="' + marginT + '" x2="' + px + '" y2="' + (marginT + plotH) + '" stroke="#eef1f5" stroke-width="1"/>');
-    parts.push('<text x="' + px + '" y="' + (marginT + plotH + 16) + '" font-size="11" fill="#5d6b7a" text-anchor="middle">' + xmlEscape(fmtTick(tx)) + '</text>');
+    const txLabel = (opts.hideNegXLabels && tx < -1e-9) ? '' : fmtTick(tx);
+    parts.push('<text x="' + px + '" y="' + (marginT + plotH + 16) + '" font-size="11" fill="#5d6b7a" text-anchor="middle">' + xmlEscape(txLabel) + '</text>');
   });
   yTicks.forEach((ty, i) => {
     const py = fc(Y(ty));
@@ -943,7 +1011,7 @@ function composeExportCanvas(seriesArr, opts) {
   temp.width = chartW; temp.height = chartH;
   try { Object.defineProperty(temp, 'clientWidth', { configurable: true, value: chartW }); } catch (e) { /* ignore */ }
   try { Object.defineProperty(temp, 'clientHeight', { configurable: true, value: chartH }); } catch (e) { /* ignore */ }
-  drawChart(temp, vis, { xLabel: opts.xLabel || '', yLabel: opts.yLabel || '', logY: !!opts.logY, hoverX: null, vlines: opts.vlines || [] });
+  drawChart(temp, vis, { xLabel: opts.xLabel || '', yLabel: opts.yLabel || '', logY: !!opts.logY, hoverX: null, vlines: opts.vlines || [], hideNegXLabels: !!opts.hideNegXLabels });
   /* drawChart scales its backing store by devicePixelRatio; keep final layout proportional */
   const scale = chartW ? ((temp.width / chartW) || 1) : 1;
   const titleBand = Math.round(56 * scale);
@@ -5044,6 +5112,7 @@ async function renderRun(app, slug) {
     '<section class="card"><h2>Time series</h2>' +
       '<div class="toolbar"><label class="field" for="varSelect"><span class="lbl">Variable</span><input type="text" id="varSelect" list="varSelectOptions" autocomplete="off" spellcheck="false" placeholder="Type to search, e.g. RelA" aria-label="Variable (autocomplete)" style="min-width:260px"><datalist id="varSelectOptions"></datalist></label>' +
       '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="logToggle"> Log scale (y)</label>' +
+      '<label class="field" title="Plot absolute values or fold change relative to t=0"><span class="lbl">Values</span><select id="runValueMode"><option value="absolute">Absolute values</option><option value="fold">Fold change from t=0</option></select></label>' +
       '<label class="field hidden-section" id="runErrWrap" title="Choose whether shaded error bands show SD across replicate runs or SD across individual cells (when available)."><span class="lbl">Error region</span><select id="runErrMode"><option value="replicate">Replicates</option><option value="cell">Cells</option></select></label>' +
       '<label class="inline-check hidden-section" id="runTreatLineWrap" title="Overlay the treatment start time as a dashed vertical line on the plot"><input type="checkbox" id="runTreatLine"> Treatment start</label>' +
       '<label class="field run-gen-show" title="Overlay per-generation counts on the cell-number curve (generation 1 = line colour, each generation lighter towards white, semi-transparent)"><span class="lbl">Show generation</span><select id="runGenShow" disabled><option value="off">Off</option></select></label>' +
@@ -5335,7 +5404,9 @@ async function renderRun(app, slug) {
     runExportState = { columns, rows, timeIdx, replicates: runReplicates, vars };
     const errWrap = $('#runErrWrap');
     const errModeEl = $('#runErrMode');
+    const valueModeEl = $('#runValueMode');
     function drawSeries(hoverX) {
+      const foldMode = !!(valueModeEl && valueModeEl.value === 'fold');
       const vInput = sel ? String(sel.value || '') : '';
       const vResolved = resolveSeriesVarName(vInput, vars, columns);
       const v = vResolved || vInput;
@@ -5370,10 +5441,16 @@ async function renderRun(app, slug) {
           }
         });
       }
+      const mainView = applyValuePresentation(pts, (sdi !== -1 && bands.some(b => b)) ? bands : null, foldMode);
       let noteTxt = vi === -1 ? 'Variable “' + (varLabel || vInput) + '” is not present in this series.' :
         (rows.length + ' time points · variable ' + varLabel +
           (sdi !== -1 ? ' · shaded band = ± SD ' + (sdKind === 'replicate' ? 'across ' + runReplicates + ' replicates' : 'across cells') : '') +
           ' · ' + (runReplicates > 1 ? runReplicates + ' replicates' : 'single replicate'));
+      if (foldMode) {
+        noteTxt += ' · fold change relative to t=0';
+        if (vi !== -1 && !mainView.ok) noteTxt += ' · fold change unavailable (baseline at t=0 is zero)';
+      }
+      if (vi !== -1 && mainView.points.length) noteTxt += ' · 1 h pre-stimulus steady-state lead-in at t = -1 h';
       if (nonFiniteCount) {
         noteTxt += ' · WARNING: ' + nonFiniteCount + ' non-finite (NaN) value' + (nonFiniteCount === 1 ? '' : 's') +
           ' from ' + fmt(firstNonFiniteT, 1) + ' h onward were omitted — the simulation became numerically unstable (solver NaN); ' +
@@ -5384,12 +5461,15 @@ async function renderRun(app, slug) {
       let overlays = [];
       if (v === 'n_tumour' && showGen !== 'off' && runLineageData && runLineageData.nodes && runLineageData.nodes.length && pts.length) {
         const times = pts.map(p => p[0]);
-        overlays = buildGenOverlaysFor(v, PALETTE[0], runLineageData, times, null, showGen, runLineageData.max_gen, 1);
+        overlays = buildGenOverlaysFor(seriesDisplayBase(v), PALETTE[0], runLineageData, times, null, showGen, runLineageData.max_gen, 1)
+          .map(o => Object.assign({}, o, { points: applyValuePresentation(o.points, null, foldMode).points }));
       }
       const hv = (hoverX === null || hoverX === undefined || !Number.isFinite(Number(hoverX))) ? null : Number(hoverX);
-      const mainSeries = { label: v, color: PALETTE[0], points: pts, visible: true };
-      if (sdi !== -1 && bands.some(b => b)) mainSeries.band = bands;
-      const chartOpts = { xLabel: columns[timeIdx] || 'time_h', yLabel: seriesDisplayBase(v), logY: $('#logToggle').checked, hoverX: hv, vlines: runTreatmentVlines() };
+      const mainSeries = { label: seriesDisplayBase(v), color: PALETTE[0], points: mainView.points, visible: true };
+      if (mainView.band && mainView.band.some(b => b)) mainSeries.band = mainView.band;
+      const chartOpts = { xLabel: columns[timeIdx] || 'time_h',
+        yLabel: seriesDisplayBase(v) + (foldMode ? ' (fold change from t=0)' : ''),
+        logY: $('#logToggle').checked, hoverX: hv, vlines: runTreatmentVlines(), hideNegXLabels: true };
       if (nonFiniteCount && Number.isFinite(firstRowT) && Number.isFinite(lastRowT)) {
         chartOpts.xMin = firstRowT;
         chartOpts.xMax = lastRowT;
@@ -5413,6 +5493,7 @@ async function renderRun(app, slug) {
       if (r && (txt === r || txt === varFriendly(r) || txt === seriesDisplayBase(r))) drawSeries(runHoverT);
     });
     $('#logToggle').addEventListener('change', () => drawSeries(runHoverT));
+    if (valueModeEl) valueModeEl.addEventListener('change', () => drawSeries(runHoverT));
     if (errModeEl) errModeEl.addEventListener('change', () => drawSeries(runHoverT));
     if (runGenShowSel) runGenShowSel.addEventListener('change', () => drawSeries(runHoverT));
     if (runTreatLineEl) runTreatLineEl.addEventListener('change', () => {
@@ -5537,38 +5618,55 @@ async function renderRun(app, slug) {
       const pw = (chartCanvas && chartCanvas.clientWidth) || (chartCanvas && chartCanvas.width) || 980;
       const ph = (chartCanvas && chartCanvas.clientHeight) || (chartCanvas && chartCanvas.height) || 360;
       const logToggleEl = $('#logToggle');
+      const valueModeEl = $('#runValueMode');
+      const foldMode = !!(valueModeEl && valueModeEl.value === 'fold');
+      const viewLabel = baseLabel + (foldMode ? ' (fold change from t=0)' : '');
       const exportOpts = {
-        title: (meta.title || slug) + ' — ' + baseLabel,
+        title: (meta.title || slug) + ' — ' + viewLabel,
         xLabel: state.columns[state.timeIdx] || 'time_h',
-        yLabel: baseLabel,
+        yLabel: viewLabel,
         logY: logToggleEl ? !!logToggleEl.checked : false,
         width: Math.round(pw), height: Math.round(ph),
         pixelWidth: Math.round(pw), pixelHeight: Math.round(ph),
-        legend: false, vlines: runTreatmentVlines()
+        legend: false, vlines: runTreatmentVlines(), hideNegXLabels: true
       };
-      const filenameBase = sanitizeExportBase(slug) + '-' + sanitizeExportBase(baseLabel);
+      const filenameBase = sanitizeExportBase(slug) + '-' + sanitizeExportBase(baseLabel) + (foldMode ? '-fold' : '');
       const showGen = runGenShowSel ? runGenShowSel.value : 'off';
       let overlays = [];
       if (v === 'n_tumour' && showGen !== 'off' && runLineageData && runLineageData.nodes && runLineageData.nodes.length && pts.length) {
-        overlays = buildGenOverlaysFor(baseLabel, PALETTE[0], runLineageData, pts.map(p => p[0]), null, showGen, runLineageData.max_gen, 1);
+        overlays = buildGenOverlaysFor(baseLabel, PALETTE[0], runLineageData, pts.map(p => p[0]), null, showGen, runLineageData.max_gen, 1)
+          .map(o => Object.assign({}, o, { points: applyValuePresentation(o.points, null, foldMode).points }));
       }
-      const mainSeries = { label: baseLabel, color: PALETTE[0], points: pts, visible: true };
-      if (sdi !== -1 && bands.some(b => b)) mainSeries.band = bands;
+      const mainView = applyValuePresentation(pts, (sdi !== -1 && bands.some(b => b)) ? bands : null, foldMode);
+      const mainSeries = { label: baseLabel, color: PALETTE[0], points: mainView.points, visible: true };
+      if (mainView.band && mainView.band.some(b => b)) mainSeries.band = mainView.band;
       const seriesArr = overlays.map(o => ({ label: o.label, color: o.color, points: o.points, visible: true }))
         .concat([mainSeries]);
-      return { v, baseLabel, vi, pts, state, exportOpts, filenameBase, seriesArr, sdName };
+      return { v, baseLabel, viewLabel, foldMode, mainView, vi, pts, state, exportOpts, filenameBase, seriesArr, sdName };
     }
     const csvBtn = $('#runExportCsv');
     if (csvBtn) csvBtn.addEventListener('click', () => {
       const ctx = currentRunExport();
       if (ctx.error) { runExportFail(ctx.error); return; }
       const sdIdx = ctx.sdName ? ctx.state.columns.indexOf(ctx.sdName) : -1;
-      const lines = ['time_h,' + csvEscape(ctx.baseLabel) + (sdIdx !== -1 ? ',' + csvEscape(ctx.baseLabel + ' (SD)') : '')];
+      const csvLabel = ctx.baseLabel + (ctx.foldMode ? ' (fold change from t=0)' : '');
+      const lines = ['time_h,' + csvEscape(csvLabel) + (sdIdx !== -1 ? ',' + csvEscape(ctx.baseLabel + ' (SD)') : '')];
+      const foldBase = ctx.foldMode && ctx.mainView ? Number(ctx.mainView.baseline) : NaN;
+      const foldOk = ctx.foldMode && Number.isFinite(foldBase) && Math.abs(foldBase) >= 1e-300;
       ctx.state.rows.forEach(r => {
         const t = r[ctx.state.timeIdx];
-        const val = r[ctx.vi];
+        let val = r[ctx.vi];
+        let sdv = sdIdx !== -1 ? r[sdIdx] : undefined;
+        if (ctx.foldMode) {
+          if (foldOk && val !== null && val !== undefined && val !== '' && Number.isFinite(Number(val))) val = Number(val) / foldBase;
+          else val = '';
+          if (sdIdx !== -1) {
+            if (foldOk && sdv !== null && sdv !== undefined && sdv !== '' && Number.isFinite(Number(sdv))) sdv = Number(sdv) / Math.abs(foldBase);
+            else sdv = '';
+          }
+        }
         let line = csvEscape(t === null || t === undefined ? '' : t) + ',' + csvEscape(val === null || val === undefined ? '' : val);
-        if (sdIdx !== -1) line += ',' + csvEscape(r[sdIdx] === null || r[sdIdx] === undefined ? '' : r[sdIdx]);
+        if (sdIdx !== -1) line += ',' + csvEscape(sdv === null || sdv === undefined ? '' : sdv);
         lines.push(line);
       });
       const filename = ctx.filenameBase + '.csv';
@@ -7385,6 +7483,7 @@ async function renderCompare(app, query) {
       '<div class="toolbar cmp-controls">' +
         '<label class="field" for="cmpVar"><span class="lbl">Variable</span><input type="text" id="cmpVar" list="cmpVarOptions" autocomplete="off" spellcheck="false" placeholder="Type to search, e.g. RelA" aria-label="Variable (autocomplete)" style="min-width:260px"><datalist id="cmpVarOptions"></datalist></label>' +
         '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpLog"> Log scale (y)</label>' +
+        '<label class="field" title="Plot absolute values or fold change relative to t=0"><span class="lbl">Values</span><select id="cmpValueMode"><option value="absolute">Absolute values</option><option value="fold">Fold change from t=0</option></select></label>' +
         '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpNorm"> Per 100 founders</label>' +
         '<label class="field hidden-section" id="cmpErrWrap" title="Choose replicate SD bands or individual-cell SD bands where available"><span class="lbl">Error region</span><select id="cmpErrMode"><option value="replicate">Replicates</option><option value="cell">Cells</option></select></label>' +
         '<label class="inline-check" style="padding-bottom:8px" title="Overlay treatment start times as dashed vertical lines"><input type="checkbox" id="cmpTreatLine"> Treatment start</label>' +
@@ -7456,6 +7555,7 @@ async function renderCompare(app, query) {
   const canvasEl = $('#cmpChart');
   const varSel = $('#cmpVar');
   const cmpVarOptionsEl = $('#cmpVarOptions');
+  const cmpValueModeEl = $('#cmpValueMode');
   const logEl = $('#cmpLog');
   const normEl = $('#cmpNorm');
   const cmpTreatLineEl = $('#cmpTreatLine');
@@ -7594,6 +7694,7 @@ async function renderCompare(app, query) {
     });
   }
   function cmpVarFriendly(v) { return seriesFriendlyLabel(v, cmpVarHasSd(v)); }
+  function cmpFoldMode() { return !!(cmpValueModeEl && cmpValueModeEl.value === 'fold'); }
   function cmpCurrentVar() {
     const text = varSel ? String(varSel.value || '') : '';
     const r = resolveSeriesVarName(text, cmpVarVars, null);
@@ -7656,7 +7757,7 @@ async function renderCompare(app, query) {
         title = 'Cell number — selected runs (' + n + ')';
       }
     } else {
-      title = seriesFriendlyLabel(v, cmpVarHasSd(v)) + ' — ' + (set ? (set.label || set.titleLabel || (n + ' runs')) : (n + ' runs'));
+      title = seriesFriendlyLabel(v, cmpVarHasSd(v)) + (cmpFoldMode() ? ' (fold change from t=0)' : '') + ' — ' + (set ? (set.label || set.titleLabel || (n + ' runs')) : (n + ' runs'));
     }
     titleEl.textContent = title;
   }
@@ -7848,14 +7949,16 @@ async function renderCompare(app, query) {
   function drawCompare(hoverX) {
     const errCtx = updateCompareErrorControls();
     const v = cmpCurrentVar();
+    const foldMode = cmpFoldMode();
     const normalize = normEl.checked;
     const chartSeries = seriesRaw.map(s => {
       const factor = normalize && Number(s.n_founders) > 0 ? 100 / Number(s.n_founders) : 1;
-      const pts = factor === 1 ? s.points : s.points.map(p => [p[0], p[1] * factor]);
+      const rawPts = factor === 1 ? s.points : s.points.map(p => [p[0], p[1] * factor]);
       const sdPts = cmpSdPointsFor(s, errCtx.mode);
-      const band = sdPts ? bandFromSdPoints(pts, sdPts, factor) : null;
-      const o = { label: s.label || s.slug, color: s.color, visible: !hiddenSlugs.has(s.slug), points: pts, slug: s.slug, condition: s.condition };
-      if (band) o.band = band;
+      const rawBand = sdPts ? bandFromSdPoints(rawPts, sdPts, factor) : null;
+      const view = applyValuePresentation(rawPts, rawBand, foldMode);
+      const o = { label: s.label || s.slug, color: s.color, visible: !hiddenSlugs.has(s.slug), points: view.points, slug: s.slug, condition: s.condition };
+      if (view.band && view.band.some(b => b)) o.band = view.band;
       return o;
     });
     hoverPoints = chartSeries.filter(s => s.visible && s.points.length);
@@ -7870,15 +7973,17 @@ async function renderCompare(app, query) {
         const src = seriesRaw.find(x => x.slug === s.slug);
         const factor = normalize && src && Number(src.n_founders) > 0 ? 100 / Number(src.n_founders) : 1;
         const times = s.points.map(p => p[0]);
-        buildGenOverlaysFor(s.label || s.slug, s.color, lin, times, null, showGen, lin.max_gen, factor).forEach(o => genOverlays.push(o));
+        buildGenOverlaysFor(s.label || s.slug, s.color, lin, times, null, showGen, lin.max_gen, factor)
+          .forEach(o => genOverlays.push(Object.assign({}, o, { points: applyValuePresentation(o.points, null, foldMode).points })));
       });
     }
     drawChart(canvasEl, genOverlays.concat(chartSeries), {
       xLabel: 'time_h',
-      yLabel: seriesDisplayBase(v) + (normalize ? ' (per 100 founders)' : ''),
+      yLabel: seriesDisplayBase(v) + (foldMode ? ' (fold change from t=0)' : '') + (normalize ? ' (per 100 founders)' : ''),
       hoverX: (hoverX === undefined ? null : hoverX),
       logY: logEl.checked,
-      vlines: compareTreatmentVlines()
+      vlines: compareTreatmentVlines(),
+      hideNegXLabels: true
     });
     renderLegend();
     updateTitle();
@@ -7895,6 +8000,7 @@ async function renderCompare(app, query) {
   function compareExportContext() {
     const v = cmpCurrentVar();
     const baseLabel = seriesDisplayBase(v);
+    const foldMode = cmpFoldMode();
     const normalize = normEl.checked;
     const vis = visibleCompareSeries();
     const showGen = genShowSel ? genShowSel.value : 'off';
@@ -7905,35 +8011,38 @@ async function renderCompare(app, query) {
         if (!lin) return;
         const factor = normalize && Number(s.n_founders) > 0 ? 100 / Number(s.n_founders) : 1;
         const times = s.points.map(p => p[0]);
-        buildGenOverlaysFor(s.label, s.color, lin, times, null, showGen, lin.max_gen, factor).forEach(o => genOverlays.push(o));
+        buildGenOverlaysFor(s.label, s.color, lin, times, null, showGen, lin.max_gen, factor)
+          .forEach(o => genOverlays.push(Object.assign({}, o, { points: applyValuePresentation(o.points, null, foldMode).points })));
       });
     }
     const pw = (canvasEl && canvasEl.clientWidth) || (canvasEl && canvasEl.width) || 1100;
     const ph = (canvasEl && canvasEl.clientHeight) || (canvasEl && canvasEl.height) || 520;
+    const viewLabel = baseLabel + (foldMode ? ' (fold change from t=0)' : '');
     const exportOpts = {
       title: titleEl ? titleEl.textContent : '',
       xLabel: 'time_h',
-      yLabel: baseLabel + (normalize ? ' (per 100 founders)' : ''),
+      yLabel: viewLabel + (normalize ? ' (per 100 founders)' : ''),
       logY: logEl.checked,
       width: 1100, height: 520,
       pixelWidth: Math.round(pw), pixelHeight: Math.round(ph),
       legend: (genOverlays.length + vis.length) > 1,
-      vlines: compareTreatmentVlines()
+      vlines: compareTreatmentVlines(), hideNegXLabels: true
     };
-    const filenameBase = sanitizeExportBase('compare-' + baseLabel + (normalize ? '-per100' : ''));
+    const filenameBase = sanitizeExportBase('compare-' + baseLabel + (foldMode ? '-fold' : '') + (normalize ? '-per100' : ''));
     const errModeNow = (cmpErrModeEl && cmpErrModeEl.value === 'cell') ? 'cell' : 'replicate';
     const visEntries = vis.map(s => {
       const factor = normalize && Number(s.n_founders) > 0 ? 100 / Number(s.n_founders) : 1;
       const sdPts = cmpSdPointsFor(s, errModeNow);
-      const band = sdPts ? bandFromSdPoints(s.points, sdPts, factor) : null;
-      const o = { label: s.label, color: s.color, points: s.points, visible: true };
-      if (band) o.band = band;
+      const rawBand = sdPts ? bandFromSdPoints(s.points, sdPts, factor) : null;
+      const view = applyValuePresentation(s.points, rawBand, foldMode);
+      const o = { label: s.label, color: s.color, points: view.points, visible: true };
+      if (view.band && view.band.some(b => b)) o.band = view.band;
       return o;
     });
     const exportArr = genOverlays.map(o => ({ label: o.label, color: o.color, points: o.points, visible: true }))
       .concat(visEntries);
     return {
-      v, baseLabel, normalize, vis, exportOpts, filenameBase,
+      v, baseLabel, viewLabel, foldMode, normalize, vis, exportOpts, filenameBase,
       seriesArr: exportArr
     };
   }
@@ -8091,6 +8200,7 @@ async function renderCompare(app, query) {
   }
   const redrawOnly = () => { updateHash(); drawCompare(null); };
   logEl.addEventListener('change', redrawOnly);
+  if (cmpValueModeEl) cmpValueModeEl.addEventListener('change', redrawOnly);
   normEl.addEventListener('change', redrawOnly);
   if (cmpTreatLineEl) cmpTreatLineEl.addEventListener('change', redrawOnly);
   shareBtn.addEventListener('click', async () => {
@@ -8134,20 +8244,34 @@ async function renderCompare(app, query) {
     const cellSdName = /^mean_(.+)$/.test(ctx.v) ? ('sd_' + ctx.v.slice(5)) : ('sd_' + ctx.v);
     const sdName = useRepSd ? ('rep_sd_' + ctx.v) : (useCellSd ? cellSdName : '');
     const useSd = !!sdName;
-    const lines = ['series_slug,series_label,time_h,' + csvEscape(ctx.baseLabel) + (useSd ? ',' + csvEscape(ctx.baseLabel + ' (SD)') : '')];
+    const csvLabel = ctx.baseLabel + (ctx.foldMode ? ' (fold change from t=0)' : '');
+    const lines = ['series_slug,series_label,time_h,' + csvEscape(csvLabel) + (useSd ? ',' + csvEscape(ctx.baseLabel + ' (SD)') : '')];
     ctx.vis.forEach(s => {
       const srcSd = useRepSd ? s.rep_sd_points : s.sd_points;
+      let base = 1;
+      if (ctx.foldMode) {
+        base = null;
+        for (let i = 0; i < s.points.length; i++) {
+          const t = Number(s.points[i][0]), y = Number(s.points[i][1]);
+          if (!Number.isFinite(t) || !Number.isFinite(y)) continue;
+          if (Math.abs(t) < 1e-9) { base = y; break; }
+          if (base === null && t > 0) base = y;
+        }
+        if (base === null || !Number.isFinite(base) || Math.abs(base) < 1e-300) return;
+      }
       s.points.forEach((p, i) => {
-        let line = csvEscape(s.slug) + ',' + csvEscape(s.label) + ',' + csvEscape(p[0]) + ',' + csvEscape(p[1]);
+        const yv = ctx.foldMode ? (Number(p[1]) / base) : p[1];
+        let line = csvEscape(s.slug) + ',' + csvEscape(s.label) + ',' + csvEscape(p[0]) + ',' + csvEscape(Number.isFinite(Number(yv)) ? yv : '');
         if (useSd) {
           const sp = Array.isArray(srcSd) ? srcSd[i] : null;
-          const sdv = sp === null || sp === undefined ? '' : (Array.isArray(sp) ? sp[1] : sp);
+          let sdv = sp === null || sp === undefined ? '' : (Array.isArray(sp) ? sp[1] : sp);
+          if (ctx.foldMode && sdv !== '' && sdv !== null && sdv !== undefined) sdv = Number(sdv) / base;
           line += ',' + csvEscape(sdv === null || sdv === undefined ? '' : sdv);
         }
         lines.push(line);
       });
     });
-    const filename = 'compare-' + sanitizeExportBase(ctx.baseLabel) + (ctx.normalize ? '-per100' : '') + '.csv';
+    const filename = 'compare-' + sanitizeExportBase(ctx.baseLabel) + (ctx.foldMode ? '-fold' : '') + (ctx.normalize ? '-per100' : '') + '.csv';
     downloadBlob(new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' }), filename);
     setStatus(statusEl, 'Exported CSV: ' + filename, 'success');
   });

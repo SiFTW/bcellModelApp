@@ -2028,9 +2028,14 @@
             if (!obj.band && a.sd_points && sr.points === a.points) {
               obj.band = (a.points || []).map((p, j) => { const sd = a.sd_points[j] ? Number(a.sd_points[j][1]) : NaN; return Number.isFinite(sd) && sd >= 0 ? [p[1] - sd, p[1] + sd] : null; });
             }
+            if (typeof applyValuePresentation === 'function') {
+              const view = applyValuePresentation(obj.points, obj.band, false);
+              obj.points = view.points;
+              if (view.band && view.band.some(Boolean)) obj.band = view.band;
+            }
             seriesArr.push(obj);
           });
-          const opts = { xLabel: a.x_label || 'time (h)', yLabel: a.y_label || (a.type === 'cell_counts' ? 'cells' : (a.species || 'value')), width: 900, height: 300, legend: true };
+          const opts = { xLabel: a.x_label || 'time (h)', yLabel: a.y_label || (a.type === 'cell_counts' ? 'cells' : (a.species || 'value')), width: 900, height: 300, legend: true, hideNegXLabels: true };
           if (typeof drawChart === 'function') drawChart(canvas, seriesArr, opts);
           chartSeries.set(String(a.id || a.type), { seriesArr, opts, canvas });
           const note = $('.aa-note', wrap);

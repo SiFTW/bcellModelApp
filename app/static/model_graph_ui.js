@@ -1682,6 +1682,7 @@
         const hasRepSd = !!(repSds && repSds.some(x => x !== null && x !== undefined && Number.isFinite(Number(x))));
         const canChoose = repsN > 1 && hasCellSd && hasRepSd;
         let errMode = (repsN > 1 && hasRepSd) ? 'replicate' : 'cell';
+        let valueMode = 'absolute';
         function bandsFor(mode) {
           const src = (mode === 'replicate' && hasRepSd) ? repSds : (hasCellSd ? sds : null);
           if (!src) return null;
@@ -1696,17 +1697,30 @@
           const bands = bandsFor(errMode);
           const hasBand = !!bands;
           const which = errMode === 'replicate' ? ('across ' + repsN + ' replicates') : 'across cells';
-          wrap.innerHTML = '<h4>Concentration over time — ' + (hasBand ? 'mean ± SD ' + which : 'mean') + '</h4>' +
+          const foldMode = valueMode === 'fold';
+          const view = (typeof applyValuePresentation === 'function')
+            ? applyValuePresentation(pts, bands, foldMode)
+            : { points: pts, band: bands, ok: true };
+          const heading = foldMode ? ('Fold change from t = 0 — ' + (hasBand ? 'mean ± SD ' + which : 'mean')) :
+            ('Concentration over time — ' + (hasBand ? 'mean ± SD ' + which : 'mean'));
+          wrap.innerHTML = '<h4>' + xesc(heading) + '</h4>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end">' +
             (canChoose ? '<label class="field" style="max-width:180px;margin:4px 0"><span class="lbl">Error region</span><select id="sbgnSpeciesErrMode"><option value="replicate">Replicates</option><option value="cell">Cells</option></select></label>' : '') +
+            '<label class="field" style="max-width:200px;margin:4px 0"><span class="lbl">Values</span><select id="sbgnSpeciesValueMode"><option value="absolute">Absolute values</option><option value="fold">Fold change from t=0</option></select></label>' +
+            '</div>' +
             '<canvas id="sbgnRunSpeciesCanvas" style="width:100%;height:220px" class="main-chart"></canvas>' +
-            '<p class="muted sbgn-plot-note">' + xesc(res.note || '') + '</p>';
+            '<p class="muted sbgn-plot-note">' + xesc((foldMode && !view.ok ? 'Fold change unavailable (baseline at t=0 is zero). ' : '') + (res.note || '')) + '</p>';
           const sel = $('#sbgnSpeciesErrMode', wrap);
           if (sel) { sel.value = errMode; sel.addEventListener('change', () => { errMode = sel.value === 'cell' ? 'cell' : 'replicate'; renderSpeciesPlot(); }); }
+          const valSel = $('#sbgnSpeciesValueMode', wrap);
+          if (valSel) { valSel.value = valueMode; valSel.addEventListener('change', () => { valueMode = valSel.value === 'fold' ? 'fold' : 'absolute'; renderSpeciesPlot(); }); }
           const canvas = $('#sbgnRunSpeciesCanvas', wrap);
           if (canvas && typeof drawChart === 'function') {
-            const series = { label: spName, color: PALETTE[0], points: pts, visible: true };
-            if (bands) series.band = bands;
-            drawChart(canvas, [series], { xLabel: res.time_label || 'time_h', yLabel: spName, width: 300, height: 220, small: true });
+            const series = { label: spName, color: PALETTE[0], points: view.points, visible: true };
+            if (view.band && view.band.some(Boolean)) series.band = view.band;
+            drawChart(canvas, [series], { xLabel: res.time_label || 'time_h',
+              yLabel: spName + (foldMode ? ' (fold change from t=0)' : ''),
+              width: 300, height: 220, small: true, hideNegXLabels: true });
           }
         }
         renderSpeciesPlot();
@@ -1762,8 +1776,9 @@
         const canvas = $('#sbgnFluxCanvas', wrap);
         if (canvas && typeof drawChart === 'function') {
           const palette = (typeof PALETTE !== 'undefined' && PALETTE.length > 2) ? PALETTE[2] : '#2f9e5f';
-          drawChart(canvas, [{ label: 'reaction flux', color: palette, points: pts, visible: true }],
-            { xLabel: res.time_label || 'time_h', yLabel: 'reaction flux', width: 300, height: 220, small: true });
+          const viewPts = (typeof prependSteadyState === 'function') ? prependSteadyState(pts, null).points : pts;
+          drawChart(canvas, [{ label: 'reaction flux', color: palette, points: viewPts, visible: true }],
+            { xLabel: res.time_label || 'time_h', yLabel: 'reaction flux', width: 300, height: 220, small: true, hideNegXLabels: true });
         }
       } catch (err) {
         wrap.innerHTML = '<p class="muted" style="font-size:12.5px">Could not evaluate flux: ' + xesc(err && err.message ? err.message : err) + '</p>';
