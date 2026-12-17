@@ -1022,8 +1022,8 @@ end
 
 # ===== pulse input functions (from conditions cell) =====
 function pulse72Func(peak)
-    # NEW: 60-min linear switch-off ramp (4320 -> 4380) — see header note (1-min ramp: Unstable solver failures)
-    return t -> t <= 4320 ? peak : (t >= 4380 ? 0.0 : peak * (4380 - t) / 60)
+    # Packaged NB02/NB06 pulse: hold until 4320 min (72 h), linear switch-off to 0 at 4321 min.
+    return t -> t <= 4320 ? peak : (t >= 4321 ? 0.0 : peak * (4321 - t))
 end
 const CpGFunc = pulse72Func(1.0)
 const BCRFunc = pulse72Func(0.103)

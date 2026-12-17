@@ -142,6 +142,33 @@ function setStatus(el, text, kind) {
   el.textContent = text || '';
   el.style.display = text ? '' : 'none';
 }
+async function copyTextToClipboard(text) {
+  const value = String(text === undefined || text === null ? '' : text);
+  if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch (e) { /* fall through to legacy copy */ }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = value;
+  ta.setAttribute('readonly', '');
+  ta.setAttribute('aria-hidden', 'true');
+  ta.style.position = 'fixed';
+  ta.style.top = '-1000px';
+  ta.style.left = '-1000px';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  let ok = false;
+  try {
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, value.length);
+    ok = document.execCommand && document.execCommand('copy');
+  } catch (e) { ok = false; }
+  document.body.removeChild(ta);
+  return !!ok;
+}
 function colorForType(name, idx) {
   if (name) {
     const key = String(name).toLowerCase();
@@ -7564,15 +7591,15 @@ async function renderCompare(app, query) {
   shareBtn.addEventListener('click', async () => {
     updateHash();
     const link = location.href;
-    let copied = false;
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(link);
-        copied = true;
+    const copied = await copyTextToClipboard(link);
+    if (copied) {
+      setStatus(statusEl, 'Link copied to clipboard', 'success');
+    } else {
+      setStatus(statusEl, 'Could not copy automatically — copy this link: ' + link, 'error');
+      if (window.prompt) {
+        try { window.prompt('Copy share link:', link); } catch (e) { /* ignore */ }
       }
-    } catch (err) { copied = false; }
-    if (copied) setStatus(statusEl, 'Link copied', 'success');
-    else setStatus(statusEl, 'Copy this link: ' + link, 'info');
+    }
   });
   if (legendEntriesEl) {
     legendEntriesEl.addEventListener('click', e => {

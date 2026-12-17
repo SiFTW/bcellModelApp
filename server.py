@@ -71,14 +71,16 @@ JOBS_DISK_LIMIT_GB = float(os.environ.get("BCELLAPP_JOBS_DISK_GB", "200"))
 import importer as importer_mod  # noqa: E402
 
 ZERO_CURVE = [[0, 0], [100000, 0]]
+PACKAGED_CPG_CURVE = [[0, 1], [4320, 1], [4321, 0], [8640, 0]]
+PACKAGED_BCR_CURVE = [[0, 0.103], [4320, 0.103], [4321, 0], [8640, 0]]
 CURVE_PRESETS = {
     "TLR": {
         "none": {"SS": ZERO_CURVE, "TC": ZERO_CURVE},
-        "CpG": {"SS": ZERO_CURVE, "TC": [[0, 1], [4320, 1], [4380, 0], [100000, 0]]},
+        "CpG": {"SS": ZERO_CURVE, "TC": PACKAGED_CPG_CURVE},
     },
     "BCR": {
         "none": {"SS": ZERO_CURVE, "TC": ZERO_CURVE},
-        "BCR": {"SS": ZERO_CURVE, "TC": [[0, 0.103], [4320, 0.103], [4380, 0], [100000, 0]]},
+        "BCR": {"SS": ZERO_CURVE, "TC": PACKAGED_BCR_CURVE},
     },
     "NIK": {
         "baseline (0.75)": {"SS": [[0, 0.75], [100000, 0.75]], "TC": [[0, 0.75], [100000, 0.75]]},
@@ -1977,8 +1979,8 @@ def _norm_pts(pts, default):
 def _bulk_sheet_curves_mutations_from_condition(cond):
     """Map standard sheet condition labels / job specs to sheet-style curves & mutations."""
     zero = [[0.0, 0.0], [100000.0, 0.0]]
-    cpg = [[0.0, 1.0], [4320.0, 1.0], [4380.0, 0.0], [100000.0, 0.0]]
-    bcrp = [[0.0, 0.103], [4320.0, 0.103], [4380.0, 0.0], [100000.0, 0.0]]
+    cpg = PACKAGED_CPG_CURVE
+    bcrp = PACKAGED_BCR_CURVE
     nikbase = [[0.0, 0.75], [100000.0, 0.75]]
     nikon = [[0.0, 0.0], [100000.0, 0.0]]
     cond_s = str(cond or "")
@@ -2626,8 +2628,8 @@ def recreate_payload(slug):
                 cfg_text = open(cand, errors="replace").read().strip()
                 break
         if cfg_text:
-            cpg = [[0.0, 1.0], [4320.0, 1.0], [4380.0, 0.0], [100000.0, 0.0]]
-            bcrp = [[0.0, 0.103], [4320.0, 0.103], [4380.0, 0.0], [100000.0, 0.0]]
+            cpg = PACKAGED_CPG_CURVE
+            bcrp = PACKAGED_BCR_CURVE
             tlr_name = str(_cfg_regex_value(cfg_text, "tlr_curve") or "none")
             bcr_name = str(_cfg_regex_value(cfg_text, "bcr_curve") or "none")
             payload["curves"] = {
@@ -2723,8 +2725,8 @@ def _cfg_points_from_text(text, key, fallback):
 def _generate_spatial_notebook(slug, meta, cfg_text, manifest):
     zero = [[0.0, 0.0], [100000.0, 0.0]]
     nikbase = [[0.0, 0.75], [100000.0, 0.75]]
-    cpg = [[0.0, 1.0], [4320.0, 1.0], [4380.0, 0.0], [100000.0, 0.0]]
-    bcrp = [[0.0, 0.103], [4320.0, 0.103], [4380.0, 0.0], [100000.0, 0.0]]
+    cpg = PACKAGED_CPG_CURVE
+    bcrp = PACKAGED_BCR_CURVE
     tlr_name = _cfg_regex_value(cfg_text, "tlr_curve") or "none"
     bcr_name = _cfg_regex_value(cfg_text, "bcr_curve") or "none"
     tlr_tc_default = cpg if str(tlr_name).lower() == "cpg" else zero
