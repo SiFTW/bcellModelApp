@@ -1256,6 +1256,32 @@ svg.sbgn-svg {
 .sbgn-route-row:focus-visible .sbgn-route-bg { stroke: var(--focus); stroke-width: 1.6; }
 .sbgn-edge-group:hover .sbgn-edge { opacity: 1 !important; }
 
+/* Inbound linking reactions entering the current module from outside */
+.sbgn-inbound-node { cursor: default; }
+.sbgn-inbound-edge { cursor: pointer; }
+.sbgn-inbound-node .sbgn-inbound-box { transition: stroke 0.12s ease, stroke-width 0.12s ease, fill 0.12s ease; }
+.sbgn-inbound-node.is-hover .sbgn-inbound-box { stroke: #1d4ed8 !important; stroke-width: 2.8 !important; filter: drop-shadow(0 0 6px rgba(37, 99, 235, 0.42)); }
+.sbgn-inbound-node.is-related .sbgn-inbound-box { stroke: #2563eb !important; stroke-width: 2.3 !important; filter: drop-shadow(0 0 5px rgba(37, 99, 235, 0.28)); }
+.sbgn-inbound-edge.is-hover > path:not(.sbgn-edge-hit),
+.sbgn-inbound-edge.is-related > path:not(.sbgn-edge-hit) { stroke: #2563eb !important; stroke-width: 3 !important; opacity: 1 !important; }
+.sbgn-inbound-edge > path:not(.sbgn-edge-hit) { transition: stroke 0.12s ease, stroke-width 0.12s ease; }
+
+/* Hover fading: unrelated nodes/edges stay subtly visible but washed out */
+.sbgn-species.is-dimmed,
+.sbgn-process.is-dimmed,
+.sbgn-edge-group.is-dimmed,
+.sbgn-inbound-node.is-dimmed,
+.sbgn-inbound-edge.is-dimmed,
+.sbgn-module.is-dimmed,
+.sbgn-entry.is-dimmed,
+.sbgn-fate.is-dimmed,
+.sbgn-route-row.is-dimmed,
+.sbgn-hub-edge.is-dimmed,
+.sbgn-input-edge.is-dimmed {
+  opacity: 0.18 !important;
+  filter: saturate(0.25) grayscale(0.35);
+}
+
 /* Hover highlighting: hover a line to highlight its connected nodes, or a node to highlight its lines */
 .sbgn-node.is-hover .sbgn-node-shape,
 .sbgn-entry.is-hover .sbgn-node-shape,

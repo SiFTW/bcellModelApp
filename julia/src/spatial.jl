@@ -54,9 +54,9 @@ const TREATMENTS = Dict(
   # payload hazard only while BCR/CD79b input is on (polatuzumab targeting).
   "none"        => Dict("mods" => Dict{String,Any}(), "bcr_scale" => 1.0, "nik_scale" => 1.0, "hazard_h" => 0.0, "div_suppress" => 0.0, "hazard_bcr_gated" => false),
   "venetoclax"  => Dict("mods" => Dict("k1_bcl2Exp-linking" => 0.1), "bcr_scale" => 1.0, "nik_scale" => 1.0, "hazard_h" => 0.0, "div_suppress" => 0.0, "hazard_bcr_gated" => false),
-  "rchop"       => Dict("mods" => Dict("k1_109_IC-apoptosis-new" => 3.0, "k1_111_IC-apoptosis-new" => 3.0, "k1_113_IC-apoptosis-new" => 3.0, "k1_bcl2Exp-linking" => 0.5, "k1_mcl1Exp-linking" => 0.5, "k1_bclxlExp" => 0.5), "bcr_scale" => 1.0, "nik_scale" => 1.0, "hazard_h" => 0.008, "div_suppress" => 0.7, "hazard_bcr_gated" => false),
-  "rchop_ven"   => Dict("mods" => Dict("k1_109_IC-apoptosis-new" => 3.0, "k1_111_IC-apoptosis-new" => 3.0, "k1_113_IC-apoptosis-new" => 3.0, "k1_bcl2Exp-linking" => 0.05, "k1_mcl1Exp-linking" => 0.5, "k1_bclxlExp" => 0.5), "bcr_scale" => 1.0, "nik_scale" => 1.0, "hazard_h" => 0.008, "div_suppress" => 0.7, "hazard_bcr_gated" => false),
-  "pola_rchp"   => Dict("mods" => Dict("k1_109_IC-apoptosis-new" => 3.0, "k1_111_IC-apoptosis-new" => 3.0, "k1_113_IC-apoptosis-new" => 3.0, "k1_bcl2Exp-linking" => 0.5, "k1_mcl1Exp-linking" => 0.5, "k1_bclxlExp" => 0.5), "bcr_scale" => 1.0, "nik_scale" => 1.0, "hazard_h" => 0.012, "div_suppress" => 0.15, "hazard_bcr_gated" => true),
+  "rchop"       => Dict("mods" => Dict("k1_109_IC-apoptosis-new" => 3.0, "k1_111_IC-apoptosis-new" => 3.0, "k1_113_IC-apoptosis-new" => 3.0, "k1_bcl2Exp-linking" => 0.5, "k1_mcl1Exp-linking" => 0.5, "k1_bclxlExp-linking" => 0.5), "bcr_scale" => 1.0, "nik_scale" => 1.0, "hazard_h" => 0.008, "div_suppress" => 0.7, "hazard_bcr_gated" => false),
+  "rchop_ven"   => Dict("mods" => Dict("k1_109_IC-apoptosis-new" => 3.0, "k1_111_IC-apoptosis-new" => 3.0, "k1_113_IC-apoptosis-new" => 3.0, "k1_bcl2Exp-linking" => 0.05, "k1_mcl1Exp-linking" => 0.5, "k1_bclxlExp-linking" => 0.5), "bcr_scale" => 1.0, "nik_scale" => 1.0, "hazard_h" => 0.008, "div_suppress" => 0.7, "hazard_bcr_gated" => false),
+  "pola_rchp"   => Dict("mods" => Dict("k1_109_IC-apoptosis-new" => 3.0, "k1_111_IC-apoptosis-new" => 3.0, "k1_113_IC-apoptosis-new" => 3.0, "k1_bcl2Exp-linking" => 0.5, "k1_mcl1Exp-linking" => 0.5, "k1_bclxlExp-linking" => 0.5), "bcr_scale" => 1.0, "nik_scale" => 1.0, "hazard_h" => 0.012, "div_suppress" => 0.15, "hazard_bcr_gated" => true),
   "nikinh"      => Dict("mods" => Dict{String,Any}(), "bcr_scale" => 1.0, "nik_scale" => 0.05, "hazard_h" => 0.0, "div_suppress" => 0.0, "hazard_bcr_gated" => false),
   "nikinh_ven"  => Dict("mods" => Dict("k1_bcl2Exp-linking" => 0.1), "bcr_scale" => 1.0, "nik_scale" => 0.05, "hazard_h" => 0.0, "div_suppress" => 0.0, "hazard_bcr_gated" => false),
 )
@@ -567,19 +567,28 @@ function founder_base_params(i, attempt)
     return pv
 end
 
+function find_param_index(name)
+    s = String(name)
+    j = findfirst(==(s), parameterNameList)
+    j !== nothing && return j
+    # tolerate a preset/legacy name without its "-module" suffix when unique
+    hits = findall(x -> startswith(x, s * "-"), parameterNameList)
+    return length(hits) == 1 ? hits[1] : nothing
+end
+
 function apply_user_mods!(pv)
     # mutations/treatments actually used for this run (applied AFTER screening, on accepted draws)
     for (k, mult) in PARAM_MODS
-        j = findfirst(==(k), parameterNameList)
+        j = find_param_index(k)
         j !== nothing && (pv[j] = pv[j] * Float64(mult))
     end
     for (k, mult) in MUT_MODS
-        j = findfirst(==(k), parameterNameList)
+        j = find_param_index(k)
         j !== nothing && (pv[j] = pv[j] * mult)
     end
     if TREAT_START_MIN == 0.0  # throughout mode: treatment mods apply from founder creation (incl. SS)
         for (k, mult) in TREAT_MODS
-            j = findfirst(==(k), parameterNameList)
+            j = find_param_index(k)
             j !== nothing && (pv[j] = pv[j] * Float64(mult))
         end
     end
@@ -772,7 +781,7 @@ for step in (step0 + 1):nsteps
         for c in cells
             c.alive || continue
             for (k, mult) in TREAT_MODS
-                j = findfirst(==(k), parameterNameList)
+                j = find_param_index(k)
                 j === nothing && continue
                 c.params[j] = c.params[j] * Float64(mult)
                 # (per-solve packing picks up c.params on the next step; nothing else to sync)

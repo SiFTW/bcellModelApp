@@ -265,6 +265,75 @@
     return { pos, posStyle, zones, W, H };
   }
 
+  function buildInboundLinking(g, ov, moduleName) {
+    const modSpecies = new Set(((g && g.nodes) || []).filter(n => n.type === 'species').map(n => n.name));
+    const mname = String(moduleName || (g && g.module_name) || '');
+    const owners = new Map();
+    ((ov && ov.modules) || []).forEach(m => {
+      (m.shared_species || []).forEach(sp => {
+        if (!owners.has(sp)) owners.set(sp, []);
+        const arr = owners.get(sp);
+        if (arr.indexOf(m.name) === -1) arr.push(m.name);
+      });
+    });
+    const entries = new Map();
+    function addEntry(target, sources, modules, laws, count, targetInside) {
+      if (!target) return;
+      const src = Array.from(new Set((sources || []).filter(x => x && !modSpecies.has(x))));
+      if (!src.length) return;
+      const key = target + '|' + src.slice().sort().join(',');
+      let e = entries.get(key);
+      if (!e) {
+        e = { target: target, externalSpecies: new Set(), externalModules: new Set(), laws: new Set(), count: 0, targetInside: !!targetInside };
+        entries.set(key, e);
+      }
+      src.forEach(x => e.externalSpecies.add(x));
+      (modules || []).forEach(m => { if (m) e.externalModules.add(moduleDisplayName(m)); });
+      src.forEach(x => (owners.get(x) || []).forEach(m => { if (m && m !== mname) e.externalModules.add(moduleDisplayName(m)); }));
+      (laws || []).forEach(l => { if (l) e.laws.add(l); });
+      e.count += (count || 1);
+    }
+    ((ov && ov.cross_links) || []).forEach(l => {
+      if ((l.to_modules || []).indexOf(mname) === -1) return;
+      const targets = l.to_species || [];
+      const sources = l.from_species || [];
+      targets.forEach(t => addEntry(t, sources, l.from_modules || [], [l.kinetic_law], 1, modSpecies.has(t)));
+    });
+    ((g && g.reactions) || []).forEach(r => {
+      const overrides = r.overridden_by_linking || [];
+      if (!overrides.length) return;
+      const extMods = new Set(), laws = new Set();
+      let count = 0;
+      overrides.forEach(o => {
+        const mods = String(o.modifiers || '').split(/\s+/).filter(Boolean).filter(x => !modSpecies.has(x));
+        if (!mods.length) return;
+        mods.forEach(x => extMods.add(x));
+        if (o.kinetic_law) laws.add(o.kinetic_law);
+        count++;
+      });
+      if (!count) return;
+      const prods = r.product_tokens || [];
+      let target = prods.find(x => modSpecies.has(x));
+      if (!target) {
+        const subs = r.substrate_tokens || [];
+        target = subs.find(x => modSpecies.has(x));
+      }
+      if (!target) return;
+      const mods = Array.from(extMods);
+      const modOwners = [];
+      mods.forEach(x => (owners.get(x) || []).forEach(m => { if (m && m !== mname) modOwners.push(m); }));
+      addEntry(target, mods, modOwners, Array.from(laws), count, true);
+    });
+    return Array.from(entries.values()).map(e => ({
+      target: e.target,
+      targetInside: e.targetInside,
+      count: e.count,
+      externalSpecies: Array.from(e.externalSpecies),
+      externalModules: e.externalModules.size ? Array.from(e.externalModules) : ['Linking module'],
+      laws: Array.from(e.laws)
+    }));
+  }
+
   function roundedOrthoPath(pts, radius) {
     pts = (pts || []).filter((p, i, arr) => i === 0 || Math.abs(p.x - arr[i - 1].x) > 0.5 || Math.abs(p.y - arr[i - 1].y) > 0.5);
     if (pts.length < 2) return '';
@@ -1078,9 +1147,24 @@
       const reactions = (g.nodes || []).filter(n => n.type === 'reaction' || n.kind === 'reaction');
       const layout = buildZoneLayout(g);
       const pos = layout.pos || {}, zones = layout.zones || [];
-      const W = layout.W || 1200, H = layout.H || 600;
+      let W = layout.W || 1200, H = layout.H || 600;
       const names = species.map(s => s.name).filter(nm => pos[nm]);
       const SPECIES_H = 32, REACTION_W = 16, REACTION_H = 16;
+      const inbound = buildInboundLinking(g, overviewObject(), g.module_name || state.currentModule || '');
+      const hasInbound = inbound.length > 0;
+      const EXT_W = hasInbound ? 460 : 0;
+      if (hasInbound) {
+        zones.forEach(z => { z.x += EXT_W; });
+        Object.keys(pos).forEach(nm => { pos[nm].x += EXT_W; });
+        W += EXT_W;
+        inbound.sort((a, b) => {
+          const ay = pos[a.target] ? pos[a.target].y : 1e9;
+          const by = pos[b.target] ? pos[b.target].y : 1e9;
+          return ay - by || String(a.target).localeCompare(String(b.target));
+        });
+        const needH = 122 + inbound.length * 64 + 36;
+        if (H < needH) H = needH;
+      }
       // Reaction nodes: centroid of the participating species, then relaxed away from species boxes and each other.
       const rlist = [];
       reactions.forEach((rx, ri) => {
@@ -1163,9 +1247,19 @@
       svg.push('<defs>' +
         '<marker id="' + defsId + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#4b5a6a"/></marker>' +
         '<marker id="' + defsId + '-mod" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1b7a6e"/></marker>' +
+        '<marker id="' + defsId + '-inbound" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#b07a00"/></marker>' +
         '</defs>');
       svg.push('<rect width="' + W + '" height="' + H + '" fill="#fbfcfd"/>');
       svg.push('<g id="sbgnViewport">');
+      // external linking-input panel (outside the module zones)
+      if (hasInbound) {
+        svg.push('<g class="sbgn-inbound-panel" aria-label="Linking reactions from outside the module">' +
+          '<rect x="20" y="46" width="' + (EXT_W - 44) + '" height="' + (H - 92) + '" rx="18" fill="#f8f5fd" stroke="#9b87c9" stroke-width="1.6" stroke-dasharray="8 5"/>' +
+          '<text x="38" y="78" font-size="16" font-weight="700" style="fill:#5e4087">Linking reactions from outside</text>' +
+          '<text x="38" y="98" font-size="11.5" style="fill:#64748b">External regulators and reactions entering this module</text>' +
+          '<line x1="34" y1="108" x2="' + (EXT_W - 42) + '" y2="108" stroke="#ded4f0" stroke-width="1"/>' +
+          '</g>');
+      }
       // functional zone backdrops (labels are drawn after edges so route lines never obscure them)
       const zoneLabelSvg = [];
       zones.forEach(z => {
@@ -1205,6 +1299,61 @@
           '<path class="sbgn-edge' + modCls + '" d="' + d + '" fill="none" stroke="' + (mod ? '#1b7a6e' : '#4b5a6a') + '" stroke-width="' + (mod ? '1.6' : '1.9') + '"' + (mod ? ' stroke-dasharray="5 4"' : '') + ' marker-end="url(#' + defsId + (mod ? '-mod' : '') + ')" opacity="' + opacity + '"/>' +
           '</g>');
       });
+      const inboundEdgeSvg = [], inboundNodeSvg = [];
+      function inboundArrow(pts, color, id, targetName, kind, tipName) {
+        const d = roundedOrthoPath(pts, 8);
+        const pp = pts[pts.length - 2], tip = pts[pts.length - 1];
+        const attrs = ' data-inbound-id="' + xesc(id) + '"' + (targetName ? ' data-inbound-to="' + xesc(targetName) + '"' : '') + ' data-inbound-kind="' + xesc(kind || '') + '"';
+        return '<g class="sbgn-inbound-edge"' + attrs + ' data-tip="' + xesc(tipName || '') + '">' +
+          '<title>' + xesc(tipName || '') + '</title>' +
+          '<path class="sbgn-edge-hit" d="' + d + '" fill="none" stroke="transparent" stroke-width="14"/>' +
+          '<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="2.2"' + (kind === 'entry' ? ' stroke-dasharray="6 4"' : '') + '/>' +
+          arrowPolygon(pp.x, pp.y, tip.x, tip.y, 10, color) + '</g>';
+      }
+      if (hasInbound) {
+        inbound.forEach((e, idx) => {
+          const rowY = 122 + idx * 64;
+          const cy = rowY + 23;
+          const id = 'inb-' + idx;
+          const srcLabel = e.externalModules.join(' + ');
+          const spLabel = fitListText(e.externalSpecies, 34);
+          const targetLabel = moduleDisplayName(e.target);
+          const tip = srcLabel + ' (' + e.externalSpecies.join(', ') + ') → ' + targetLabel + (e.count > 1 ? ' · ' + e.count + ' linking reaction' + (e.count === 1 ? '' : 's') : '') + (e.laws.length ? ' · ' + e.laws.join(' / ') : '');
+          // source box
+          inboundNodeSvg.push('<g class="sbgn-inbound-node sbgn-inbound-source" data-inbound-id="' + id + '" data-inbound-species="' + xesc(e.externalSpecies.join('|')) + '">' +
+            '<title>' + xesc(tip) + '</title>' +
+            '<rect class="sbgn-inbound-box" x="34" y="' + rowY + '" width="206" height="46" rx="11" fill="#ffffff" stroke="#8e6bbf" stroke-width="1.6" stroke-dasharray="5 3"/>' +
+            '<text x="44" y="' + (rowY + 18) + '" font-size="10.8" font-weight="700" style="fill:#5e4087">' + xesc(shortText(srcLabel, 32)) + '</text>' +
+            '<text x="44" y="' + (rowY + 35) + '" font-size="10.4" style="fill:#334155">' + xesc(spLabel) + '</text>' +
+            '</g>');
+          // source -> linking reaction node
+          inboundEdgeSvg.push(inboundArrow([{ x: 240, y: cy }, { x: 283, y: cy }], '#8e6bbf', id, e.target, 'source', tip));
+          // linking reaction node
+          inboundNodeSvg.push('<g class="sbgn-inbound-node sbgn-inbound-reaction" data-inbound-id="' + id + '" data-inbound-target="' + xesc(e.target) + '" data-inbound-inside="' + (e.targetInside ? '1' : '0') + '">' +
+            '<title>' + xesc(tip) + '</title>' +
+            '<rect class="sbgn-inbound-box" x="283" y="' + (cy - 9) + '" width="18" height="18" rx="4" fill="#fff7e6" stroke="#b07a00" stroke-width="1.9"/>' +
+            '<text x="292" y="' + (rowY + 47) + '" font-size="9.4" font-weight="650" text-anchor="middle" style="fill:#8a5520">' + (e.count > 1 ? '×' + e.count : 'link') + '</text>' +
+            '</g>');
+          if (e.targetInside && pos[e.target]) {
+            const tp = pos[e.target];
+            const tw = labelWidthFor(e.target);
+            const tx = tp.x - tw / 2 - 2, ty = tp.y;
+            const lane = 448 + (idx % 4) * 8;
+            inboundEdgeSvg.push(inboundArrow([{ x: 301, y: cy }, { x: lane, y: cy }, { x: lane, y: ty }, { x: tx, y: ty }], '#b07a00', id, e.target, 'target', tip));
+          } else {
+            // external linking species produced outside the module; show it and mark its entry into the module
+            inboundEdgeSvg.push(inboundArrow([{ x: 301, y: cy }, { x: 318, y: cy }], '#b07a00', id, e.target, 'target', tip));
+            inboundNodeSvg.push('<g class="sbgn-inbound-node sbgn-inbound-target-ext" data-inbound-id="' + id + '" data-inbound-target="' + xesc(e.target) + '">' +
+              '<title>' + xesc(tip) + '</title>' +
+              '<rect class="sbgn-inbound-box" x="318" y="' + (cy - 19) + '" width="108" height="38" rx="10" fill="#fff7e6" stroke="#b07a00" stroke-width="1.6" stroke-dasharray="5 3"/>' +
+              '<text x="372" y="' + (cy + 1) + '" font-size="10.8" font-weight="650" text-anchor="middle" style="fill:#7c5600">' + xesc(shortText(e.target, 15)) + '</text>' +
+              '<text x="372" y="' + (cy + 14) + '" font-size="9.2" text-anchor="middle" style="fill:#8a6a22">linking species</text>' +
+              '</g>');
+            inboundEdgeSvg.push(inboundArrow([{ x: 426, y: cy }, { x: 514, y: cy }], '#b07a00', id, e.target, 'entry', tip));
+          }
+        });
+      }
+      svg.push(inboundEdgeSvg.join(''));
       svg.push('<g class="sbgn-zone-labels" aria-hidden="true">' + zoneLabelSvg.join('') + '</g>');
       // species nodes
       species.forEach(sp => {
@@ -1228,6 +1377,7 @@
           '<rect class="sbgn-process-shape" x="' + (p.x - REACTION_W / 2).toFixed(1) + '" y="' + (p.y - REACTION_H / 2).toFixed(1) + '" width="' + REACTION_W + '" height="' + REACTION_H + '" rx="4" fill="#ffffff" stroke="#334155" stroke-width="1.8"/>' +
           '<title>' + xesc((rx.substrate || '∅') + ' → ' + (rx.products || '∅') + ' · ' + (rx.kinetic_law || '')) + '</title></g>');
       });
+      if (hasInbound) svg.push(inboundNodeSvg.join(''));
       svg.push('</g></svg>');
       stage.innerHTML = svg.join('');
       el('#sbgnLegend').innerHTML = legendHtml();
@@ -1810,8 +1960,32 @@
       const cssEsc = v => (window.CSS && CSS.escape ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, '\\$&'));
       function clearHover() {
         if (!svg) return;
-        svg.querySelectorAll('.is-hover, .is-related').forEach(x => x.classList.remove('is-hover', 'is-related'));
+        svg.querySelectorAll('.is-hover, .is-related, .is-dimmed').forEach(x => x.classList.remove('is-hover', 'is-related', 'is-dimmed'));
         hoverEl = null;
+      }
+      function clearHoverClassesOnly() {
+        if (!svg) return;
+        svg.querySelectorAll('.is-hover, .is-related, .is-dimmed').forEach(x => x.classList.remove('is-hover', 'is-related', 'is-dimmed'));
+      }
+      function applyDimming(keep) {
+        if (!svg) return;
+        if (state.currentModule) {
+          svg.querySelectorAll('.sbgn-species, .sbgn-process, .sbgn-edge-group, .sbgn-inbound-node, .sbgn-inbound-edge').forEach(x => {
+            if (!keep.has(x)) x.classList.add('is-dimmed');
+          });
+          return;
+        }
+        svg.querySelectorAll('.sbgn-module').forEach(m => {
+          if (m.classList.contains('sbgn-linking-box')) return;
+          if (!keep.has(m)) m.classList.add('is-dimmed');
+        });
+        svg.querySelectorAll('.sbgn-entry, .sbgn-fate, .sbgn-hub-edge, .sbgn-input-edge').forEach(x => {
+          if (!keep.has(x)) x.classList.add('is-dimmed');
+        });
+        const linkBox = svg.querySelector('.sbgn-linking-box');
+        if (!(linkBox && linkBox.classList.contains('is-dimmed'))) {
+          svg.querySelectorAll('.sbgn-route-row').forEach(r => { if (!keep.has(r)) r.classList.add('is-dimmed'); });
+        }
       }
       function moduleElsByNameList(names) {
         const list = (names || []).filter(Boolean);
@@ -1824,95 +1998,122 @@
       function setHover(el, type) {
         hoverEl = el;
         clearHoverClassesOnly();
+        const keep = new Set([el]);
+        const addRel = x => {
+          if (!x) return;
+          if (x !== el) { x.classList.add('is-related'); keep.add(x); }
+        };
         el.classList.add('is-hover');
         if (state.currentModule) {
           if (type === 'module-edge') {
             const spName = el.getAttribute('data-species');
             const rxId = el.getAttribute('data-reaction-node');
-            if (spName) svg.querySelectorAll('.sbgn-species[data-species="' + cssEsc(spName) + '"]').forEach(x => x.classList.add('is-related'));
-            if (rxId) svg.querySelectorAll('.sbgn-process[data-reaction-node="' + cssEsc(rxId) + '"]').forEach(x => x.classList.add('is-related'));
+            if (spName) svg.querySelectorAll('.sbgn-species[data-species="' + cssEsc(spName) + '"]').forEach(addRel);
+            if (rxId) svg.querySelectorAll('.sbgn-process[data-reaction-node="' + cssEsc(rxId) + '"]').forEach(addRel);
           } else if (type === 'species') {
             const spName = el.getAttribute('data-species');
             const rxIds = new Set();
             svg.querySelectorAll('.sbgn-edge-group[data-species="' + cssEsc(spName) + '"]').forEach(ed => {
-              ed.classList.add('is-related');
+              addRel(ed);
               const r = ed.getAttribute('data-reaction-node'); if (r !== null && r !== undefined) rxIds.add(r);
             });
-            rxIds.forEach(rid => svg.querySelectorAll('.sbgn-process[data-reaction-node="' + cssEsc(rid) + '"]').forEach(x => x.classList.add('is-related')));
+            rxIds.forEach(rid => svg.querySelectorAll('.sbgn-process[data-reaction-node="' + cssEsc(rid) + '"]').forEach(addRel));
+            svg.querySelectorAll('.sbgn-inbound-edge[data-inbound-to="' + cssEsc(spName) + '"]').forEach(ie => {
+              const id = ie.getAttribute('data-inbound-id');
+              if (!id) return;
+              svg.querySelectorAll('[data-inbound-id="' + cssEsc(id) + '"]').forEach(addRel);
+            });
           } else if (type === 'process') {
             const rxId = el.getAttribute('data-reaction-node');
             const sps = new Set();
             svg.querySelectorAll('.sbgn-edge-group[data-reaction-node="' + cssEsc(rxId) + '"]').forEach(ed => {
-              ed.classList.add('is-related');
+              addRel(ed);
               const sName = ed.getAttribute('data-species'); if (sName) sps.add(sName);
             });
-            sps.forEach(sName => svg.querySelectorAll('.sbgn-species[data-species="' + cssEsc(sName) + '"]').forEach(x => x.classList.add('is-related')));
+            sps.forEach(sName => svg.querySelectorAll('.sbgn-species[data-species="' + cssEsc(sName) + '"]').forEach(addRel));
+          } else if (type === 'inbound') {
+            const carrier = el.closest('[data-inbound-id]') || el;
+            const id = carrier.getAttribute('data-inbound-id');
+            if (id) {
+              svg.querySelectorAll('[data-inbound-id="' + cssEsc(id) + '"]').forEach(addRel);
+              const targets = new Set();
+              svg.querySelectorAll('[data-inbound-id="' + cssEsc(id) + '"]').forEach(x => {
+                const t = x.getAttribute('data-inbound-to') || x.getAttribute('data-inbound-target');
+                if (t) targets.add(t);
+              });
+              targets.forEach(t => {
+                const spEl = svg.querySelector('.sbgn-species[data-species="' + cssEsc(t) + '"]');
+                if (spEl) {
+                  addRel(spEl);
+                  svg.querySelectorAll('.sbgn-edge-group[data-species="' + cssEsc(t) + '"]').forEach(addRel);
+                }
+              });
+            }
           }
+          applyDimming(keep);
           return;
         }
         // overview map
         if (type === 'route') {
           const key = el.getAttribute('data-cross-key');
           svg.querySelectorAll('.sbgn-route-row[data-cross-key="' + cssEsc(key) + '"], .sbgn-hub-edge[data-cross-key="' + cssEsc(key) + '"]').forEach(x => {
-            if (x !== el) x.classList.add('is-related');
+            if (x !== el) addRel(x);
           });
           const gr = findRouteGroup(key);
           const names = gr ? gr.fromModules.concat(gr.toModules) : [];
-          moduleElsByNameList(names).forEach(m => { if (m !== el) m.classList.add('is-related'); });
-          const linkEl = svg.querySelector('.sbgn-linking-box'); if (linkEl) linkEl.classList.add('is-related');
+          moduleElsByNameList(names).forEach(m => { if (m !== el) addRel(m); });
+          const linkEl = svg.querySelector('.sbgn-linking-box'); if (linkEl) addRel(linkEl);
         } else if (type === 'hub-edge') {
           const key = el.getAttribute('data-cross-key');
           const mods = (el.getAttribute('data-hub-modules') || '').split('|').filter(Boolean);
-          moduleElsByNameList(mods).forEach(m => m.classList.add('is-related'));
+          moduleElsByNameList(mods).forEach(m => addRel(m));
           if (key) svg.querySelectorAll('.sbgn-route-row[data-cross-key="' + cssEsc(key) + '"], .sbgn-hub-edge[data-cross-key="' + cssEsc(key) + '"]').forEach(x => {
-            if (x !== el) x.classList.add('is-related');
+            if (x !== el) addRel(x);
           });
         } else if (type === 'input-edge') {
           const idx = el.getAttribute('data-input-idx');
           const tgt = el.getAttribute('data-target-module');
-          if (idx !== null) svg.querySelectorAll('.sbgn-entry[data-input-idx="' + cssEsc(idx) + '"]').forEach(x => x.classList.add('is-related'));
-          if (tgt) moduleElsByNameList([tgt]).forEach(m => m.classList.add('is-related'));
+          if (idx !== null) svg.querySelectorAll('.sbgn-entry[data-input-idx="' + cssEsc(idx) + '"]').forEach(addRel);
+          if (tgt) moduleElsByNameList([tgt]).forEach(addRel);
         } else if (type === 'input-card') {
           const idx = el.getAttribute('data-input-idx');
           const tgt = el.getAttribute('data-target-module');
-          if (idx !== null) svg.querySelectorAll('.sbgn-input-edge[data-input-idx="' + cssEsc(idx) + '"]').forEach(x => x.classList.add('is-related'));
-          if (tgt) moduleElsByNameList([tgt]).forEach(m => m.classList.add('is-related'));
+          if (idx !== null) svg.querySelectorAll('.sbgn-input-edge[data-input-idx="' + cssEsc(idx) + '"]').forEach(addRel);
+          if (tgt) moduleElsByNameList([tgt]).forEach(addRel);
         } else if (type === 'module') {
           const ids = [el.getAttribute('data-module'), el.getAttribute('data-module-key')].filter(Boolean);
           const isLinkBox = el.classList.contains('sbgn-linking-box');
           svg.querySelectorAll('.sbgn-hub-edge').forEach(edge => {
-            if (isLinkBox) { edge.classList.add('is-related'); return; }
+            if (isLinkBox) { addRel(edge); return; }
             const mods = (edge.getAttribute('data-hub-modules') || '').split('|');
-            if (ids.some(id => mods.indexOf(id) !== -1)) edge.classList.add('is-related');
+            if (ids.some(id => mods.indexOf(id) !== -1)) addRel(edge);
           });
           svg.querySelectorAll('.sbgn-input-edge').forEach(edge => {
             if (isLinkBox) return;
             if (ids.indexOf(edge.getAttribute('data-target-module')) !== -1) {
-              edge.classList.add('is-related');
+              addRel(edge);
               const idx = edge.getAttribute('data-input-idx');
-              if (idx !== null) svg.querySelectorAll('.sbgn-entry[data-input-idx="' + cssEsc(idx) + '"]').forEach(x => x.classList.add('is-related'));
+              if (idx !== null) svg.querySelectorAll('.sbgn-entry[data-input-idx="' + cssEsc(idx) + '"]').forEach(addRel);
             }
           });
           svg.querySelectorAll('.sbgn-route-row').forEach(row => {
-            if (isLinkBox) { row.classList.add('is-related'); return; }
+            if (isLinkBox) { addRel(row); return; }
             const key = row.getAttribute('data-cross-key');
             const gr = findRouteGroup(key);
             const names = gr ? gr.fromModules.concat(gr.toModules) : [];
-            if (names.some(n => ids.indexOf(n) !== -1)) row.classList.add('is-related');
+            if (names.some(n => ids.indexOf(n) !== -1)) addRel(row);
           });
         }
-      }
-      function clearHoverClassesOnly() {
-        if (!svg) return;
-        svg.querySelectorAll('.is-hover, .is-related').forEach(x => x.classList.remove('is-hover', 'is-related'));
+        applyDimming(keep);
       }
       svg.addEventListener('mouseover', e => {
         const t = e.target;
         if (!t || !t.closest) return;
         let el = null, type = '';
         if (state.currentModule) {
-          const edge = t.closest('.sbgn-edge-group');
-          if (edge) { el = edge; type = 'module-edge'; }
+          const inb = t.closest('.sbgn-inbound-node, .sbgn-inbound-edge');
+          if (inb) { el = inb; type = 'inbound'; }
+          if (!el) { const edge = t.closest('.sbgn-edge-group'); if (edge) { el = edge; type = 'module-edge'; } }
           if (!el) { const sp = t.closest('.sbgn-species'); if (sp) { el = sp; type = 'species'; } }
           if (!el) { const pr = t.closest('.sbgn-process'); if (pr) { el = pr; type = 'process'; } }
         } else {

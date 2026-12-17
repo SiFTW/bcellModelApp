@@ -372,10 +372,18 @@ const DIST_IDX = begin
     end
     v
 end
+function find_param_index(name)
+    s = String(name)
+    j = findfirst(==(s), parameterNameList)
+    j !== nothing && return j
+    # tolerate a preset/legacy name without its "-module" suffix when unique
+    hits = findall(x -> startswith(x, s * "-"), parameterNameList)
+    return length(hits) == 1 ? hits[1] : nothing
+end
 const TREAT_IDX = begin
     v = Tuple{Int,Float64}[]
     for (pname, mult) in CFG_TREAT_TARGETS
-        j = findfirst(==(pname), parameterNameList)
+        j = find_param_index(pname)
         if j === nothing
             println("WARNING: treatment target parameter not found: $pname (skipped)")
         elseif !(paramVals[j] isa Real)
@@ -389,7 +397,7 @@ end
 const MUT_IDX = begin
     v = Tuple{Int,Float64}[]
     for (pname, mult) in CFG_MUTATIONS
-        j = findfirst(==(pname), parameterNameList)
+        j = find_param_index(pname)
         if j === nothing
             println("WARNING: mutation parameter not found: $pname (skipped)")
         elseif !(paramVals[j] isa Real)

@@ -2337,7 +2337,22 @@ async function renderHome(app, query) {
     const exact = list.find(p => p.name === target);
     if (exact) return exact;
     const lower = target.toLowerCase();
-    return list.find(p => p.name.toLowerCase() === lower) || null;
+    const ci = list.find(p => p.name.toLowerCase() === lower);
+    if (ci) return ci;
+    // Tolerate preset/legacy target names without their "-module" suffix when unambiguous.
+    const pref = target + '-';
+    const prefLow = lower + '-';
+    const matches = list.filter(p => p.name.indexOf(pref) === 0 || p.name.toLowerCase().indexOf(prefLow) === 0);
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) {
+      const linkMatch = matches.find(p => /-linking$/.test(p.name));
+      if (linkMatch) return linkMatch;
+    }
+    return null;
+  }
+  function resolveParamTargetName(name) {
+    const p = findParamByName(name);
+    return p && p.name ? p.name : name;
   }
   function paramMatchesForQuery(query) {
     const q = String(query || '').trim().toLowerCase();
@@ -2355,7 +2370,16 @@ async function renderHome(app, query) {
   function updateParamContext(contextEl, name) {
     if (!contextEl) return;
     const p = findParamByName(name);
-    if (!p) { contextEl.textContent = ''; contextEl.style.display = 'none'; return; }
+    if (!p) {
+      const entered = String(name || '').trim();
+      if (entered && currentParamList && currentParamList.length) {
+        contextEl.style.display = '';
+        contextEl.innerHTML = '<div class="param-context-line muted">No matching parameter in this model</div>';
+      } else {
+        contextEl.textContent = ''; contextEl.style.display = 'none';
+      }
+      return;
+    }
     const reactions = paramReactions(p);
     contextEl.style.display = '';
     if (!reactions.length) { contextEl.textContent = '(no reaction context)'; return; }
@@ -2576,7 +2600,10 @@ async function renderHome(app, query) {
     $('#treatName').value = preset.name || '';
     $('#treatmentTargets').innerHTML = '';
     const targets = Array.isArray(preset.targets) ? preset.targets : [];
-    if (targets.length) targets.forEach(t => addTreatmentRow(Array.isArray(t) ? t[0] : '', Array.isArray(t) ? t[1] : 1));
+    if (targets.length) targets.forEach(t => {
+      const rawName = Array.isArray(t) ? t[0] : '';
+      addTreatmentRow(resolveParamTargetName(rawName), Array.isArray(t) ? t[1] : 1);
+    });
     else addTreatmentRow('', 1);
   });
 
@@ -3872,7 +3899,7 @@ async function renderHome(app, query) {
       if (trtHost) {
         trtHost.innerHTML = '';
         const targets = Array.isArray(trt.targets) ? trt.targets : [];
-        targets.forEach(t => { if (Array.isArray(t) && t[0]) addTreatmentRow(String(t[0]), num(t[1], 1)); });
+        targets.forEach(t => { if (Array.isArray(t) && t[0]) addTreatmentRow(resolveParamTargetName(String(t[0])), num(t[1], 1)); });
         if (!$$('.target-row', trtHost).length) addTreatmentRow('', 1);
       }
       // spatial arrangement

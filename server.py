@@ -90,9 +90,9 @@ CURVE_PRESETS = {
 TREATMENT_PRESETS = [
     {"name": "none", "start_h": 0, "targets": [], "bcr_scale": 1.0, "nik_scale": 1.0, "hazard_h": 0.0, "div_suppress": 0.0},
     {"name": "venetoclax", "start_h": 0, "targets": [["k1_bcl2Exp-linking", 0.1]], "bcr_scale": 1.0, "nik_scale": 1.0, "hazard_h": 0.0, "div_suppress": 0.0},
-    {"name": "rchop", "start_h": 0, "targets": [["k1_109_IC-apoptosis-new", 3.0], ["k1_111_IC-apoptosis-new", 3.0], ["k1_113_IC-apoptosis-new", 3.0], ["k1_bcl2Exp-linking", 0.5], ["k1_mcl1Exp-linking", 0.5], ["k1_bclxlExp", 0.5]], "bcr_scale": 1.0, "nik_scale": 1.0, "hazard_h": 0.008, "div_suppress": 0.7},
-    {"name": "rchop_ven", "start_h": 0, "targets": [["k1_109_IC-apoptosis-new", 3.0], ["k1_111_IC-apoptosis-new", 3.0], ["k1_113_IC-apoptosis-new", 3.0], ["k1_bcl2Exp-linking", 0.05], ["k1_mcl1Exp-linking", 0.5], ["k1_bclxlExp", 0.5]], "bcr_scale": 1.0, "nik_scale": 1.0, "hazard_h": 0.008, "div_suppress": 0.7},
-    {"name": "pola_rchp", "start_h": 0, "targets": [["k1_109_IC-apoptosis-new", 3.0], ["k1_111_IC-apoptosis-new", 3.0], ["k1_113_IC-apoptosis-new", 3.0], ["k1_bcl2Exp-linking", 0.5], ["k1_mcl1Exp-linking", 0.5], ["k1_bclxlExp", 0.5]], "bcr_scale": 1.0, "nik_scale": 1.0, "hazard_h": 0.012, "div_suppress": 0.15},
+    {"name": "rchop", "start_h": 0, "targets": [["k1_109_IC-apoptosis-new", 3.0], ["k1_111_IC-apoptosis-new", 3.0], ["k1_113_IC-apoptosis-new", 3.0], ["k1_bcl2Exp-linking", 0.5], ["k1_mcl1Exp-linking", 0.5], ["k1_bclxlExp-linking", 0.5]], "bcr_scale": 1.0, "nik_scale": 1.0, "hazard_h": 0.008, "div_suppress": 0.7},
+    {"name": "rchop_ven", "start_h": 0, "targets": [["k1_109_IC-apoptosis-new", 3.0], ["k1_111_IC-apoptosis-new", 3.0], ["k1_113_IC-apoptosis-new", 3.0], ["k1_bcl2Exp-linking", 0.05], ["k1_mcl1Exp-linking", 0.5], ["k1_bclxlExp-linking", 0.5]], "bcr_scale": 1.0, "nik_scale": 1.0, "hazard_h": 0.008, "div_suppress": 0.7},
+    {"name": "pola_rchp", "start_h": 0, "targets": [["k1_109_IC-apoptosis-new", 3.0], ["k1_111_IC-apoptosis-new", 3.0], ["k1_113_IC-apoptosis-new", 3.0], ["k1_bcl2Exp-linking", 0.5], ["k1_mcl1Exp-linking", 0.5], ["k1_bclxlExp-linking", 0.5]], "bcr_scale": 1.0, "nik_scale": 1.0, "hazard_h": 0.012, "div_suppress": 0.15},
     {"name": "nikinh", "start_h": 0, "targets": [], "bcr_scale": 1.0, "nik_scale": 0.05, "hazard_h": 0.0, "div_suppress": 0.0},
     {"name": "nikinh_ven", "start_h": 0, "targets": [["k1_bcl2Exp-linking", 0.1]], "bcr_scale": 1.0, "nik_scale": 0.05, "hazard_h": 0.0, "div_suppress": 0.0},
 ]
