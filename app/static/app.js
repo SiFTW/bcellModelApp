@@ -3463,7 +3463,7 @@ async function renderHome(app, query) {
   renderConditionTabs();
 
   /* --- notebook-sheet model import --- */
-  const importState = { analysis: null, content: '', notebookName: '', resolvedModelId: null, applied: false, busy: false, autoJobName: '', uncombined: null, fileMode: 'modules', analyses: [], batchConditions: false };
+  const importState = { analysis: null, content: '', notebookName: '', resolvedModelId: null, applied: false, busy: false, autoJobName: '', uncombined: null, fileMode: 'modules', analyses: [], batchConditions: false, conditionsPopulated: false };
   const importPanel = $('#importModelPanel');
   const importToggle = $('#importModelToggle');
   if (importToggle && importPanel) {
@@ -3702,6 +3702,7 @@ async function renderHome(app, query) {
       }
     }
     renderConditionTabs();
+    importState.conditionsPopulated = true;
     return items.length;
   }
   async function finishImportModel(modelId, modelName, manifest) {
@@ -3711,7 +3712,7 @@ async function renderHome(app, query) {
     importState.analyses = (manifest && Array.isArray(manifest.sheet_analyses) && manifest.sheet_analyses.length)
       ? manifest.sheet_analyses.slice()
       : (importState.analysis && Array.isArray(importState.analysis.analyses) ? importState.analysis.analyses.slice() : []);
-    const nCond = populateImportedConditionsFromSheet();
+    const nCond = importState.conditionsPopulated ? conditionState.conditions.length : populateImportedConditionsFromSheet();
     setStatus($('#importModelStatus'), 'Model "' + (modelName || modelId) + '" selected. Applied notebook parameters, input curves and populated ' + nCond + ' condition tab' + (nCond === 1 ? '' : 's') + ' in the run builder.', 'success');
   }
   function currentImportFileMode() {
@@ -3857,6 +3858,7 @@ async function renderHome(app, query) {
       importState.notebookName = file.name;
       importState.resolvedModelId = null;
       importState.applied = false;
+      importState.conditionsPopulated = false;
       importState.uncombined = null;
       ['#importCombinedReactions', '#importCombinedRateLaws', '#importCombinedParameters'].forEach(id => { const el = $(id); if (el) el.value = ''; });
       const cStatus = $('#importCombinedStatus');
@@ -3864,6 +3866,9 @@ async function renderHome(app, query) {
       const modRadio = $('input[name="importFileMode"][value="modules"]');
       if (modRadio) modRadio.checked = true;
       renderImportSummary(data);
+      // Populate condition tabs immediately from the analysed sheet, before the model
+      // definition files are matched/imported, so all notebook conditions are visible.
+      populateImportedConditionsFromSheet();
       renderImportFileInputs(data);
       applyImportFileModeUI();
       setStatus(statusEl, 'Detected ' + (data.modules || []).length + ' module' + ((data.modules || []).length === 1 ? '' : 's') + ' and linking module "' + (data.linking || 'linking2023') + '". Choose the matching module definition files below.', 'success');
