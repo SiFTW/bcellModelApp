@@ -285,93 +285,70 @@
       const useGroups = normGroups;
       const skippedNormalized = dividingGroups.filter(g => !(g.curves.normalized && g.curves.normalized.available));
       const norms = useGroups.map(g => g.curves.normalized);
-      const commonCycle = norms.reduce((s, n) => s + (Number(n.mean_cycle_h) || 0), 0) / norms.length || 1;
-      const avgFrac = {};
-      phases.forEach(ph => { avgFrac[ph] = norms.reduce((s, n) => s + (Number((n.phase_fractions || {})[ph]) || 0), 0) / norms.length; });
-      const sumF = phases.reduce((s, ph) => s + avgFrac[ph], 0) || 1;
-      phases.forEach(ph => { avgFrac[ph] = avgFrac[ph] / sumF; });
-      const cumAvg = [0];
-      phases.forEach(ph => cumAvg.push(cumAvg[cumAvg.length - 1] + avgFrac[ph]));
-      let npts = 81;
-      norms.forEach(n => {
-        const ss = n.series || {};
-        Object.keys(ss).forEach(m => { const pr = ss[m] && ss[m].progress; if (Array.isArray(pr) && pr.length > npts) npts = pr.length; });
-      });
-      const grid = [];
-      for (let i = 0; i < npts; i++) grid.push(i / (npts - 1));
-      function mapProgress(p, frac) {
-        let targetPhase = 3, q = 1;
-        for (let pi = 0; pi < 4; pi++) {
-          if (p <= cumAvg[pi + 1] + 1e-12) {
-            targetPhase = pi;
-            const cd = cumAvg[pi + 1] - cumAvg[pi];
-            q = cd > 1e-12 ? (p - cumAvg[pi]) / cd : 0;
-            q = Math.max(0, Math.min(1, q));
-            break;
-          }
-        }
-        let gs = 0;
-        for (let pi = 0; pi < targetPhase; pi++) gs += Number(frac[phases[pi]]) || 0;
-        const gd = Number(frac[phases[targetPhase]]) || 0;
-        return Math.max(0, Math.min(1, gs + q * gd));
-      }
-      function interp(xs, ys, x) {
-        if (!Array.isArray(xs) || !Array.isArray(ys) || !xs.length || !ys.length) return NaN;
-        if (x <= xs[0]) return Number(ys[0]);
-        if (x >= xs[xs.length - 1]) return Number(ys[ys.length - 1]);
-        for (let i = 0; i < xs.length - 1; i++) {
-          if (x <= xs[i + 1] + 1e-12) {
-            const w = xs[i + 1] > xs[i] ? (x - xs[i]) / (xs[i + 1] - xs[i]) : 0;
-            const a = Number(ys[i]), b = Number(ys[i + 1]);
-            if (Number.isFinite(a) && Number.isFinite(b)) return a + w * (b - a);
-            return Number.isFinite(a) ? a : b;
-          }
-        }
-        return Number(ys[ys.length - 1]);
-      }
+      const hiddenG = ccHiddenSet(baseOpts, 'hiddenGroups');
+      // preserve each run's own mean cycle length: server normalized series are already
+      // warped to that run's mean phase durations and use t_h = progress * run mean cycle.
       const outGroups = useGroups.map((g, gi) => {
         const n = norms[gi];
-        const frac = n.phase_fractions || avgFrac;
         const seriesOut = {};
         Object.keys(n.series || {}).forEach(m => {
-          const sr = n.series[m];
-          const progArr = (Array.isArray(sr.progress) && sr.progress.length) ? sr.progress.map(Number) : (sr.t_h || []).map(t => Number(t) / (Number(n.mean_cycle_h) || 1));
-          const tOut = [], pOut = [], meanOut = [], sdOut = [], nOut = [];
-          grid.forEach(p => {
-            const gp = mapProgress(p, frac);
-            const mv = interp(progArr, sr.mean || [], gp);
-            if (!Number.isFinite(mv)) return;
-            const sdv = interp(progArr, sr.sd || [], gp);
-            const nv = interp(progArr, sr.n || [], gp);
-            tOut.push(Number((p * commonCycle).toFixed(4)));
-            pOut.push(Number(p.toFixed(6)));
-            meanOut.push(Number(mv.toFixed(6)));
-            sdOut.push(Number.isFinite(sdv) && sdv >= 0 ? Number(sdv.toFixed(6)) : 0);
-            nOut.push(Number.isFinite(nv) ? Math.round(nv) : 0);
-          });
+          const sr = n.series[m] || {};
+          const tOut = (Array.isArray(sr.t_h) ? sr.t_h : []).map(Number);
+          const meanOut = (Array.isArray(sr.mean) ? sr.mean : []).map(Number);
+          const sdOut = (Array.isArray(sr.sd) ? sr.sd : []).map(v => { const x = Number(v); return Number.isFinite(x) && x >= 0 ? x : 0; });
+          const nOut = (Array.isArray(sr.n) ? sr.n : []).map(v => { const x = Number(v); return Number.isFinite(x) ? Math.round(x) : 0; });
+          const pOut = (Array.isArray(sr.progress) ? sr.progress : tOut.map(t => Number(t) / (Number(n.mean_cycle_h) || 1))).map(Number);
           seriesOut[m] = { t_h: tOut, progress: pOut, mean: meanOut, sd: sdOut, n: nOut };
         });
-        return { label: g.label, curves: { series: seriesOut, mode: 'phase_normalized', mean_cycle_h: commonCycle } };
+        return {
+          label: g.label,
+          curves: {
+            series: seriesOut,
+            mode: 'phase_normalized',
+            mean_cycle_h: Number(n.mean_cycle_h) || 0,
+            phase_durations: n.phase_durations || null,
+            phase_fractions: n.phase_fractions || null
+          }
+        };
+      });
+      const visibleIdxs = norms.map((n, i) => i).filter(i => !hiddenG.has(i));
+      const bandIdxs = visibleIdxs.length ? visibleIdxs : norms.map((n, i) => i);
+      const avgDur = {};
+      phases.forEach(ph => {
+        const vals = bandIdxs.map(i => {
+          const n = norms[i];
+          const d = Number((n.phase_durations || {})[ph]);
+          if (Number.isFinite(d) && d > 0) return d;
+          const fr = Number((n.phase_fractions || {})[ph]);
+          return Number.isFinite(fr) ? fr * (Number(n.mean_cycle_h) || 0) : 0;
+        });
+        avgDur[ph] = vals.reduce((a, b) => a + b, 0) / (vals.length || 1);
       });
       const phaseBands = [];
       let st = 0;
       phases.forEach(ph => {
-        const en = st + avgFrac[ph] * commonCycle;
+        const en = st + avgDur[ph];
         if (en > st + 1e-9) phaseBands.push({ phase: ph, label: ph, start_h: st, end_h: en });
         st = en;
       });
+      const meanCycles = norms.map(n => Number(n.mean_cycle_h) || 0);
+      const cycleText = useGroups.map((g, gi) => (g.label || ('Run ' + (gi + 1))) + ' ' + fmt(meanCycles[gi], 2) + ' h').join(', ');
       const noteBits = [];
       if (useGroups.length === 1 && allGroups.length === 1) {
         const n0 = norms[0];
         noteBits.push((n0.note || ('Average cell over ' + (n0.n_cells || 0) + ' complete dividing cells.')) + ' Phase background shows mean phase durations.');
       } else {
         if (useGroups.length === 1) noteBits.push((norms[0].note || ('Average cell over ' + (norms[0].n_cells || 0) + ' complete dividing cells.')) + ' Phase background shows mean phase durations.');
-        else noteBits.push('Average cell: individual cells aligned at G1/S, S/G2 and G2/M transitions and averaged per run; common average-cycle axis uses the mean cycle duration across runs (' + fmt(commonCycle, 2) + ' h).');
+        else {
+          noteBits.push('Average cell: cells aligned at G1/S, S/G2 and G2/M transitions within each run, averaged as mean ± SD on that run\'s own mean cell-cycle time scale (preserves total cycle-length differences).');
+          noteBits.push('Mean cycle duration: ' + cycleText + '.');
+          noteBits.push('Phase background shows mean phase durations across visible runs.');
+        }
         noteBits.push('Complete dividing cells per run: ' + useGroups.map((g, gi) => g.label + ' n=' + (norms[gi].n_cells || 0)).join(', ') + '.');
       }
       if (skippedNormalized.length) noteBits.push('Skipped (no complete dividing cells for an average cell): ' + skippedNormalized.map(g => g.label || '').join(', ') + '.');
       if (nonDividingGroups.length) noteBits.push('Skipped (no dividing cells): ' + nonDividingGroups.map(g => g.label || '').join(', ') + '.');
-      return { groups: outGroups, phaseBands: phaseBands, xLabel: 'Average cell-cycle time (h)', mode: eff, normalizedAvailable: true, noteBits: noteBits, commonCycle: commonCycle, skipped: skippedNormalized.concat(nonDividingGroups).map(g => g.label || '') };
+      return { groups: outGroups, phaseBands: phaseBands, xLabel: 'Average cell-cycle time (h)', mode: eff, normalizedAvailable: true, noteBits: noteBits, meanCycles: meanCycles, skipped: skippedNormalized.concat(nonDividingGroups).map(g => g.label || '') };
     }
     // raw time-since-birth / population-mean fallback: exclude simulations with no dividing cells
     const useGroups = dividingGroups;
@@ -381,7 +358,8 @@
     }
     const mode0 = (useGroups[0].curves && useGroups[0].curves.mode) || 'birth_synchronized';
     const xLabel = (mode0 === 'population_mean' || mode0 === 'mixed') ? 'Time (h)' : 'Time since birth (h)';
-    return { groups: useGroups, phaseBands: [], xLabel: xLabel, mode: 'birth', normalizedAvailable: normOk, noteBits: skipNote, skipped: nonDividingGroups.map(g => g.label || '') };
+    const rawNote = ['Raw birth-aligned mean averages cells of different cycle lengths (and any non-dividing cells) at the same time since birth, which broadens peaks and can create a late tail dominated by slow cells; use the average-cell mode for a coherent cycle profile that still retains each run\'s mean cycle duration.'];
+    return { groups: useGroups, phaseBands: [], xLabel: xLabel, mode: 'birth', normalizedAvailable: normOk, noteBits: skipNote.concat(rawNote), skipped: nonDividingGroups.map(g => g.label || '') };
   }
   function ccMarkerPresent(groups, opts) {
     opts = opts || {};
@@ -1313,7 +1291,7 @@
         else if (state.cmpMarkerMode !== 'birth') state.cmpMarkerMode = 'normalized';
         cmpMarkerModeSel.value = state.cmpMarkerMode;
       }
-      const prepC = ccPrepareMarkerGroups(rawCmpMarkerGroups, state.cmpMarkerMode === 'normalized' ? 'normalized' : 'birth', { showSd: !!state.cmpMarkerSd });
+      const prepC = ccPrepareMarkerGroups(rawCmpMarkerGroups, state.cmpMarkerMode === 'normalized' ? 'normalized' : 'birth', { showSd: !!state.cmpMarkerSd, hiddenGroups: state.cmpHiddenGroups });
       const cmpMarkerGroups = prepC.groups;
       const markerBands = prepC.mode === 'normalized' ? prepC.phaseBands : ccMarkerPhaseBands((entries[0] && entries[0].cells) || []);
       const cmpModes = prepC.groups.map(g => g.curves && g.curves.mode).filter(Boolean);
@@ -1532,7 +1510,7 @@
         else if (state.markerMode !== 'birth') state.markerMode = 'normalized';
         modeSel.value = state.markerMode;
       }
-      const prep = ccPrepareMarkerGroups(rawMarkerGroups, state.markerMode === 'normalized' ? 'normalized' : 'birth', { showSd: !!state.markerShowSd });
+      const prep = ccPrepareMarkerGroups(rawMarkerGroups, state.markerMode === 'normalized' ? 'normalized' : 'birth', { showSd: !!state.markerShowSd, hiddenGroups: state.hiddenGroups });
       const markerGroups = prep.groups;
       const markerBands = prep.mode === 'normalized' ? prep.phaseBands : ccMarkerPhaseBands(subset);
       const markerOpts = {
@@ -2241,7 +2219,7 @@
         else if (state.markerMode !== 'birth') state.markerMode = 'normalized';
         cmpModeSel.value = state.markerMode;
       }
-      const prepM = ccPrepareMarkerGroups(rawMarkerGroups, state.markerMode === 'normalized' ? 'normalized' : 'birth', { showSd: !!state.markerShowSd });
+      const prepM = ccPrepareMarkerGroups(rawMarkerGroups, state.markerMode === 'normalized' ? 'normalized' : 'birth', { showSd: !!state.markerShowSd, hiddenGroups: state.hiddenGroups });
       const markerGroups = prepM.groups;
       const markerBands = prepM.mode === 'normalized' ? prepM.phaseBands : ccMarkerPhaseBands((entries[0] && entries[0].data && entries[0].data.cells) || []);
       const cmpRunModes = rawMarkerGroups.map(g => g.curves && g.curves.mode).filter(Boolean);
