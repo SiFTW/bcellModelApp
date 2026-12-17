@@ -3132,9 +3132,7 @@ async function renderHome(app, query) {
     updateModelInfo();
     const mid = modelSelectEl.value ? String(modelSelectEl.value) : 'tf7-combined';
     const mm = findModelById(cacheModelsData, mid);
-    if (mm && mm.signal_parameters && typeof mm.signal_parameters === 'object') {
-      mergeSignalParametersIntoBuilder(mm.signal_parameters);
-    }
+    syncSignalCurvesForModel(mm || {});
     loadParamContextForModel(mid, cacheParams || undefined).then(() => refreshParamAutocompleteContexts());
   });
   rebuildModelOptions();
@@ -3822,6 +3820,54 @@ async function renderHome(app, query) {
     }
     ensureExtraSignalCurvesForKeys(Object.keys(spAdd));
   }
+  function modelExtraSignalKeys(manifest) {
+    const sp = manifest && manifest.signal_parameters && typeof manifest.signal_parameters === 'object'
+      ? manifest.signal_parameters : {};
+    const core = new Set(['TLR', 'BCR', 'NIK']);
+    const seen = new Set();
+    const out = [];
+    Object.keys(sp).forEach(k => {
+      const name = String(k || '').trim();
+      const up = name.toUpperCase();
+      if (!name || core.has(up) || seen.has(up)) return;
+      seen.add(up);
+      out.push(name);
+    });
+    return out;
+  }
+  function removeExtraSignalCurvesNotIn(keepKeys) {
+    const core = new Set(['TLR', 'BCR', 'NIK']);
+    const keepUpper = new Set((keepKeys || []).map(k => String(k || '').toUpperCase()));
+    if (typeof snapshotActiveCondition === 'function') {
+      try { snapshotActiveCondition(); } catch (e) {}
+    }
+    let changed = false;
+    (conditionState.conditions || []).forEach(cond => {
+      if (!cond.curves || typeof cond.curves !== 'object') return;
+      Object.keys(cond.curves).forEach(k => {
+        const up = String(k || '').toUpperCase();
+        if (core.has(up) || keepUpper.has(up)) return;
+        delete cond.curves[k];
+        changed = true;
+      });
+    });
+    if (changed) {
+      const active = typeof activeCondition === 'function' ? activeCondition() : null;
+      if (active && typeof loadConditionToDom === 'function' && !importState.batchConditions && $('#conditionTabs')) {
+        loadConditionToDom(active);
+      } else {
+        builderCurveOrder.slice().forEach(c => {
+          if (!core.has(c.toUpperCase()) && !keepUpper.has(c.toUpperCase())) removeBuilderCurve(c);
+        });
+      }
+    }
+    return changed;
+  }
+  function syncSignalCurvesForModel(manifest) {
+    const required = modelExtraSignalKeys(manifest || {});
+    removeExtraSignalCurvesNotIn(required);
+    if (required.length) ensureExtraSignalCurvesForKeys(required);
+  }
   async function finishImportModel(modelId, modelName, manifest) {
     $('#importNameWrap').classList.add('hidden-section');
     await refreshModelSelector(modelId, modelName, manifest || {});
@@ -3831,6 +3877,8 @@ async function renderHome(app, query) {
       : (importState.analysis && Array.isArray(importState.analysis.analyses) ? importState.analysis.analyses.slice() : []);
     mergeSignalParametersIntoBuilder(manifest && manifest.signal_parameters);
     const nCond = importState.conditionsPopulated ? conditionState.conditions.length : populateImportedConditionsFromSheet();
+    importState.conditionsPopulated = true;
+    syncSignalCurvesForModel(manifest || {});
     setStatus($('#importModelStatus'), 'Model "' + (modelName || modelId) + '" selected. Applied notebook parameters, input curves and populated ' + nCond + ' condition tab' + (nCond === 1 ? '' : 's') + ' in the run builder.', 'success');
   }
   function currentImportFileMode() {
