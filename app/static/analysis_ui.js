@@ -180,6 +180,352 @@
     return parts.join('\n');
   }
 
+  /* ---------------- birth-synchronised marker trajectory plots ---------------- */
+  const CC_MARKER_ORDER = ['Cdh1', 'cycA', 'cycE', 'cycB', 'cycD'];
+  const CC_MARKER_META = {
+    Cdh1: { label: 'Cdh1', color: '#2f9e5f' },
+    cycA: { label: 'CycA', color: '#7b3fa0' },
+    cycE: { label: 'CycE', color: '#c7b019' },
+    cycB: { label: 'CycB', color: '#d64545' },
+    cycD: { label: 'CycD', color: '#2f6fb0' }
+  };
+  const CC_MARKER_GROUP_DASHES = [[], [8, 4], [2, 3], [10, 4, 2, 4], [4, 3], [12, 4, 2, 4, 2, 4]];
+  const CC_MARKER_PHASE_BG = {
+    G1: { fill: 'rgba(196,181,253,0.30)', text: '#7c5fb5' },
+    S: { fill: 'rgba(134,239,172,0.34)', text: '#2f8a57' },
+    G2: { fill: 'rgba(253,186,116,0.34)', text: '#b7791f' },
+    M: { fill: 'rgba(147,197,253,0.32)', text: '#2f6fb0' }
+  };
+  function ccHexToRgba(hex, alpha) {
+    const s = String(hex || '').replace('#', '');
+    if (s.length !== 6) return 'rgba(47,111,176,' + alpha + ')';
+    const r = parseInt(s.slice(0, 2), 16), g = parseInt(s.slice(2, 4), 16), b = parseInt(s.slice(4, 6), 16);
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
+  }
+  function ccTruncLabel(s, n) {
+    const t = String(s === null || s === undefined ? '' : s);
+    return t.length > n ? t.slice(0, Math.max(0, n - 1)) + '…' : t;
+  }
+  function ccMarkerPhaseBands(cells) {
+    let timed = (cells || []).filter(c => c && c.complete === true && c.phases);
+    if (!timed.length) timed = ccCompleteCells(cells);
+    if (!timed.length) return [];
+    const means = {};
+    CC_PHASES.forEach(ph => {
+      const vals = timed.map(c => Number((c.phases || {})[ph])).filter(v => Number.isFinite(v) && v >= 0);
+      means[ph] = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
+    });
+    let t = 0;
+    const bands = [];
+    CC_PHASES.forEach(ph => {
+      const d = means[ph];
+      if (Number.isFinite(d) && d > 0) {
+        bands.push({ phase: ph, label: ph, start_h: t, end_h: t + d });
+        t += d;
+      }
+    });
+    return bands;
+  }
+  function ccMarkerPresent(groups, opts) {
+    const present = [];
+    CC_MARKER_ORDER.forEach(m => {
+      let has = false;
+      (groups || []).forEach(g => {
+        const sr = g && g.curves && g.curves.series && g.curves.series[m];
+        if (!sr || !Array.isArray(sr.t_h)) return;
+        for (let i = 0; i < sr.t_h.length; i++) {
+          if (Number.isFinite(Number(sr.t_h[i])) && Number.isFinite(Number(sr.mean && sr.mean[i]))) { has = true; break; }
+        }
+      });
+      if (has) present.push(m);
+    });
+    return present;
+  }
+  function ccMarkerLayout(W, H, groups, opts) {
+    opts = opts || {};
+    const title = opts.title ? String(opts.title) : '';
+    const embeddedLegend = !!opts.embeddedLegend;
+    const hasBands = Array.isArray(opts.phaseBands) && opts.phaseBands.length > 0;
+    const padL = 62;
+    const padB = 44;
+    const padT = title ? 44 : (hasBands ? 34 : 16);
+    const padR = embeddedLegend ? 198 : 16;
+    const plotW = Math.max(20, W - padL - padR);
+    const plotH = Math.max(20, H - padT - padB);
+    let xMax = 0, yMax = 0;
+    const presentMarkers = ccMarkerPresent(groups, opts);
+    (groups || []).forEach(g => {
+      const ss = g && g.curves && g.curves.series;
+      if (!ss) return;
+      CC_MARKER_ORDER.forEach(m => {
+        const sr = ss[m];
+        if (!sr || !Array.isArray(sr.t_h)) return;
+        for (let i = 0; i < sr.t_h.length; i++) {
+          const t = Number(sr.t_h[i]), mv = Number(sr.mean && sr.mean[i]);
+          if (!Number.isFinite(t) || !Number.isFinite(mv)) continue;
+          if (t > xMax) xMax = t;
+          let hi = mv;
+          const sd = Number(sr.sd && sr.sd[i]);
+          if (opts.showSd && Number.isFinite(sd) && sd >= 0) hi = mv + sd;
+          if (hi > yMax) yMax = hi;
+        }
+      });
+    });
+    (opts.phaseBands || []).forEach(b => { if (Number(b.end_h) > xMax) xMax = Number(b.end_h); });
+    if (!(xMax > 0)) xMax = 1;
+    xMax = xMax * 1.02;
+    if (!(yMax > 0)) yMax = 1;
+    yMax = yMax * 1.08;
+    return {
+      W, H, padL, padR, padT, padB, plotW, plotH, xMax, yMax,
+      title, embeddedLegend, presentMarkers,
+      xTicks: niceTicks(0, xMax, 6), yTicks: niceTicks(0, yMax, 5)
+    };
+  }
+  function ccMarkerBandPoints(sr, g, opts) {
+    const pts = [];
+    const ts = sr && Array.isArray(sr.t_h) ? sr.t_h : [];
+    for (let i = 0; i < ts.length; i++) {
+      const t = Number(ts[i]), mv = Number(sr.mean && sr.mean[i]);
+      if (!Number.isFinite(t) || !Number.isFinite(mv)) continue;
+      const sdv = Number(sr.sd && sr.sd[i]);
+      if (!Number.isFinite(sdv) || sdv < 0) continue;
+      pts.push([t, Math.max(0, mv - sdv), mv + sdv]);
+    }
+    return pts;
+  }
+  function ccDrawMarkerPlot(ctx, W, H, groups, opts) {
+    opts = opts || {};
+    const g = ccMarkerLayout(W, H, groups, opts);
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
+    if (g.title) {
+      ctx.fillStyle = '#17202a'; ctx.font = '600 ' + (W < 420 ? 13 : 15) + 'px sans-serif';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(g.title, 14, 24);
+    }
+    const X = t => g.padL + (t / g.xMax) * g.plotW;
+    const Y = v => g.padT + (1 - (v / g.yMax)) * g.plotH;
+    /* phase background bands */
+    (opts.phaseBands || []).forEach(b => {
+      const st = Math.max(0, Number(b.start_h)), en = Math.min(g.xMax, Number(b.end_h));
+      if (!(en > st) || !CC_MARKER_PHASE_BG[b.phase]) return;
+      const bg = CC_MARKER_PHASE_BG[b.phase];
+      ctx.fillStyle = bg.fill;
+      ctx.fillRect(X(st), g.padT, Math.max(0, X(en) - X(st)), g.plotH);
+      const cx = X((st + en) / 2);
+      if (X(en) - X(st) > 26) {
+        ctx.fillStyle = bg.text; ctx.font = '600 ' + (W < 420 ? 11 : 13) + 'px sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText(b.label || b.phase, cx, g.padT + 5);
+      }
+    });
+    /* grid + axes */
+    ctx.font = '11px sans-serif';
+    g.yTicks.forEach(t => {
+      const y = Y(t);
+      ctx.strokeStyle = '#e9eef4'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(g.padL, y); ctx.lineTo(g.padL + g.plotW, y); ctx.stroke();
+      ctx.fillStyle = '#5d6b7a'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText(fmtTick(t), g.padL - 7, y);
+    });
+    g.xTicks.forEach(t => {
+      const x = X(t);
+      ctx.strokeStyle = '#e9eef4'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x, g.padT); ctx.lineTo(x, g.padT + g.plotH); ctx.stroke();
+      ctx.fillStyle = '#5d6b7a'; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText(fmtTick(t), x, g.padT + g.plotH + 7);
+    });
+    ctx.strokeStyle = '#8a99aa'; ctx.lineWidth = 1; ctx.beginPath();
+    ctx.moveTo(g.padL, g.padT); ctx.lineTo(g.padL, g.padT + g.plotH); ctx.lineTo(g.padL + g.plotW, g.padT + g.plotH); ctx.stroke();
+    if (opts.xLabel !== false) {
+      ctx.fillStyle = '#334155'; ctx.font = '12.5px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+      ctx.fillText(opts.xLabel || 'Time since birth (h)', g.padL + g.plotW / 2, H - 3);
+    }
+    ctx.fillStyle = '#334155'; ctx.font = '12.5px sans-serif';
+    ctx.save(); ctx.translate(15, g.padT + g.plotH / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(opts.yLabel || 'Simulated abundance (AU)', 0, 0); ctx.restore();
+    const singleGroup = (groups || []).length === 1;
+    /* mean ± SD shaded bands (below lines) */
+    if (opts.showSd) {
+      (groups || []).forEach(grp => {
+        const ss = grp && grp.curves && grp.curves.series; if (!ss) return;
+        CC_MARKER_ORDER.forEach(m => {
+          const sr = ss[m]; if (!sr) return;
+          const pts = ccMarkerBandPoints(sr, grp, opts);
+          if (pts.length < 2) return;
+          const color = (CC_MARKER_META[m] && CC_MARKER_META[m].color) || '#2f6fb0';
+          ctx.save();
+          ctx.fillStyle = ccHexToRgba(color, singleGroup ? 0.18 : 0.09);
+          ctx.beginPath();
+          let first = true;
+          pts.forEach(p => { const px = X(p[0]), py = Y(p[2]); if (first) { ctx.moveTo(px, py); first = false; } else ctx.lineTo(px, py); });
+          for (let i = pts.length - 1; i >= 0; i--) ctx.lineTo(X(pts[i][0]), Y(pts[i][1]));
+          ctx.closePath(); ctx.fill(); ctx.restore();
+        });
+      });
+    }
+    /* mean lines */
+    (groups || []).forEach((grp, gi) => {
+      const ss = grp && grp.curves && grp.curves.series; if (!ss) return;
+      const dash = (groups || []).length > 1 ? CC_MARKER_GROUP_DASHES[gi % CC_MARKER_GROUP_DASHES.length] : [];
+      CC_MARKER_ORDER.forEach(m => {
+        const sr = ss[m]; if (!sr || !Array.isArray(sr.t_h) || !sr.t_h.length) return;
+        const color = (CC_MARKER_META[m] && CC_MARKER_META[m].color) || '#2f6fb0';
+        ctx.save();
+        ctx.strokeStyle = color; ctx.lineWidth = 2.4; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+        if (dash.length) ctx.setLineDash(dash.slice());
+        ctx.beginPath();
+        let pen = false;
+        for (let i = 0; i < sr.t_h.length; i++) {
+          const t = Number(sr.t_h[i]), mv = Number(sr.mean && sr.mean[i]);
+          if (!Number.isFinite(t) || !Number.isFinite(mv)) { pen = false; continue; }
+          const px = X(t), py = Y(mv);
+          if (!pen) { ctx.moveTo(px, py); pen = true; } else ctx.lineTo(px, py);
+        }
+        ctx.stroke(); ctx.restore();
+      });
+    });
+    /* embedded legend for exports */
+    if (g.embeddedLegend) {
+      let lx = g.padL + g.plotW + 16, ly = g.padT + 6;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      g.presentMarkers.forEach(m => {
+        const meta = CC_MARKER_META[m] || { label: m, color: '#334155' };
+        ctx.strokeStyle = meta.color; ctx.lineWidth = 2.5; ctx.setLineDash([]);
+        ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx + 24, ly); ctx.stroke();
+        ctx.fillStyle = '#17202a'; ctx.font = '12px sans-serif'; ctx.fillText(meta.label, lx + 31, ly + 1);
+        ly += 19;
+      });
+      if ((groups || []).length > 1) {
+        ly += 8;
+        (groups || []).forEach((grp, gi) => {
+          const dash = CC_MARKER_GROUP_DASHES[gi % CC_MARKER_GROUP_DASHES.length];
+          ctx.strokeStyle = '#334155'; ctx.lineWidth = 2; if (dash.length) ctx.setLineDash(dash.slice()); else ctx.setLineDash([]);
+          ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx + 24, ly); ctx.stroke(); ctx.setLineDash([]);
+          ctx.fillStyle = '#334155'; ctx.font = '11.5px sans-serif';
+          ctx.fillText(ccTruncLabel(grp.label || ('Group ' + (gi + 1)), 25), lx + 31, ly + 1);
+          ly += 18;
+        });
+      }
+      ctx.setLineDash([]);
+    }
+    return g;
+  }
+  function ccMarkerSvg(groups, opts, W, H) {
+    opts = opts || {};
+    W = W || 1100; H = H || 460;
+    const g = ccMarkerLayout(W, H, groups, Object.assign({}, opts, { embeddedLegend: true }));
+    const X = t => g.padL + (t / g.xMax) * g.plotW;
+    const Y = v => g.padT + (1 - (v / g.yMax)) * g.plotH;
+    const parts = ['<?xml version="1.0" encoding="UTF-8"?>',
+      '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" font-family="sans-serif">',
+      '<defs><clipPath id="ccMarkerPlotClip"><rect x="' + g.padL + '" y="' + g.padT + '" width="' + g.plotW + '" height="' + g.plotH + '"/></clipPath></defs>',
+      '<rect width="100%" height="100%" fill="#ffffff"/>'];
+    if (g.title) parts.push('<text x="14" y="24" font-size="15" font-weight="600" fill="#17202a">' + xe(g.title) + '</text>');
+    (opts.phaseBands || []).forEach(b => {
+      const st = Math.max(0, Number(b.start_h)), en = Math.min(g.xMax, Number(b.end_h));
+      if (!(en > st) || !CC_MARKER_PHASE_BG[b.phase]) return;
+      const bg = CC_MARKER_PHASE_BG[b.phase];
+      const x0 = X(st), x1 = X(en);
+      parts.push('<rect x="' + fc(x0) + '" y="' + g.padT + '" width="' + fc(x1 - x0) + '" height="' + g.plotH + '" fill="' + bg.fill + '"/>');
+      if (x1 - x0 > 26) parts.push('<text x="' + fc((x0 + x1) / 2) + '" y="' + (g.padT + 18) + '" font-size="13" font-weight="600" fill="' + bg.text + '" text-anchor="middle">' + xe(b.label || b.phase) + '</text>');
+    });
+    g.yTicks.forEach(t => {
+      const y = Y(t);
+      parts.push('<line x1="' + g.padL + '" y1="' + fc(y) + '" x2="' + (g.padL + g.plotW) + '" y2="' + fc(y) + '" stroke="#e9eef4"/>');
+      parts.push('<text x="' + (g.padL - 7) + '" y="' + fc(y + 4) + '" font-size="11" fill="#5d6b7a" text-anchor="end">' + xe(fmtTick(t)) + '</text>');
+    });
+    g.xTicks.forEach(t => {
+      const x = X(t);
+      parts.push('<line x1="' + fc(x) + '" y1="' + g.padT + '" x2="' + fc(x) + '" y2="' + (g.padT + g.plotH) + '" stroke="#e9eef4"/>');
+      parts.push('<text x="' + fc(x) + '" y="' + fc(g.padT + g.plotH + 18) + '" font-size="11" fill="#5d6b7a" text-anchor="middle">' + xe(fmtTick(t)) + '</text>');
+    });
+    parts.push('<path d="M ' + g.padL + ' ' + g.padT + ' L ' + g.padL + ' ' + (g.padT + g.plotH) + ' L ' + (g.padL + g.plotW) + ' ' + (g.padT + g.plotH) + '" fill="none" stroke="#8a99aa"/>');
+    if (opts.xLabel !== false) parts.push('<text x="' + fc(g.padL + g.plotW / 2) + '" y="' + (H - 6) + '" font-size="12.5" fill="#334155" text-anchor="middle">' + xe(opts.xLabel || 'Time since birth (h)') + '</text>');
+    parts.push('<text transform="translate(16 ' + fc(g.padT + g.plotH / 2) + ') rotate(-90)" font-size="12.5" fill="#334155" text-anchor="middle">' + xe(opts.yLabel || 'Simulated abundance (AU)') + '</text>');
+    parts.push('<g clip-path="url(#ccMarkerPlotClip)">');
+    const singleGroup = (groups || []).length === 1;
+    if (opts.showSd) {
+      (groups || []).forEach(grp => {
+        const ss = grp && grp.curves && grp.curves.series; if (!ss) return;
+        CC_MARKER_ORDER.forEach(m => {
+          const sr = ss[m]; if (!sr) return;
+          const pts = ccMarkerBandPoints(sr, grp, opts);
+          if (pts.length < 2) return;
+          const color = (CC_MARKER_META[m] && CC_MARKER_META[m].color) || '#2f6fb0';
+          const up = pts.map(p => fc(X(p[0])) + ',' + fc(Y(p[2])));
+          const lo = pts.slice().reverse().map(p => fc(X(p[0])) + ',' + fc(Y(p[1])));
+          parts.push('<polygon points="' + up.concat(lo).join(' ') + '" fill="' + color + '" fill-opacity="' + (singleGroup ? 0.18 : 0.09) + '" stroke="none"/>');
+        });
+      });
+    }
+    (groups || []).forEach((grp, gi) => {
+      const ss = grp && grp.curves && grp.curves.series; if (!ss) return;
+      const dash = (groups || []).length > 1 ? CC_MARKER_GROUP_DASHES[gi % CC_MARKER_GROUP_DASHES.length] : [];
+      CC_MARKER_ORDER.forEach(m => {
+        const sr = ss[m]; if (!sr || !Array.isArray(sr.t_h) || !sr.t_h.length) return;
+        const color = (CC_MARKER_META[m] && CC_MARKER_META[m].color) || '#2f6fb0';
+        const pts = [];
+        for (let i = 0; i < sr.t_h.length; i++) {
+          const t = Number(sr.t_h[i]), mv = Number(sr.mean && sr.mean[i]);
+          if (Number.isFinite(t) && Number.isFinite(mv)) pts.push(fc(X(t)) + ',' + fc(Y(mv)));
+        }
+        if (pts.length) parts.push('<polyline fill="none" stroke="' + color + '" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"' + (dash.length ? ' stroke-dasharray="' + dash.join(' ') + '"' : '') + ' points="' + pts.join(' ') + '"/>');
+      });
+    });
+    parts.push('</g>');
+    /* embedded legend */
+    let lx = g.padL + g.plotW + 16, ly = g.padT + 6;
+    g.presentMarkers.forEach(m => {
+      const meta = CC_MARKER_META[m] || { label: m, color: '#334155' };
+      parts.push('<line x1="' + fc(lx) + '" y1="' + fc(ly) + '" x2="' + fc(lx + 24) + '" y2="' + fc(ly) + '" stroke="' + meta.color + '" stroke-width="2.5"/>');
+      parts.push('<text x="' + fc(lx + 31) + '" y="' + fc(ly + 4) + '" font-size="12" fill="#17202a">' + xe(meta.label) + '</text>');
+      ly += 19;
+    });
+    if ((groups || []).length > 1) {
+      ly += 8;
+      (groups || []).forEach((grp, gi) => {
+        const dash = CC_MARKER_GROUP_DASHES[gi % CC_MARKER_GROUP_DASHES.length];
+        parts.push('<line x1="' + fc(lx) + '" y1="' + fc(ly) + '" x2="' + fc(lx + 24) + '" y2="' + fc(ly) + '" stroke="#334155" stroke-width="2"' + (dash.length ? ' stroke-dasharray="' + dash.join(' ') + '"' : '') + '/>');
+        parts.push('<text x="' + fc(lx + 31) + '" y="' + fc(ly + 4) + '" font-size="11.5" fill="#334155">' + xe(ccTruncLabel(grp.label || ('Group ' + (gi + 1)), 25)) + '</text>');
+        ly += 18;
+      });
+    }
+    parts.push('</svg>');
+    return parts.join('\n');
+  }
+  function ccMarkerLegendHtml(groups) {
+    const present = ccMarkerPresent(groups, {});
+    const bits = present.map(m => {
+      const meta = CC_MARKER_META[m] || { label: m, color: '#334155' };
+      return '<span class="legend-chip" style="cursor:default"><span class="swatch" style="background:' + meta.color + '"></span>' + xe(meta.label) + '</span>';
+    });
+    if ((groups || []).length > 1) {
+      groups.forEach((grp, gi) => {
+        const dash = CC_MARKER_GROUP_DASHES[gi % CC_MARKER_GROUP_DASHES.length];
+        const style = dash.length ? ('background:repeating-linear-gradient(90deg,#334155 0 5px,transparent 5px 8px);height:2px;width:26px;display:inline-block') : 'background:#334155;height:2px;width:26px;display:inline-block';
+        bits.push('<span style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#334155"><span style="' + style + '"></span>' + xe(grp.label || ('Group ' + (gi + 1))) + '</span>');
+      });
+    }
+    return bits.join('');
+  }
+  function ccMarkerCsvLines(groups) {
+    const lines = ['group,marker,t_h,mean,sd,n'];
+    (groups || []).forEach(grp => {
+      const ss = grp && grp.curves && grp.curves.series; if (!ss) return;
+      CC_MARKER_ORDER.forEach(m => {
+        const sr = ss[m]; if (!sr || !Array.isArray(sr.t_h)) return;
+        for (let i = 0; i < sr.t_h.length; i++) {
+          const vals = [grp.label || '', m, sr.t_h[i], sr.mean ? sr.mean[i] : '', sr.sd ? sr.sd[i] : '', sr.n ? sr.n[i] : ''];
+          lines.push(vals.map(v => {
+            if (v === null || v === undefined) return '';
+            const s = String(v);
+            return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+          }).join(','));
+        }
+      });
+    });
+    return lines;
+  }
+  function ccMarkerOffscreen(groups, opts, W, H) {
+    W = W || 1100; H = H || 460;
+    return ccOffscreen(W, H, (ctx, w, h) => ccDrawMarkerPlot(ctx, w, h, groups, Object.assign({}, opts, { embeddedLegend: true })));
+  }
+
   function ccHeatLayout(W, H, rows, maxT, title) {
     const legendRight = W >= 660;
     const padL = 46, padR = legendRight ? 132 : 20, padB = 40;
@@ -462,6 +808,8 @@
       cmpRegions: null, cmpKnownRegionIds: [], cmpAutoRegions: true,
       cmpWindows: null, cmpPhase: 'G1', cmpPlotType: 'violin',
       cmpSeq: 0, cmpEntries: [], cmpSelections: [], cmpGroups: [], cmpPhaseOpts: null,
+      markerShowSd: true, markerGroups: [], markerOpts: null,
+      cmpMarkerSd: false, cmpMarkerGroups: [], cmpMarkerOpts: null,
       seq: 0, loading: false
     };
     function setBodyMsg(txt, kind) { setStatus(statusEl, txt, kind || ''); }
@@ -750,6 +1098,48 @@
       if (phaseTitleEl) phaseTitleEl.textContent = (phaseKey === 'total' ? 'Total cycle time' : phaseKey + ' duration') + ' by group (' + plotType + ' plots)';
       const phaseCanvas = $('#ccCmpPhaseCanvas');
       if (phaseCanvas && typeof drawRegionChartPage === 'function') drawRegionChartPage(phaseCanvas, groups, opts2);
+      // marker trajectory overlay plot for all comparison groups
+      const cmpMarkerPanel = $('#ccCmpMarkerPanel');
+      const cmpMarkerGroups = entries.map((e, i) => {
+        const meta = metaByKey.get(String(e.key));
+        const parts = cmpChartLabelParts(e, meta);
+        const lbl = (parts.region + ' · ' + parts.window).replace(/^ · | · $/g, '');
+        return { label: lbl, curves: e.marker_curves };
+      }).filter(g => g && g.curves && g.curves.available);
+      const markerBands = ccMarkerPhaseBands((entries[0] && entries[0].cells) || []);
+      const cmpModes = cmpMarkerGroups.map(g => g.curves && g.curves.mode).filter(Boolean);
+      const markerMode = cmpModes.includes('population_mean')
+        ? (cmpModes.every(m => m === 'population_mean') ? 'population_mean' : 'mixed') : 'birth_synchronized';
+      const cmpMarkerOpts = {
+        showSd: !!state.cmpMarkerSd,
+        phaseBands: markerBands,
+        xLabel: markerMode === 'population_mean' ? 'Time (h)' : (markerMode === 'mixed' ? 'Time (h)' : 'Time since birth (h)'),
+        yLabel: 'Simulated abundance (AU)'
+      };
+      state.cmpMarkerGroups = cmpMarkerGroups;
+      state.cmpMarkerOpts = cmpMarkerOpts;
+      if (cmpMarkerPanel) cmpMarkerPanel.classList.toggle('hidden-section', !cmpMarkerGroups.length);
+      const cmpMarkerCanvas = $('#ccCmpMarkerCanvas');
+      if (cmpMarkerCanvas && cmpMarkerGroups.length) {
+        const setupM = ccCanvasSetup(cmpMarkerCanvas, 430);
+        if (setupM) ccDrawMarkerPlot(setupM.ctx, setupM.W, setupM.H, cmpMarkerGroups, cmpMarkerOpts);
+      }
+      const cmpMarkerLegend = $('#ccCmpMarkerLegend');
+      if (cmpMarkerLegend) cmpMarkerLegend.innerHTML = cmpMarkerGroups.length ? ccMarkerLegendHtml(cmpMarkerGroups) : '';
+      const cmpMarkerNote = $('#ccCmpMarkerNote');
+      if (cmpMarkerNote) {
+        if (cmpMarkerGroups.length) {
+          const bits = [];
+          if (markerMode === 'population_mean') bits.push('Population mean ± SD vs absolute time (bulk fallback; per-cell birth-synchronised markers are not stored for this bulk result).');
+          else if (markerMode === 'mixed') bits.push('Overlay contains both birth-synchronised groups and population-mean bulk fallback groups (absolute-time x-axis).');
+          else bits.push('Mean trajectories for each group/condition overlaid on the same plot, synchronised to cell birth; same marker colour, line style distinguishes groups.');
+          if (state.cmpMarkerSd) bits.push('Shaded bands = mean ± SD.');
+          bits.push('Phase shading from first group\'s mean phase durations.');
+          cmpMarkerNote.textContent = bits.join(' · ');
+        } else {
+          cmpMarkerNote.textContent = 'Marker trajectories are not available for these comparison groups.';
+        }
+      }
       const noteEl = $('#ccCmpNote');
       if (noteEl) {
         const metas = state.cmpSelections || [];
@@ -901,6 +1291,47 @@
           ? ('All cells in selection (n=' + stackData.n_cells + ') · mean phase durations per cell over the ' + when + (tf.region_applied ? ' · region filter applied' : '') + '.')
           : 'No timed cells in this selection/timeframe.';
       }
+      // birth-synchronised marker trajectories (mean ± SD)
+      const markerCanvas = $('#ccMarkerCanvas');
+      const mc = d.marker_curves;
+      const markerGroups = (mc && mc.available) ? [{ label: 'Selected cells', curves: mc }] : [];
+      const markerBands = ccMarkerPhaseBands(subset);
+      const markerOpts = {
+        showSd: !!state.markerShowSd,
+        phaseBands: markerBands,
+        xLabel: mc && mc.mode === 'population_mean' ? 'Time (h)' : 'Time since birth (h)',
+        yLabel: 'Simulated abundance (AU)'
+      };
+      state.markerGroups = markerGroups;
+      state.markerOpts = markerOpts;
+      if (markerCanvas) {
+        const setup = ccCanvasSetup(markerCanvas, 430);
+        if (setup) {
+          if (!markerGroups.length) {
+            setup.ctx.fillStyle = '#ffffff'; setup.ctx.fillRect(0, 0, setup.W, setup.H);
+            setup.ctx.fillStyle = '#5d6b7a'; setup.ctx.font = '13px sans-serif'; setup.ctx.textAlign = 'center';
+            setup.ctx.fillText((mc && mc.reason) || 'No cell-cycle marker trajectories available for this selection.', setup.W / 2, setup.H / 2);
+          } else {
+            ccDrawMarkerPlot(setup.ctx, setup.W, setup.H, markerGroups, markerOpts);
+          }
+        }
+      }
+      const mLegend = $('#ccMarkerLegend');
+      if (mLegend) mLegend.innerHTML = markerGroups.length ? ccMarkerLegendHtml(markerGroups) : '';
+      const mNote = $('#ccMarkerNote');
+      if (mNote) {
+        const bits = [];
+        if (markerGroups.length) {
+          if (mc.mode === 'population_mean') {
+            bits.push(mc.note || 'Population mean ± SD vs absolute time (birth-synchronised per-cell markers unavailable for this bulk result).');
+          } else {
+            bits.push('Mean ± SD across ' + (mc.n_cells || 0) + ' cells, synchronised to each cell\'s birth (t = 0 at birth); phase background uses mean phase durations.');
+            bits.push('Lines: ' + (mc.markers || []).map(m => (CC_MARKER_META[m] ? CC_MARKER_META[m].label : m)).join(', ') + '.');
+          }
+          if (state.founder !== 'all' || state.cell !== 'all') bits.push('Founder/single-cell filter applies to phase plots; marker averages cover the current region/timeframe cell set.');
+        } else bits.push('Marker trajectories need snapshot marker columns (Cdh1, cycA, cycE, cycB, cycD, Mass) or bulk cell_markers.csv.');
+        mNote.textContent = bits.join(' · ');
+      }
       // lineage-band phase heat map
       const rawHeat = ccHeatRows(heatRowsForSubset(), []);
       const heatLineage = ccHeatLineageLayout(rawHeat.rows, state.cells);
@@ -947,7 +1378,7 @@
         state.loading = false;
         state.data = d;
         if (!d || !d.available) {
-          setBodyMsg((d && d.reason) || 'Cell-cycle phase markers (Cdh1, cycA, cycB, cycE, Mass) were not recorded in this run’s snapshots. New spatial runs automatically record these markers.', 'info');
+          setBodyMsg((d && d.reason) || 'Cell-cycle phase markers (Cdh1, cycA, cycE, cycB, cycD, Mass) were not recorded in this run’s snapshots. New spatial runs automatically record these markers.', 'info');
           if (body) body.classList.add('hidden-section');
           return;
         }
@@ -1014,6 +1445,11 @@
     if (phaseSel) {
       phaseSel.value = state.phasePlotType;
       phaseSel.addEventListener('change', () => { state.phasePlotType = phaseSel.value === 'box' ? 'box' : 'violin'; if (state.data && state.data.available) renderAll(); });
+    }
+    const markerSdChk = $('#ccMarkerSd');
+    if (markerSdChk) {
+      markerSdChk.checked = !!state.markerShowSd;
+      markerSdChk.addEventListener('change', () => { state.markerShowSd = !!markerSdChk.checked; if (state.data && state.data.available) renderAll(); });
     }
     // heatmap hover tooltip (lineage bands: pick the cell whose band and lifetime contain the pointer)
     const heatCanvas = $('#ccHeatCanvas');
@@ -1133,6 +1569,18 @@
           if (fmtOut === 'svg') return ccDownloadSvgText(ccHeatSvg(rows, maxT, title, 1000, expH), base);
           const c = ccOffscreen(1000, expH, (ctx, W, H) => ccDrawHeat(ctx, W, H, rows, maxT, { title }));
           if (fmtOut === 'png') await ccDownloadPng(c, base); else await ccDownloadTiff(c, base);
+        } else if (what === 'markers') {
+          const groups = state.markerGroups || [];
+          const opts2 = state.markerOpts || { showSd: !!state.markerShowSd };
+          if (!groups.length) { setBodyMsg('No cell-cycle marker trajectories to export for this selection.', 'info'); return; }
+          if (fmtOut === 'csv') {
+            downloadBlob(new Blob([ccMarkerCsvLines(groups).join('\n') + '\n'], { type: 'text/csv;charset=utf-8' }), base + '.csv');
+          } else if (fmtOut === 'svg') {
+            downloadBlob(new Blob([ccMarkerSvg(groups, opts2, 1100, 460)], { type: 'image/svg+xml;charset=utf-8' }), base + '.svg');
+          } else {
+            const c = ccMarkerOffscreen(groups, opts2, 1100, 460);
+            if (fmtOut === 'png') await ccDownloadPng(c, base); else await ccDownloadTiff(c, base);
+          }
         } else if (what === 'csv') {
           const lines = ['cell_id,founder,gen,parent,birth_h,end_h,complete,estimated,windowed,cycle_h,G1_h,S_h,G2_h,M_h,G1S_h,SG2_h,G2M_h,M_transition_h'];
           const cells = state.subset.length ? state.subset : state.cells;
@@ -1219,6 +1667,34 @@
         if (state.cmpEntries && state.cmpEntries.length) renderCompare();
       });
     }
+    const cmpMarkerSdChk = $('#ccCmpMarkerSd');
+    if (cmpMarkerSdChk) {
+      cmpMarkerSdChk.checked = !!state.cmpMarkerSd;
+      cmpMarkerSdChk.addEventListener('change', () => {
+        state.cmpMarkerSd = !!cmpMarkerSdChk.checked;
+        if (state.cmpEntries && state.cmpEntries.length) renderCompare();
+      });
+    }
+    $$('[data-cc-cmp-marker-export]', card).forEach(btn => btn.addEventListener('click', async () => {
+      const fmtOut = btn.getAttribute('data-cc-cmp-marker-export') || 'png';
+      const groups = state.cmpMarkerGroups || [];
+      if (!groups.length) { setStatus(statusEl, 'No marker comparison plot to export yet.', 'info'); return; }
+      const opts2 = state.cmpMarkerOpts || { showSd: !!state.cmpMarkerSd };
+      const base = sanitizeExportBase('cellcycle-compare-markers-' + slug);
+      try {
+        if (fmtOut === 'csv') {
+          downloadBlob(new Blob([ccMarkerCsvLines(groups).join('\n') + '\n'], { type: 'text/csv;charset=utf-8' }), base + '.csv');
+          setStatus(statusEl, 'Exported marker comparison CSV: ' + base + '.csv', 'success');
+        } else if (fmtOut === 'svg') {
+          downloadBlob(new Blob([ccMarkerSvg(groups, opts2, 1100, 460)], { type: 'image/svg+xml;charset=utf-8' }), base + '.svg');
+        } else {
+          const c = ccMarkerOffscreen(groups, opts2, 1100, 460);
+          if (fmtOut === 'png') await ccDownloadPng(c, base); else await ccDownloadTiff(c, base);
+        }
+      } catch (err) {
+        setStatus(statusEl, 'Marker comparison export failed: ' + (err && err.message ? err.message : err), 'error');
+      }
+    }));
     const cmpExportCsvBtn = $('#ccCmpExportCsv');
     if (cmpExportCsvBtn) cmpExportCsvBtn.addEventListener('click', () => {
       const entries = state.cmpEntries || [];
@@ -1395,7 +1871,8 @@
     card.classList.remove('hidden-section');
     let state = card._cmpCCState;
     if (!state) {
-      state = { seq: 0, plotType: 'violin', entries: [], skipped: [], t0: null, t1: null, runs: [] };
+      state = { seq: 0, plotType: 'violin', entries: [], skipped: [], t0: null, t1: null, runs: [],
+                markerShowSd: false, markerGroups: [], markerOpts: null };
       card._cmpCCState = state;
     }
     state.runs = runs;
@@ -1430,7 +1907,7 @@
       if (!entries.length) {
         if (body) body.classList.add('hidden-section');
         const skipTxt = state.skipped.length ? (' (' + state.skipped.slice(0, 6).map(x => x.label || x.slug).join(', ') + (state.skipped.length > 6 ? '…' : '') + ')') : '';
-        setStatus(statusEl, 'No cell-cycle data available for the selected runs' + skipTxt + '. Cell-cycle analysis requires spatial snapshots with Cdh1, cycA, cycB, cycE and Mass markers (rerun spatial results with the updated engine).', 'info');
+        setStatus(statusEl, 'No cell-cycle data available for the selected runs' + skipTxt + '. Cell-cycle analysis requires spatial snapshots with Cdh1, cycA, cycE, cycB and Mass markers (cycD optional; new runs record it too) or bulk marker trajectories (rerun old results with the updated engine).', 'info');
         return;
       }
       if (body) body.classList.remove('hidden-section');
@@ -1485,13 +1962,63 @@
           title: 'Total cell-cycle time by run — ' + (pt === 'box' ? 'box plots' : 'violin plots') + ' (h)'
         });
       }
+      // overlay birth-synchronised marker trajectories for each run/condition
+      const markerGroups = entries.map((e, i) => ({ label: e.label, curves: e.data.marker_curves }))
+        .filter(g => g && g.curves && g.curves.available);
+      const markerBands = ccMarkerPhaseBands((entries[0] && entries[0].data && entries[0].data.cells) || []);
+      const cmpRunModes = markerGroups.map(g => g.curves && g.curves.mode).filter(Boolean);
+      const markerMode = cmpRunModes.includes('population_mean')
+        ? (cmpRunModes.every(m => m === 'population_mean') ? 'population_mean' : 'mixed') : 'birth_synchronized';
+      const markerOpts = {
+        showSd: !!state.markerShowSd,
+        phaseBands: markerBands,
+        xLabel: markerMode === 'population_mean' ? 'Time (h)' : (markerMode === 'mixed' ? 'Time (h)' : 'Time since birth (h)'),
+        yLabel: 'Simulated abundance (AU)'
+      };
+      state.markerGroups = markerGroups;
+      state.markerOpts = markerOpts;
+      const markerCanvasEl = $('#cmpCCMarkerCanvas');
+      if (markerCanvasEl && markerGroups.length) {
+        const setupM = ccCanvasSetup(markerCanvasEl, 430);
+        if (setupM) ccDrawMarkerPlot(setupM.ctx, setupM.W, setupM.H, markerGroups, markerOpts);
+      }
+      const markerLegendEl = $('#cmpCCMarkerLegend');
+      if (markerLegendEl) markerLegendEl.innerHTML = markerGroups.length ? ccMarkerLegendHtml(markerGroups) : '';
+      const markerNoteEl = $('#cmpCCMarkerNote');
+      if (markerNoteEl) {
+        if (markerGroups.length) {
+          const mb = [];
+          if (markerMode === 'population_mean') mb.push('Population mean ± SD vs absolute time (bulk fallback; per-cell markers not stored for these bulk results).');
+          else if (markerMode === 'mixed') mb.push('Overlay contains both birth-synchronised runs and population-mean bulk fallback runs (absolute-time x-axis).');
+          else mb.push('Mean trajectories overlaid per run/condition, synchronised to each cell\'s birth; same marker colour, line style distinguishes runs.');
+          if (state.markerShowSd) mb.push('Shaded bands = mean ± SD.');
+          markerNoteEl.textContent = mb.join(' · ');
+        } else markerNoteEl.textContent = 'No marker trajectories available for the selected runs.';
+      }
       if (noteEl) {
         const bits = [];
         if (state.t0 !== null || state.t1 !== null) bits.push('Timeframe ' + (state.t0 !== null ? fmt(state.t0, 1) : '0') + '–' + (state.t1 !== null ? fmt(state.t1, 1) : 'end') + ' h');
         else bits.push('Entire timecourse');
         if (state.skipped.length) bits.push('Skipped (no cell-cycle data): ' + state.skipped.map(x => x.label || x.slug).join(', '));
-        bits.push('Phase durations are calculated from Cdh1/cycA/cycB/cycE/Mass switching points per cell; run means use all timed cells.');
+        bits.push('Phase durations are calculated from Cdh1/cycA/cycE/cycB/cycD/Mass switching points per cell; run means use all timed cells.');
         noteEl.textContent = bits.join(' · ');
+      }
+    }
+    function exportMarker(fmtOut) {
+      const groups = state.markerGroups || [];
+      if (!groups.length) { setStatus(statusEl, 'No marker comparison plot to export.', 'info'); return; }
+      const opts2 = state.markerOpts || { showSd: !!state.markerShowSd };
+      const base = sanitizeExportBase('compare-cellcycle-markers' + ((state.t0 !== null || state.t1 !== null) ? '-t' + (state.t0 !== null ? state.t0 : '0') + '-' + (state.t1 !== null ? state.t1 : 'end') : ''));
+      if (fmtOut === 'csv') {
+        downloadBlob(new Blob([ccMarkerCsvLines(groups).join('\n') + '\n'], { type: 'text/csv;charset=utf-8' }), base + '.csv');
+        setStatus(statusEl, 'Exported marker CSV: ' + base + '.csv', 'success');
+      } else if (fmtOut === 'svg') {
+        downloadBlob(new Blob([ccMarkerSvg(groups, opts2, 1100, 460)], { type: 'image/svg+xml;charset=utf-8' }), base + '.svg');
+      } else {
+        const c = ccMarkerOffscreen(groups, opts2, 1100, 460);
+        const p = fmtOut === 'png' ? ccDownloadPng(c, base) : ccDownloadTiff(c, base);
+        p.then(() => setStatus(statusEl, 'Exported marker plot: ' + base + '.' + (fmtOut === 'png' ? 'png' : 'tiff'), 'success'))
+          .catch(err => setStatus(statusEl, 'Marker export failed: ' + (err && err.message ? err.message : err), 'error'));
       }
     }
     async function load() {
@@ -1548,6 +2075,16 @@
         st.plotType = plotSel.value === 'box' ? 'box' : 'violin';
         if (st.render) st.render();
       });
+      const markerSdSel = $('#cmpCCMarkerSd');
+      if (markerSdSel) markerSdSel.addEventListener('change', () => {
+        const st = card._cmpCCState; if (!st) return;
+        st.markerShowSd = !!markerSdSel.checked;
+        if (st.render) st.render();
+      });
+      $$('[data-cmp-marker-export]', card).forEach(btn => btn.addEventListener('click', () => {
+        const st = card._cmpCCState; if (!st) return;
+        exportMarker(btn.getAttribute('data-cmp-marker-export') || 'png');
+      }));
       const expBtn = $('#cmpCCExportCsv');
       if (expBtn) expBtn.addEventListener('click', () => {
         const st = card._cmpCCState;

@@ -147,7 +147,7 @@ const KEY_SPECIES = _storeAllSp ? String.(collect(syms)) : (_storeListSp === not
 # Python cell-cycle analysis backend: Get_CC_transitions uses Cdh1/cycA/cycB/cycE/Mass).
 # Preserve the user-selected species columns first (and legacy cCytoC placement), then append
 # any missing markers, removing duplicates so header order stays consistent with each row.
-const CC_MARKER_SPECIES_SP = ("Cdh1", "cycA", "cycB", "cycE", "Mass")
+const CC_MARKER_SPECIES_SP = ("Cdh1", "cycA", "cycE", "cycB", "cycD", "Mass")
 const AVAILABLE_CC_MARKERS_SP = String[s for s in CC_MARKER_SPECIES_SP if findfirst(==(s), syms) !== nothing]
 if length(AVAILABLE_CC_MARKERS_SP) < length(CC_MARKER_SPECIES_SP)
     @warn "spatial snapshots: cell-cycle marker species missing from model syms; only storing available markers" missing=setdiff(collect(CC_MARKER_SPECIES_SP), AVAILABLE_CC_MARKERS_SP)

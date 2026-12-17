@@ -937,6 +937,7 @@ class Handler(BaseHTTPRequestHandler):
                            _file_stamp(os.path.join(rdir, "species_series.csv")),
                            _file_stamp(os.path.join(rdir, "series.csv")),
                            _file_stamp(os.path.join(rdir, "events.csv")),
+                           _file_stamp(os.path.join(rdir, "cell_markers.csv")),
                            str(t0), str(t1),
                            json.dumps(region, sort_keys=True) if region else "")
                 except Exception:
@@ -3526,7 +3527,20 @@ def _cellcycle_csv_blocks(cc):
             sl.append(",".join([str(hc.get("id")), str(hc.get("founder")), str(hc.get("gen")), str(ri), str(sg.get("phase")),
                                 str(sg.get("start_h")), str(sg.get("end_h"))]))
     segments_csv = "\n".join(sl) + "\n"
-    return cells_csv, segments_csv
+    ml = ["group,marker,t_h,mean,sd,n"]
+    mc = cc.get("marker_curves") or {}
+    if isinstance(mc, dict) and mc.get("available"):
+        ser = mc.get("series") or {}
+        for m in mc.get("markers") or []:
+            s = ser.get(m) or {}
+            ts = s.get("t_h") or []
+            for i, tv in enumerate(ts):
+                mean_v = (s.get("mean") or [None] * len(ts))[i] if i < len(s.get("mean") or []) else None
+                sd_v = (s.get("sd") or [None] * len(ts))[i] if i < len(s.get("sd") or []) else None
+                n_v = (s.get("n") or [None] * len(ts))[i] if i < len(s.get("n") or []) else None
+                ml.append(",".join("" if v is None else str(v) for v in [mc.get("mode", "birth_synchronized"), m, tv, mean_v, sd_v, n_v]))
+    markers_csv = "\n".join(ml) + "\n"
+    return cells_csv, segments_csv, markers_csv
 
 
 _CELLCYCLE_JULIA_CODE = r'''using CSV, DataFrames, Statistics, Plots
@@ -3536,6 +3550,26 @@ const PHASE_COLORS = Dict("G1" => "#d64545", "S" => "#2f9e5f", "G2" => "#a7d98b"
 
 cells_df = CSV.read(joinpath("data", "cellcycle_cells.csv"), DataFrame)
 segments_df = CSV.read(joinpath("data", "cellcycle_segments.csv"), DataFrame)
+markers_path = joinpath("data", "cellcycle_markers.csv")
+markers_df = isfile(markers_path) ? CSV.read(markers_path, DataFrame) : DataFrame()
+if nrow(markers_df) > 0
+    marker_order = ["Cdh1", "cycA", "cycE", "cycB", "cycD"]
+    marker_colors = Dict("Cdh1" => "#2f9e5f", "cycA" => "#7b3fa0", "cycE" => "#c7b019", "cycB" => "#d64545", "cycD" => "#2f6fb0")
+    pm = plot(title="Cell-cycle marker trajectories — mean ± SD (synchronised to cell birth)",
+              xlabel=String(markers_df[1, :group]) == "population_mean" ? "Time (h)" : "Time since birth (h)",
+              ylabel="Simulated abundance (AU)", legend=:topright, size=(900, 440))
+    for m in marker_order
+        sub = markers_df[markers_df.marker .== m, :]
+        nrow(sub) == 0 && continue
+        sub = sort(sub, :t_h)
+        sdv = [x === missing || !isfinite(float(x)) ? 0.0 : float(x) for x in sub[!, :sd]]
+        plot!(pm, Float64.(sub[!, :t_h]), Float64.(sub[!, :mean]); ribbon=sdv, fillalpha=0.16,
+              label=m, color=marker_colors[m], linewidth=2.2)
+    end
+    display(pm)
+    savefig(pm, "cellcycle_markers_mean_sd.pdf")
+    savefig(pm, "cellcycle_markers_mean_sd.png")
+end
 timings_df = nrow(cells_df) > 0 ? cells_df[cells_df.complete .== true, :] : cells_df
 if nrow(timings_df) == 0
     timings_df = cells_df
@@ -3738,11 +3772,13 @@ end
             cc = None
         blocks = _cellcycle_csv_blocks(cc)
         if blocks:
-            data_files["cellcycle_cells.csv"], data_files["cellcycle_segments.csv"] = blocks
-            body_cells.append(_notebook_md_cell("## Cell cycle analysis\n\nPhases are inferred from each cell's Cdh1/cycA/cycB/cycE/Mass trajectory using the Get_CC_transitions switching-point logic (G1/S, S/G2, G2/M, M).\n"))
+            data_files["cellcycle_cells.csv"], data_files["cellcycle_segments.csv"] = blocks[0], blocks[1]
+            if len(blocks) > 2:
+                data_files["cellcycle_markers.csv"] = blocks[2]
+            body_cells.append(_notebook_md_cell("## Cell cycle analysis\n\nPhases are inferred from each cell's Cdh1/cycA/cycE/cycB/cycD/Mass trajectory using interpolated switching points (G1/S, S/G2, G2/M, M), and the same markers are plotted as mean ± SD synchronised to cell birth.\n"))
             body_cells.append(_notebook_code_cell(_CELLCYCLE_JULIA_CODE, len(body_cells)))
         elif "analyses" not in inc or not analyses_specs:
-            body_cells.append(_notebook_md_cell("## Cell cycle analysis\n\nNo cell-cycle phase data is available for this result (spatial snapshots must include Cdh1, cycA, cycB, cycE and Mass; new spatial runs record these automatically).\n"))
+            body_cells.append(_notebook_md_cell("## Cell cycle analysis\n\nNo cell-cycle phase data is available for this result (spatial snapshots must include Cdh1, cycA, cycE, cycB and Mass, with optional cycD; new spatial runs record these automatically).\n"))
     if data_files:
         wl = ["# Write the embedded result data next to this notebook", "mkpath(\"data\")"]
         for fn, txt in data_files.items():

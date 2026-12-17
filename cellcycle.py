@@ -4,9 +4,9 @@ Stdlib-only backend module.  Reads data/results/<slug>/snapshots.csv and events.
 reconstructs single-cell trajectories, and applies the phase-transition rules from
 Get_CC_transitions in norrisEtAl/CellCycle_WTvsMycOE.ipynb:
 
-  * G1/S : Cdh1 reaches 95% of its maximum, then first drops below 50% of the maximum
-  * S/G2 : after G1/S, first sample above 97.5% of the post-G1/S cycA maximum
-  * G2/M : after S/G2, the cycB maximum (first occurrence)
+  * G1/S : Cdh1 reaches 95% of its maximum, then crosses below 50% (time interpolated)
+  * S/G2 : after G1/S, crosses above 97.5% of the post-G1/S cycA maximum (interpolated)
+  * G2/M : after S/G2, the cycB maximum (parabolically refined for interior peaks)
   * M    : the end of the trajectory (division/observation end)
 
 All returned transition times are in hours relative to the start of that cell's cycle
@@ -23,7 +23,9 @@ import os
 import tempfile
 import threading
 
-CYCLE_MARKERS = ("Cdh1", "cycA", "cycB", "cycE", "Mass")
+CORE_CYCLE_MARKERS = ("Cdh1", "cycA", "cycB", "cycE", "Mass")
+CYCLE_MARKERS = ("Cdh1", "cycA", "cycB", "cycE", "cycD", "Mass")
+PLOT_MARKERS = ("Cdh1", "cycA", "cycE", "cycB", "cycD")
 
 # Parsed base-analysis cache: results can be re-filtered by many regions/time windows
 # without re-reading the large snapshots.csv each time.
@@ -161,6 +163,20 @@ def _marker_points(times_h, values):
     return pts
 
 
+def _linear_crossing_time(p0, p1, threshold):
+    """Time between two (t, value) points where the linear interpolation crosses threshold."""
+    t0, v0 = p0
+    t1, v1 = p1
+    if t1 <= t0:
+        return t1
+    dv = v1 - v0
+    if abs(dv) <= _EPS:
+        return t1
+    frac = (threshold - v0) / dv
+    frac = min(1.0, max(0.0, frac))
+    return t0 + frac * (t1 - t0)
+
+
 def _detect_g1s(cdh1_pts):
     if len(cdh1_pts) < 2:
         return None
@@ -178,6 +194,13 @@ def _detect_g1s(cdh1_pts):
     half = 0.5 * max_val
     for i in range(idx95, len(cdh1_pts)):
         if cdh1_pts[i][1] < half:
+            if i == idx95 or i == 0:
+                return cdh1_pts[i][0]
+            # Interpolate the 50% crossing between the previous and current sample so
+            # coarse snapshot sampling does not force the G1/S border onto a snapshot tick.
+            prev = cdh1_pts[i - 1]
+            if prev[1] >= half:
+                return _linear_crossing_time(prev, cdh1_pts[i], half)
             return cdh1_pts[i][0]
     return None
 
@@ -200,8 +223,13 @@ def _detect_sg2(cyca_pts, g1s_t, allow_last_peak=True):
         # cycA still rising at the end of an incomplete track: peak/S/G2 not observed yet.
         return None
     threshold = 0.975 * max_val
-    for t, v in after:
+    for i, (t, v) in enumerate(after):
         if v > threshold:
+            if i == 0:
+                return t
+            prev = after[i - 1]
+            if prev[1] <= threshold:
+                return _linear_crossing_time(prev, after[i], threshold)
             return t
     return None
 
@@ -209,9 +237,15 @@ def _detect_sg2(cyca_pts, g1s_t, allow_last_peak=True):
 def _detect_g2m(cycb_pts, sg2_t, allow_last_peak=True):
     if sg2_t is None:
         return None
-    after = [(t, v) for t, v in cycb_pts if t > sg2_t + _EPS]
-    if not after:
+    # Locate the first sample after S/G2 and choose the cycB maximum among those samples.
+    start = None
+    for i, (t, _v) in enumerate(cycb_pts):
+        if t > sg2_t + _EPS:
+            start = i
+            break
+    if start is None:
         return None
+    after = cycb_pts[start:]
     max_val = max(v for _, v in after)
     if max_val <= 0:
         return None
@@ -223,6 +257,21 @@ def _detect_g2m(cycb_pts, sg2_t, allow_last_peak=True):
     if not allow_last_peak and idx_max == len(after) - 1:
         # cycB still rising at the end of an incomplete track: M not reached yet.
         return None
+    gidx = start + idx_max
+    # Refine the peak with a parabolic fit using neighbouring samples on BOTH sides of
+    # the maximum (the previous sample may be just before S/G2 on coarse 3-hour snapshots).
+    if 0 < gidx < len(cycb_pts) - 1:
+        t0, v0 = cycb_pts[gidx - 1]
+        t1, v1 = cycb_pts[gidx]
+        t2, v2 = cycb_pts[gidx + 1]
+        denom = (t0 - t1) * (t0 - t2) * (t1 - t2)
+        if abs(denom) > _EPS:
+            a = (t2 * (v1 - v0) + t1 * (v0 - v2) + t0 * (v2 - v1)) / denom
+            b = (t2 * t2 * (v0 - v1) + t1 * t1 * (v2 - v0) + t0 * t0 * (v1 - v2)) / denom
+            if a < -_EPS:
+                tv = -b / (2.0 * a)
+                if max(t0, sg2_t + _EPS) < tv < t2 and tv > sg2_t + _EPS:
+                    return tv
     return after[idx_max][0]
 
 
@@ -389,6 +438,7 @@ def _empty_result(reason, slug, columns_present=None, missing=None):
         },
         "frames": [],
         "heatmap_cells": [],
+        "marker_curves": {"available": False, "reason": reason, "markers": [], "series": {}},
         "columns_present": columns_present or [],
         "missing_columns": missing or [],
         "warnings": [],
@@ -400,7 +450,7 @@ def _load_snapshots(snap_path):
     hidx = {name: i for i, name in enumerate(header)}
     base_required = ("time_h", "id", "type")
     missing_base = [c for c in base_required if c not in hidx]
-    missing_markers = [c for c in CYCLE_MARKERS if c not in hidx]
+    missing_markers = [c for c in CORE_CYCLE_MARKERS if c not in hidx]
     if missing_base:
         return {
             "ok": False,
@@ -430,7 +480,8 @@ def _load_snapshots(snap_path):
     i_x = hidx.get("x")
     i_y = hidx.get("y")
     i_z = hidx.get("z")
-    marker_idx = {m: hidx[m] for m in CYCLE_MARKERS}
+    marker_idx = {m: hidx[m] for m in CYCLE_MARKERS if m in hidx}
+    available_markers = [m for m in CYCLE_MARKERS if m in marker_idx]
 
     snapshots_by_id = {}
     positions_by_id = {}
@@ -508,6 +559,7 @@ def _load_snapshots(snap_path):
     return {
         "ok": True,
         "columns_present": header,
+        "available_markers": available_markers,
         "snapshots_by_id": clean_snapshots,
         "positions_by_id": positions_by_id,
         "id_info": id_info,
@@ -1131,9 +1183,11 @@ def _load_base_analysis(result_dir, slug=None):
         "warnings": warnings,
         "columns_present": columns_present,
         "missing_columns": [],
+        "available_markers": snap.get("available_markers") or [m for m in CYCLE_MARKERS if m in columns_present],
         "duration": float(duration),
         "medians": medians,
         "cells": cells,
+        "snapshots_by_id": snapshots_by_id,
         "positions_by_id": positions_by_id,
         "cells_by_time": cells_by_time,
         "step_by_time": step_by_time,
@@ -1247,6 +1301,114 @@ def _summary_for_cells(cells, medians):
     summary["by_founder"] = by_founder
     summary["median_phase_h"] = dict(medians or {})
     return summary
+
+
+def _default_marker_max_time(cells, bin_width_h):
+    """Reasonable synchronized-cycle x-range from the selected cells' cycle lengths."""
+    cycles = []
+    for c in cells or []:
+        if not c.get("complete"):
+            continue
+        val = _finite_float(c.get("cycle_h_full", c.get("cycle_h")))
+        if val is not None and val > 0:
+            cycles.append(val)
+    if not cycles:
+        for c in cells or []:
+            b = _finite_float(c.get("birth_h"))
+            e = _finite_float(c.get("end_h"))
+            if b is not None and e is not None and e > b:
+                cycles.append(e - b)
+    if cycles:
+        cycles.sort()
+        p95 = _percentile(cycles, 0.95) or cycles[-1]
+        return max(bin_width_h * 4.0, min(72.0, math.ceil(p95 / bin_width_h) * bin_width_h))
+    return 24.0
+
+
+def _marker_curves_from_trajs(trajs_by_id, cells, available_markers=None, bin_width_h=0.5,
+                              relative_to_birth=True, max_time_h=None):
+    """Bin per-cell marker trajectories into mean ± SD vs time (birth-synchronized by default)."""
+    markers = [m for m in PLOT_MARKERS if (available_markers is None or m in available_markers)]
+    if not markers:
+        return {"available": False, "mode": "birth_synchronized" if relative_to_birth else "population_mean",
+                "markers": [], "bin_width_h": bin_width_h, "max_time_h": None, "series": {}}
+    if relative_to_birth and max_time_h is None:
+        max_time_h = _default_marker_max_time(cells, bin_width_h)
+    bins = {}
+    n_cells_used = 0
+    for c in cells or []:
+        cid = c.get("id")
+        traj = trajs_by_id.get(cid) if trajs_by_id else None
+        if not traj:
+            continue
+        used = False
+        b_raw = _finite_float(c.get("birth_h"))
+        birth = b_raw if b_raw is not None else 0.0
+        for t_abs, marks in traj:
+            t_val = _finite_float(t_abs)
+            if t_val is None:
+                continue
+            x = (t_val - birth) if relative_to_birth else t_val
+            if relative_to_birth and x < -1e-6:
+                continue
+            if max_time_h is not None and x > max_time_h + 1e-6:
+                continue
+            if x < 0:
+                x = 0.0
+            b = int(math.floor(max(0.0, x) / bin_width_h))
+            d = bins.setdefault(b, {m: [] for m in markers})
+            added = False
+            for m in markers:
+                v = _finite_float(marks.get(m)) if isinstance(marks, dict) else None
+                if v is not None:
+                    d[m].append(v)
+                    added = True
+            if added:
+                used = True
+        if used:
+            n_cells_used += 1
+    series = {m: {"t_h": [], "mean": [], "sd": [], "n": []} for m in markers}
+    max_bin_x = 0.0
+    for b in sorted(bins):
+        x = (b + 0.5) * bin_width_h
+        if max_time_h is not None and x > max_time_h + 1e-9:
+            continue
+        d = bins[b]
+        any_added = False
+        for m in markers:
+            arr = d.get(m) or []
+            if not arr:
+                continue
+            st = _stats(arr)
+            if st.get("mean") is None:
+                continue
+            series[m]["t_h"].append(round(float(x), 4))
+            series[m]["mean"].append(round(float(st["mean"]), 6))
+            series[m]["sd"].append(round(float(st.get("sd") or 0.0), 6))
+            series[m]["n"].append(int(st.get("n") or 0))
+            any_added = True
+        if any_added and x > max_bin_x:
+            max_bin_x = x
+    available = [m for m in markers if series[m]["t_h"]]
+    if max_time_h is None and max_bin_x > 0:
+        max_time_h = max_bin_x
+    return {
+        "available": bool(available),
+        "mode": "birth_synchronized" if relative_to_birth else "population_mean",
+        "markers": available,
+        "bin_width_h": float(bin_width_h),
+        "max_time_h": round(float(max_time_h), 4) if max_time_h is not None else None,
+        "series": {m: series[m] for m in available},
+        "n_cells": int(n_cells_used),
+    }
+
+
+def _marker_curves_for_spatial_cells(base, cells, bin_width_h=0.5):
+    return _marker_curves_from_trajs(
+        base.get("snapshots_by_id") or {}, cells,
+        available_markers=base.get("available_markers"), bin_width_h=bin_width_h,
+        relative_to_birth=True,
+    )
 
 
 def analyze_spatial_result(result_dir, slug=None, t0=None, t1=None, region=None):
@@ -1369,6 +1531,7 @@ def analyze_spatial_result(result_dir, slug=None, t0=None, t1=None, region=None)
         "summary": summary,
         "frames": frames,
         "heatmap_cells": heatmap_cells,
+        "marker_curves": _marker_curves_for_spatial_cells(base, cells),
         "columns_present": columns_present,
         "missing_columns": [],
         "warnings": warnings,
@@ -1391,10 +1554,10 @@ _BULK_BASE_MAX = 4
 
 
 def _read_bulk_marker_series(result_dir):
-    """Read mean marker trajectories for Cdh1/cycA/cycB/cycE/Mass from bulk outputs."""
+    """Read mean marker trajectories for Cdh1/cycA/cycB/cycE/Mass (+ optional cycD) from bulk outputs."""
     candidates = ("species_series.csv", "series.csv")
     columns_present = []
-    missing_union = list(CYCLE_MARKERS)
+    missing_union = list(CORE_CYCLE_MARKERS)
     for fname in candidates:
         path = os.path.join(result_dir, fname)
         if not os.path.isfile(path):
@@ -1406,14 +1569,19 @@ def _read_bulk_marker_series(result_dir):
                 columns_present = header
                 hdr = {str(name).strip().lstrip("\ufeff"): i for i, name in enumerate(header)}
                 marker_idx = {}
+                sd_idx = {}
                 for m in CYCLE_MARKERS:
                     for variant in ("mean_" + m, m):
                         if variant in hdr:
                             marker_idx[m] = hdr[variant]
                             break
-                missing = [m for m in CYCLE_MARKERS if m not in marker_idx]
-                if missing:
-                    missing_union = missing
+                    for variant in ("sd_" + m, "std_" + m):
+                        if variant in hdr:
+                            sd_idx[m] = hdr[variant]
+                            break
+                missing_core = [m for m in CORE_CYCLE_MARKERS if m not in marker_idx]
+                if missing_core:
+                    missing_union = missing_core
                     continue
                 i_t = hdr.get("time_h")
                 if i_t is None:
@@ -1421,10 +1589,11 @@ def _read_bulk_marker_series(result_dir):
                 if i_t is None:
                     missing_union = ["time_h"]
                     continue
-                need = max([i_t] + list(marker_idx.values()))
+                available_markers = [m for m in CYCLE_MARKERS if m in marker_idx]
                 entries = {}
+                pop_series = {m: {"t_h": [], "mean": [], "sd": []} for m in PLOT_MARKERS if m in marker_idx}
                 for row in r:
-                    if len(row) <= need:
+                    if len(row) <= max([i_t] + list(marker_idx.values())):
                         continue
                     tt = _finite_float(row[i_t])
                     if tt is None:
@@ -1432,12 +1601,24 @@ def _read_bulk_marker_series(result_dir):
                     marks = {}
                     any_val = False
                     for m, idx in marker_idx.items():
-                        v = _finite_float(row[idx])
+                        v = _finite_float(row[idx]) if idx < len(row) else None
                         marks[m] = v
                         if v is not None:
                             any_val = True
                     if any_val:
                         entries[float(tt)] = marks
+                    for m, series_out in pop_series.items():
+                        idx = marker_idx.get(m)
+                        if idx is None or idx >= len(row):
+                            continue
+                        v = _finite_float(row[idx])
+                        if v is None:
+                            continue
+                        s_idx = sd_idx.get(m)
+                        sd = _finite_float(row[s_idx]) if (s_idx is not None and s_idx < len(row)) else None
+                        series_out["t_h"].append(float(tt))
+                        series_out["mean"].append(float(v))
+                        series_out["sd"].append(float(sd) if sd is not None else None)
                 traj = sorted(entries.items(), key=lambda p: p[0])
                 if not traj:
                     return {
@@ -1451,6 +1632,8 @@ def _read_bulk_marker_series(result_dir):
                     "source_file": fname,
                     "times": [p[0] for p in traj],
                     "traj": traj,
+                    "available_markers": available_markers,
+                    "pop_curves": pop_series,
                     "columns_present": columns_present,
                     "missing_columns": [],
                     "marker_columns": marker_idx,
@@ -1465,6 +1648,92 @@ def _read_bulk_marker_series(result_dir):
     }
 
 
+def _read_bulk_cell_markers(path):
+    """Read optional per-cell marker trajectories written by run_bulk.jl (cell_markers.csv)."""
+    if not os.path.isfile(path):
+        return {}, []
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as f:
+            r = csv.reader(f)
+            header = next(r, [])
+            hdr = {str(name).strip().lstrip("\ufeff"): i for i, name in enumerate(header)}
+            i_t = hdr.get("time_h")
+            i_id = hdr.get("id")
+            if i_t is None or i_id is None:
+                return {}, []
+            marker_idx = {m: hdr[m] for m in CYCLE_MARKERS if m in hdr}
+            if not marker_idx:
+                return {}, []
+            trajs = {}
+            for row in r:
+                if len(row) <= max([i_t, i_id] + list(marker_idx.values())):
+                    continue
+                tt = _finite_float(row[i_t])
+                cid = _to_int(row[i_id])
+                if tt is None or cid is None:
+                    continue
+                marks = {}
+                any_val = False
+                for m, idx in marker_idx.items():
+                    v = _finite_float(row[idx])
+                    marks[m] = v
+                    if v is not None:
+                        any_val = True
+                if any_val:
+                    trajs.setdefault(int(cid), []).append((float(tt), marks))
+            for cid in list(trajs.keys()):
+                trajs[cid].sort(key=lambda p: p[0])
+            available = [m for m in CYCLE_MARKERS if m in marker_idx]
+            return trajs, available
+    except OSError:
+        return {}, []
+
+
+def _population_marker_curves(base, t0=None, t1=None):
+    pop = base.get("pop_marker_curves") or {}
+    series = {}
+    max_t = None
+    for m in PLOT_MARKERS:
+        p = pop.get(m)
+        if not p:
+            continue
+        ts, means, sds = [], [], []
+        for i, tt in enumerate(p.get("t_h") or []):
+            if t0 is not None and tt < float(t0) - _EPS:
+                continue
+            if t1 is not None and tt > float(t1) + _EPS:
+                continue
+            ts.append(round(float(tt), 4))
+            means.append(round(float(p["mean"][i]), 6))
+            sd_val = p.get("sd", [None] * len(p.get("t_h") or []))[i] if i < len(p.get("sd", [])) else None
+            sds.append(round(float(sd_val), 6) if sd_val is not None else None)
+            if max_t is None or tt > max_t:
+                max_t = tt
+        if ts:
+            series[m] = {"t_h": ts, "mean": means, "sd": sds, "n": [None] * len(ts)}
+    available = [m for m in PLOT_MARKERS if m in series]
+    return {
+        "available": bool(available),
+        "mode": "population_mean",
+        "markers": available,
+        "bin_width_h": None,
+        "max_time_h": round(float(max_t), 4) if max_t is not None else None,
+        "series": series,
+        "n_cells": None,
+        "note": "Population mean ± SD vs absolute time (per-cell marker trajectories are not stored for this bulk result; rerun with the updated bulk engine for birth-synchronised plots).",
+    }
+
+
+def _marker_curves_for_bulk_base(base, cells, t0=None, t1=None):
+    if base.get("cell_marker_trajs"):
+        return _marker_curves_from_trajs(
+            base.get("cell_marker_trajs") or {}, cells,
+            available_markers=base.get("available_markers"), bin_width_h=0.5,
+            relative_to_birth=True,
+        )
+    return _population_marker_curves(base, t0=t0, t1=t1)
+
+
 def _load_bulk_base_analysis(result_dir, slug=None):
     """Compute cell-cycle timings for a bulk result from mean marker series + events."""
     result_dir = os.fspath(result_dir) if result_dir is not None else ""
@@ -1472,7 +1741,7 @@ def _load_bulk_base_analysis(result_dir, slug=None):
         slug = os.path.basename(os.path.normpath(result_dir)) if result_dir else None
     if not result_dir or not os.path.isdir(result_dir):
         return {"ok": False, "reason": "result directory not found: %s" % (result_dir,), "slug": slug}
-    files = ("metadata.json", "species_series.csv", "series.csv", "events.csv", "lineage.csv")
+    files = ("metadata.json", "species_series.csv", "series.csv", "events.csv", "lineage.csv", "cell_markers.csv")
     cache_key = (os.path.realpath(result_dir),) + tuple(_file_sig(os.path.join(result_dir, fn)) for fn in files)
     with _BULK_BASE_LOCK:
         cached = _BULK_BASE_CACHE.get(cache_key)
@@ -1509,6 +1778,10 @@ def _load_bulk_base_analysis(result_dir, slug=None):
     events, has_events = _load_events(os.path.join(result_dir, "events.csv"))
     if not has_events:
         warnings.append("events.csv not found: bulk cell cycles could not use division/death timings; using marker trajectory only")
+    cell_marker_trajs, cell_marker_available = _read_bulk_cell_markers(os.path.join(result_dir, "cell_markers.csv"))
+    has_cell_markers = bool(cell_marker_trajs)
+    available_markers = [m for m in CYCLE_MARKERS if m in (markers.get("available_markers") or [])
+                         or (has_cell_markers and m in cell_marker_available)]
     n_founders = _to_int(meta.get("n_founders"), 0) or 0
     if not events and n_founders <= 0:
         n_founders = 1
@@ -1561,7 +1834,9 @@ def _load_bulk_base_analysis(result_dir, slug=None):
         if end_h < birth_h:
             end_h = birth_h
         end_rel = end_h - birth_h
-        cell_traj = sliced_traj(birth_h, end_h)
+        cell_traj = cell_marker_trajs.get(int(cid)) if has_cell_markers else None
+        if not cell_traj:
+            cell_traj = sliced_traj(birth_h, end_h)
         det = _detect_cell_transitions(cell_traj, birth_h, end_rel, allow_last_peak=divided)
         phases_complete = _complete_phases(det, end_rel) if divided else None
         complete_markers = phases_complete is not None
@@ -1648,11 +1923,17 @@ def _load_bulk_base_analysis(result_dir, slug=None):
                 ids.append(c["id"])
         cells_by_time[float(t)] = ids
     step_by_time = {float(t): None for t in times}
-    warnings.append(
-        "Cell-cycle analysis for this bulk result uses population-mean species trajectories "
-        "(Cdh1, cycA, cycB, cycE, Mass) and division/death events; cells without recorded events "
-        "(alive daughters) are not listed individually."
-    )
+    if has_cell_markers:
+        warnings.append(
+            "Cell-cycle analysis for this bulk result uses per-cell marker trajectories from "
+            "cell_markers.csv (Cdh1, cycA, cycB, cycE, cycD, Mass) and division/death events."
+        )
+    else:
+        warnings.append(
+            "Cell-cycle analysis for this bulk result uses population-mean species trajectories "
+            "(Cdh1, cycA, cycB, cycE, cycD, Mass) and division/death events; cells without recorded events "
+            "(alive daughters) are not listed individually."
+        )
     base = {
         "ok": True,
         "slug": slug,
@@ -1660,6 +1941,9 @@ def _load_bulk_base_analysis(result_dir, slug=None):
         "warnings": warnings,
         "columns_present": markers["columns_present"],
         "missing_columns": [],
+        "available_markers": available_markers or markers.get("available_markers") or [],
+        "pop_marker_curves": markers.get("pop_curves") or {},
+        "cell_marker_trajs": cell_marker_trajs,
         "duration": float(duration),
         "medians": medians,
         "cells": cells,
@@ -1764,6 +2048,9 @@ def analyze_bulk_result(result_dir, slug=None, t0=None, t1=None, region=None):
         "summary": summary,
         "frames": frames,
         "heatmap_cells": heatmap_cells,
+        "marker_curves": _marker_curves_for_bulk_base(base, cells,
+                                                       t0=tf_from if has_tf else None,
+                                                       t1=tf_to if has_tf else None),
         "columns_present": columns_present,
         "missing_columns": [],
         "warnings": warnings,
@@ -1810,6 +2097,10 @@ def analyze_bulk_selections(result_dir, slug=None, selections=None):
             "n_cells_all": filtered["n_cells_all"],
             "cells": cells_trimmed,
             "summary": _summary_for_cells(filtered["cells"], base["medians"]),
+            "marker_curves": _marker_curves_for_bulk_base(
+                base, filtered["cells"],
+                t0=filtered["tf_from"] if filtered["has_tf"] else None,
+                t1=filtered["tf_to"] if filtered["has_tf"] else None),
             "warnings": filtered["warnings"],
         })
     return {
@@ -1867,6 +2158,7 @@ def analyze_spatial_selections(result_dir, slug=None, selections=None):
             "n_cells_all": filtered["n_cells_all"],
             "cells": cells_trimmed,
             "summary": _summary_for_cells(filtered["cells"], base["medians"]),
+            "marker_curves": _marker_curves_for_spatial_cells(base, filtered["cells"]),
             "warnings": filtered["warnings"],
         })
     return {
@@ -1886,7 +2178,7 @@ def _write_synthetic_result(root):
     os.makedirs(root, exist_ok=True)
     fields = [
         "step", "time_h", "id", "type", "founder", "gen", "parent",
-        "x", "y", "z", "cMyc", "Cdh1", "cycA", "cycB", "cycE", "Mass",
+        "x", "y", "z", "cMyc", "Cdh1", "cycA", "cycB", "cycE", "Mass", "cycD",
     ]
     rows = []
 
@@ -1926,7 +2218,7 @@ def _write_synthetic_result(root):
         cdh1, cyca, cycb, cyce, mass = markers
         rows.append([
             step, t, cid, "tumour", founder, gen, parent,
-            0.0, 0.0, 0.0, 0.1, cdh1, cyca, cycb, cyce, mass,
+            0.0, 0.0, 0.0, 0.1, cdh1, cyca, cycb, cyce, mass, 0.1,
         ])
 
     # Cell 1 (founder 1): complete cycle born at 0, divides at 10.0.
@@ -1971,14 +2263,18 @@ def _self_test():
         "cycA": [1, 2, 3, 4, 5, 7, 9.5, 10, 10, 4, 4],
         "cycB": [0.5] * 7 + [2, 3.5, 5, 1],
         "cycE": [0.2] * 11,
+        "cycD": [0.1] * 11,
         "Mass": [1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0],
     }
     tr = get_cc_transitions(tmin, series, time_unit="minutes")
-    assert abs(tr["G1S_t"] - 4.0) < 1e-9, tr
-    assert abs(tr["SG2_t"] - 7.0) < 1e-9, tr
-    assert abs(tr["G2M_t"] - 9.0) < 1e-9, tr
+    exp_g1s = 3.0 + 0.5 / 0.6
+    exp_sg2 = 6.5
+    assert abs(tr["G1S_t"] - exp_g1s) < 1e-6, tr
+    assert abs(tr["SG2_t"] - exp_sg2) < 1e-6, tr
+    assert 8.5 < tr["G2M_t"] < 9.0, tr
     assert abs(tr["M_t"] - 10.0) < 1e-9, tr
-    assert abs(tr["phases"]["G1"] - 4.0) < 1e-9, tr
+    assert abs(tr["phases"]["G1"] - exp_g1s) < 1e-6, tr
+    assert abs(tr["phases"]["S"] - (exp_sg2 - exp_g1s)) < 1e-6, tr
 
     with tempfile.TemporaryDirectory(prefix="cc_test_") as td:
         rdir = _write_synthetic_result(os.path.join(td, "syn"))
@@ -1993,14 +2289,14 @@ def _self_test():
         c1 = by_id[1]
         assert c1["complete"] is True and c1["divided"] is True
         assert c1["estimated"] is False and c1["estimated_phases"] == []
-        assert abs(c1["phases"]["G1"] - 4.0) < 1e-9
-        assert abs(c1["phases"]["S"] - 3.0) < 1e-9
-        assert abs(c1["phases"]["G2"] - 2.0) < 1e-9
-        assert abs(c1["phases"]["M"] - 1.0) < 1e-9
+        assert abs(c1["phases"]["G1"] - exp_g1s) < 1e-6
+        assert abs(c1["phases"]["S"] - (exp_sg2 - exp_g1s)) < 1e-6
+        assert c1["phases"]["G2"] > 1.5 and c1["phases"]["M"] > 0.5
+        assert abs(c1["phases"]["G1"] + c1["phases"]["S"] + c1["phases"]["G2"] + c1["phases"]["M"] - 10.0) < 1e-6
         assert abs(c1["cycle_h"] - 10.0) < 1e-9
-        assert abs(c1["transitions"]["G1S_t"] - 4.0) < 1e-9
-        assert abs(c1["transitions"]["SG2_t"] - 7.0) < 1e-9
-        assert abs(c1["transitions"]["G2M_t"] - 9.0) < 1e-9
+        assert abs(c1["transitions"]["G1S_t"] - exp_g1s) < 1e-6
+        assert abs(c1["transitions"]["SG2_t"] - exp_sg2) < 1e-6
+        assert 8.5 <= c1["transitions"]["G2M_t"] <= 9.0
         assert abs(c1["transitions"]["M_t"] - 10.0) < 1e-9
 
         c2 = by_id[2]
@@ -2014,16 +2310,16 @@ def _self_test():
         assert c3["parent"] == 1 and c3["gen"] == 2 and c3["founder"] == 1
         assert abs(c3["birth_h"] - 10.0) < 1e-9
         assert c3["estimated"] is True
-        # G1 observed (G1S at rel 4h); S/G2/M estimated from complete-cell medians.
+        # G1 observed (G1S at ~3.83h from interpolated Cdh1 drop); S/G2/M estimated from medians.
         assert set(c3["estimated_phases"]) == {"S", "G2", "M"}, c3["estimated_phases"]
-        assert abs(c3["phases"]["G1"] - 4.0) < 1e-9
-        assert abs(c3["phases"]["S"] - 3.0) < 1e-9
+        assert abs(c3["phases"]["G1"] - c1["phases"]["G1"]) < 1e-9
+        assert abs(c3["phases"]["S"] - c1["phases"]["S"]) < 1e-9
         assert abs(c3["transitions"]["M_t"] - 10.0) < 1e-9
 
         s = res["summary"]
         assert s["n_complete"] == 1
         assert s["n_cells"] == 3
-        assert s["G1"]["n"] == 1 and abs(s["G1"]["mean"] - 4.0) < 1e-9
+        assert s["G1"]["n"] == 1 and abs(s["G1"]["mean"] - c1["phases"]["G1"]) < 1e-9
         assert abs(s["total"]["mean"] - 10.0) < 1e-9
         assert s["G1"]["sd"] == 0.0
         assert s["by_founder"]["1"]["n_complete"] == 1
@@ -2041,9 +2337,14 @@ def _self_test():
 
         hm = {h["id"]: h for h in res["heatmap_cells"]}
         assert [sg["phase"] for sg in hm[1]["segments"]] == ["G1", "S", "G2", "M"]
-        assert abs(hm[1]["segments"][0]["end_h"] - 4.0) < 1e-9
+        assert abs(hm[1]["segments"][0]["end_h"] - c1["phases"]["G1"]) < 1e-6
         assert abs(hm[1]["segments"][-1]["end_h"] - 10.0) < 1e-9
-        assert [sg["phase"] for sg in hm[3]["segments"]] == ["G1"]
+        assert [sg["phase"] for sg in hm[3]["segments"]] == ["G1", "S"]
+
+        mc = res.get("marker_curves") or {}
+        assert mc.get("available") is True and "cycD" in (mc.get("markers") or []), mc
+        assert mc.get("mode") == "birth_synchronized"
+        assert len((mc.get("series") or {}).get("Cdh1", {}).get("t_h") or []) > 0
 
         # Old-style result without marker columns must fail gracefully.
         olddir = os.path.join(td, "old")

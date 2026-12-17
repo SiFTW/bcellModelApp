@@ -232,7 +232,7 @@ def import_bulk_outdir(outdir, meta_extra, slug):
     species_series = os.path.join(outdir, "species_series.csv")
     if os.path.isfile(species_series):
         shutil.copy(species_series, os.path.join(d, "species_series.csv"))
-    for name in ["events.csv", "config.json", "timing.txt"]:
+    for name in ["events.csv", "config.json", "timing.txt", "cell_markers.csv"]:
         src = os.path.join(outdir, name)
         if os.path.isfile(src):
             shutil.copy(src, os.path.join(d, name))

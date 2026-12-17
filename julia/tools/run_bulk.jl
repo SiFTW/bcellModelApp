@@ -279,6 +279,10 @@ for s in KEY_SPECIES_BULK
 end
 const IDX_CYTO_BULK = findfirst(==("cCytoC"), syms)
 const IDX_SMAC_BULK = findfirst(==("cSmac"), syms)
+# Cell-cycle marker species recorded per cell into cell_markers.csv for birth-synchronised
+# marker trajectory plots and better bulk cell-cycle phase detection.
+const MARKER_NAMES_BULK = ("Cdh1", "cycA", "cycE", "cycB", "cycD", "Mass")
+const MARKER_IDX_BULK = [findfirst(==(m), syms) for m in MARKER_NAMES_BULK]
 
 # Spatial setup pattern: basal fixed values in the shared initial conditions.
 InitConds[indexOfBcl2t] = 277.0
@@ -575,11 +579,20 @@ const NEXT_ID = Threads.Atomic{Int}(CFG_NFOUNDERS + 1)
 series_io = open(joinpath(OUTDIR, "series.csv"), "w")
 species_io = open(joinpath(OUTDIR, "species_series.csv"), "w")
 ev_io = open(joinpath(OUTDIR, "events.csv"), "w")
+markers_io = open(joinpath(OUTDIR, "cell_markers.csv"), "w")
 println(series_io, "time_h,n_tumour,n_genmax,births,deaths_mito,deaths_other," *
         join(["mean_" * s for s in KEY_SPECIES_BULK], ","))
 println(species_io, "time_h," * join(["mean_" * s for s in ALL_SPECIES_BULK], ",") * "," *
         join(["sd_" * s for s in ALL_SPECIES_BULK], ","))
 println(ev_io, "time_h,id,parent,event,cause,gen,founder")
+println(markers_io, "time_h,id,founder,gen,parent," * join(MARKER_NAMES_BULK, ","))
+function bulk_write_cell_markers(t_h, alive_now)
+    for c in alive_now
+        vals = [j === nothing ? "" : string(c.y[j]) for j in MARKER_IDX_BULK]
+        println(markers_io, "$t_h,$(c.id),$(c.founder),$(c.gen),$(c.parent)," * join(vals, ","))
+    end
+    flush(markers_io)
+end
 
 function bulk_means(alive_now)
     vals = Float64[]
@@ -620,6 +633,7 @@ function bulk_write_series(t_h, births, deaths_mito, deaths_other)
             join(string.(bulk_means(alive_now)), ","))
     means, sds = bulk_all_stats(alive_now)
     println(species_io, "$t_h," * join(string.(means), ",") * "," * join(string.(sds), ","))
+    bulk_write_cell_markers(t_h, alive_now)
     flush(series_io); flush(species_io)
     return alive_now
 end
@@ -707,7 +721,7 @@ for step in 1:nsteps
             "births=$births deaths_mito=$deaths_mito deaths_other=$deaths_other")
     flush(stdout)
 end
-close(series_io); close(species_io); close(ev_io)
+close(series_io); close(species_io); close(ev_io); close(markers_io)
 
 open(joinpath(OUTDIR, "timing.txt"), "w") do io
     println(io, "wall_seconds=", round(time() - T_START_WALL, digits = 1))
