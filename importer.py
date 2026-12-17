@@ -11,6 +11,7 @@ import math
 import os
 import re
 import shutil
+import tempfile
 import time
 
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -183,6 +184,191 @@ def _stride_copy_snapshots(src, dst):
     return stride
 
 
+def _series_has_nonfinite(summary_path):
+    """Return True if any mean_*/sd_* entry in a summary CSV is NaN/blank/non-finite."""
+    try:
+        with open(summary_path, newline="") as f:
+            r = csv.DictReader(f)
+            cols = [c for c in (r.fieldnames or []) if c.startswith("mean_") or c.startswith("sd_")]
+            if not cols:
+                return False
+            for row in r:
+                for c in cols:
+                    try:
+                        if not math.isfinite(float(row.get(c, ""))):
+                            return True
+                    except (TypeError, ValueError):
+                        return True
+    except OSError:
+        return False
+    return False
+
+
+def recompute_spatial_stats_from_snapshots(snap_path, summary_path, species_path,
+                                            out_summary_path, out_species_path):
+    """Recompute spatial mean/SD per time point over finite entries only.
+
+    Reads the per-cell snapshots.csv (tumour rows), omits non-finite entries per species,
+    and writes summary.csv / species_series.csv retaining the original columns and
+    non-statistics fields. Returns the number of time points repaired.
+    """
+    with open(summary_path, newline="") as f:
+        sr = csv.DictReader(f)
+        summary_fields = list(sr.fieldnames or [])
+        summary_rows = list(sr)
+    with open(species_path, newline="") if os.path.isfile(species_path) else open(summary_path, newline="") as f:
+        spr = csv.DictReader(f)
+        species_fields = list(spr.fieldnames or [])
+    # species order and snapshot column mapping
+    if "time_h" in species_fields:
+        mean_cols = [c for c in species_fields if c.startswith("mean_")]
+        species_names = [c[5:] for c in mean_cols]
+    else:
+        mean_cols = [c for c in summary_fields if c.startswith("mean_")]
+        species_names = [c[5:] for c in mean_cols]
+        species_fields = ["time_h"] + ["mean_" + n for n in species_names] + ["sd_" + n for n in species_names]
+    desired = []
+    desired_map = {}
+    for row in summary_rows:
+        try:
+            tf = float(row.get("time_h", ""))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(tf):
+            continue
+        key = round(tf, 6)
+        if key not in desired_map:
+            desired_map[key] = len(desired)
+            desired.append((key, row.get("time_h", "")))
+    if not desired:
+        return 0
+    n_species = len(species_names)
+    with open(snap_path, newline="") as f:
+        rr = csv.reader(f)
+        header = next(rr, None)
+        if not header:
+            return 0
+        try:
+            ti = header.index("time_h")
+            typi = header.index("type")
+        except ValueError:
+            return 0
+        sidx = [header.index(n) if n in header else -1 for n in species_names]
+        counts = [0] * n_species
+        means = [0.0] * n_species
+        m2 = [0.0] * n_species
+        results = {}
+        cur_key = None
+
+        def finalize(key, counts, means, m2):
+            if key is None or key not in desired_map:
+                return
+            orig_row = summary_rows[desired_map[key]]
+            try:
+                n_alive = float(orig_row.get("n_tumour", 0) or 0)
+            except (TypeError, ValueError):
+                n_alive = 0.0
+            mus = [0.0] * n_species
+            sds = [0.0] * n_species
+            for k in range(n_species):
+                c = counts[k]
+                if c > 0:
+                    mus[k] = means[k]
+                    if c > 1:
+                        var = m2[k] / (c - 1)
+                        sds[k] = math.sqrt(var) if var > 0.0 else 0.0
+                elif n_alive > 0:
+                    mus[k] = float("nan")
+                    sds[k] = float("nan")
+            results[key] = (mus, sds)
+
+        for row in rr:
+            if len(row) <= max(ti, typi):
+                continue
+            if row[typi] != "tumour":
+                continue
+            try:
+                tf = float(row[ti])
+            except (TypeError, ValueError):
+                continue
+            key = round(tf, 6)
+            if cur_key is None:
+                cur_key = key
+            elif key != cur_key:
+                finalize(cur_key, counts, means, m2)
+                cur_key = key
+                counts = [0] * n_species
+                means = [0.0] * n_species
+                m2 = [0.0] * n_species
+            if key not in desired_map:
+                continue
+            for k in range(n_species):
+                ci = sidx[k]
+                if ci < 0 or ci >= len(row):
+                    continue
+                v = row[ci]
+                if v == "" or v == "NaN" or v == "nan" or v == "Inf" or v == "-Inf":
+                    continue
+                try:
+                    x = float(v)
+                except (TypeError, ValueError):
+                    continue
+                if not math.isfinite(x):
+                    continue
+                c = counts[k] + 1
+                delta = x - means[k]
+                means[k] += delta / c
+                m2[k] += delta * (x - means[k])
+                counts[k] = c
+        finalize(cur_key, counts, means, m2)
+
+    if len(results) < len(desired):
+        missing = [desired[i][1] for i in range(len(desired)) if desired[i][0] not in results]
+        raise ValueError("snapshots do not cover all summary time points (missing %d, e.g. %s)" %
+                         (len(missing), missing[:3]))
+
+    tmp_sum = out_summary_path + ".tmp"
+    with open(tmp_sum, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=summary_fields)
+        w.writeheader()
+        for key, time_str in desired:
+            orig = dict(summary_rows[desired_map[key]])
+            mus, sds = results[key]
+            for k, name in enumerate(species_names):
+                mc = "mean_" + name
+                sc = "sd_" + name
+                if mc in summary_fields:
+                    orig[mc] = _fmt_num(mus[k])
+                if sc in summary_fields:
+                    orig[sc] = _fmt_num(sds[k])
+            w.writerow(orig)
+    os.replace(tmp_sum, out_summary_path)
+
+    tmp_sp = out_species_path + ".tmp"
+    with open(tmp_sp, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(species_fields)
+        for key, time_str in desired:
+            mus, sds = results[key]
+            row = []
+            for c in species_fields:
+                if c == "time_h":
+                    row.append(time_str)
+                elif c.startswith("mean_"):
+                    nm = c[5:]
+                    k = species_names.index(nm) if nm in species_names else -1
+                    row.append(_fmt_num(mus[k]) if k >= 0 else "")
+                elif c.startswith("sd_"):
+                    nm = c[3:]
+                    k = species_names.index(nm) if nm in species_names else -1
+                    row.append(_fmt_num(sds[k]) if k >= 0 else "")
+                else:
+                    row.append("")
+            w.writerow(row)
+    os.replace(tmp_sp, out_species_path)
+    return len(results)
+
+
 def import_spatial_run_dir(run_dir, screened, slug_override=None, title=None, meta_extra=None):
     summary = os.path.join(run_dir, "summary.csv")
     if not os.path.isfile(summary):
@@ -190,12 +376,34 @@ def import_spatial_run_dir(run_dir, screened, slug_override=None, title=None, me
     base = slug_override or slugify("spatial-" + os.path.basename(run_dir.rstrip("/")))
     d = os.path.join(RESULTS_ROOT, base)
     os.makedirs(d, exist_ok=True)
-    shutil.copy(summary, os.path.join(d, "series.csv"))
-    shutil.copy(summary, os.path.join(d, "summary.csv"))
-    for name in ["species_series.csv", "events.csv", "config.txt", "timing.txt", "signals.csv", "template.csv"]:
-        src = os.path.join(run_dir, name)
-        if os.path.isfile(src):
-            shutil.copy(src, os.path.join(d, name))
+    summary_use = summary
+    species_use = os.path.join(run_dir, "species_series.csv")
+    tmp_stats_dir = None
+    try:
+        snap_src = os.path.join(run_dir, "snapshots.csv")
+        if _series_has_nonfinite(summary) and os.path.isfile(snap_src) and os.path.isfile(species_use):
+            tmp_stats_dir = tempfile.mkdtemp(prefix="bcellapp-spatial-stats-")
+            out_sum = os.path.join(tmp_stats_dir, "summary.csv")
+            out_sp = os.path.join(tmp_stats_dir, "species_series.csv")
+            recompute_spatial_stats_from_snapshots(snap_src, summary, species_use, out_sum, out_sp)
+            summary_use = out_sum
+            species_use = out_sp
+    except Exception:
+        summary_use = summary
+        species_use = os.path.join(run_dir, "species_series.csv")
+    try:
+        shutil.copy(summary_use, os.path.join(d, "series.csv"))
+        shutil.copy(summary_use, os.path.join(d, "summary.csv"))
+        for name in ["species_series.csv", "events.csv", "config.txt", "timing.txt", "signals.csv", "template.csv"]:
+            if name == "species_series.csv" and os.path.isfile(species_use):
+                shutil.copy(species_use, os.path.join(d, name))
+                continue
+            src = os.path.join(run_dir, name)
+            if os.path.isfile(src):
+                shutil.copy(src, os.path.join(d, name))
+    finally:
+        if tmp_stats_dir:
+            shutil.rmtree(tmp_stats_dir, ignore_errors=True)
     has_snap = os.path.isfile(os.path.join(run_dir, "snapshots.csv"))
     snap_stride = 1
     if has_snap:

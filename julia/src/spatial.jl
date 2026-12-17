@@ -826,6 +826,15 @@ function _solution_finite(sol)
     end
 end
 
+# Mean and sample SD over finite entries only (non-finite cells are omitted per species
+# rather than poisoning the population mean/SD for the whole time course).
+function _finite_mean_sd(vals)
+    isempty(vals) && return (0.0, 0.0)  # no living cells
+    fv = Float64[v for v in vals if isfinite(v)]
+    isempty(fv) && return (NaN, NaN)    # living cells exist but none finite for this species
+    return (mean(fv), length(fv) > 1 ? std(fv) : 0.0)
+end
+
 # ---------------- macro-step loop ----------------
 nsteps = round(Int, DURATION_H * 60 / DT_MIN)
 step0 = round(Int, START_H * 60 / DT_MIN)
@@ -986,27 +995,21 @@ for step in (step0 + 1):nsteps
     end
     append!(cells, newcells)
     relax!(cells, stromal, PITCH, DOMAIN_UM / 2)
-    # summary for this step
-    alive_now = [c for c in cells if c.alive && all(isfinite, c.y)]
+    # summary for this step (finite entries only per species)
+    alive_now = [c for c in cells if c.alive]
     means = Float64[]; sds = Float64[]
     for k in KEY_SPECIES
         j = kidx(k)
-        vals = [c.y[j] for c in alive_now]
-        push!(means, isempty(vals) ? 0.0 : mean(vals))
-        push!(sds, isempty(vals) ? 0.0 : std(vals))
+        mn, sdv = _finite_mean_sd([c.y[j] for c in alive_now])
+        push!(means, mn); push!(sds, sdv)
     end
     gmax = isempty(alive_now) ? 0 : maximum(c.gen for c in alive_now)
     println(summ_io, "$(step*DT_MIN/60),$(length(alive_now)),$gmax,$births,$deaths_mito,$deaths_other,$suppressed," *
         join(means, ",") * "," * join(sds, ",") * ",$(length(stromal))")
     all_means = Float64[]; all_sds = Float64[]
     for j in 1:length(syms)
-        if isempty(alive_now)
-            push!(all_means, 0.0); push!(all_sds, 0.0)
-        else
-            vals = [c.y[j] for c in alive_now]
-            push!(all_means, mean(vals))
-            push!(all_sds, length(vals) > 1 ? std(vals) : 0.0)
-        end
+        mn, sdv = _finite_mean_sd([c.y[j] for c in alive_now])
+        push!(all_means, mn); push!(all_sds, sdv)
     end
     println(species_io, "$(step*DT_MIN/60)," * join(all_means, ",") * "," * join(all_sds, ","))
     flush(species_io)

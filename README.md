@@ -163,9 +163,13 @@ the named curves by linear interpolation, the NIK basal level follows
 `nik_tc_points` (default constant 0.75 = legacy behaviour), and non-finite
 solver outputs are retried once with tighter tolerances / smaller initial
 step and otherwise classified as `solverfail` deaths so one NaN cell cannot
-poison population means, species series or plots. With no custom points the
-engine behaves exactly as upstream. Time-series plots also show a warning
-and the full run x-range when stored NaN values are omitted.
+poison population means, species series or plots. Per-species means and
+sample SDs are calculated over finite entries only (if living cells exist but
+none are finite for a species, its entry is NaN; zero only when no cells are
+alive). On import, existing spatial outputs whose summaries contain NaN are
+repaired from the per-cell snapshots using finite-only statistics. With no
+custom points the engine behaves exactly as upstream. Time-series plots also
+show a warning and the full run x-range when stored NaN values are omitted.
 
 Bulk jobs use continuous core callbacks (the sheet's semantics); spatial
 jobs use the spatial engine's default discrete-Rb callbacks (flat memory
