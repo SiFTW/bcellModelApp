@@ -39,8 +39,8 @@
     const pal = Object.values(MODULE_STYLES);
     return pal[h % pal.length];
   }
-  function labelWidthFor(nm) { return Math.max(46, Math.min(160, 8.2 * String(nm || '').length + 16)); }
-  function zoneHeight(n, cols) { return Math.max(70, 28 + Math.ceil(Math.max(1, n) / Math.max(1, cols)) * 32 + 10); }
+  function labelWidthFor(nm) { return Math.max(64, Math.min(232, 8.4 * String(nm || '').length + 28)); }
+  function zoneHeight(n, cols) { return Math.max(132, 74 + Math.ceil(Math.max(1, n) / Math.max(1, cols)) * 58); }
 
   function isLinkingName(name) { return /^link/i.test(String(name || '')); }
   function moduleDisplayName(name) {
@@ -135,7 +135,7 @@
     const nameSet = new Set(names);
     const used = new Set();
     const pos = {}, posStyle = {}, zones = [];
-    let W = 1200, H = 560;
+    let W = 1600, H = 600;
     const baseStyle = moduleStyle(mname);
     function pick(list) {
       const out = [];
@@ -149,7 +149,7 @@
       const st = style || baseStyle;
       const h = Math.max(zoneHeight(ns.length, cols), minH || 0);
       const rows = Math.max(1, Math.ceil(ns.length / cols));
-      const padX = 12, padTop = 28, padBottom = 10;
+      const padX = 26, padTop = 48, padBottom = 28;
       const cw = (w - padX * 2) / cols;
       const ch = (h - padTop - padBottom) / rows;
       ns.forEach((nm, i) => {
@@ -162,52 +162,55 @@
     }
 
     if (isLinkingName(mname)) {
-      W = 1400;
+      W = 2140;
       const stUp = { fill: '#e8f0fb', stroke: '#5b7fb0', label: '#2c5c8f' };
       const stCell = moduleStyle('cellCycle');
       const stApop = moduleStyle('apoptosis-new');
       const stDiff = moduleStyle('differentiation');
       const stNf = moduleStyle('NFkB-new');
-      let ly = 50, ry = 50;
+      let ly = 60, ry = 60;
+      const leftX = 60, leftW = 940, rightX = 1060, rightW = 1020, gap = 70;
       function leftZone(label, cols, ns, style) {
-        const z = addZone(label, 40, ly, 650, cols, ns, style);
-        if (z) ly = z.y + z.h + 28;
+        const z = addZone(label, leftX, ly, leftW, cols, ns, style);
+        if (z) ly = z.y + z.h + gap;
         return z;
       }
       function rightZone(label, cols, ns, style) {
-        const z = addZone(label, 720, ry, 640, cols, ns, style);
-        if (z) ry = z.y + z.h + 28;
+        const z = addZone(label, rightX, ry, rightW, cols, ns, style);
+        if (z) ry = z.y + z.h + gap;
         return z;
       }
-      leftZone('TLR / BCR upstream — IKK & TAK1', 4, pick(['IKK_on', 'IKK_off', 'TAK1', 'TAK1C', 'TAK1p', 'TAK1pC', 'TRAF6s', 'Cp', 'CpB', 'CpM', 'CpBM']), stUp);
+      leftZone('TLR / BCR upstream — IKK & TAK1', 3, pick(['IKK_on', 'IKK_off', 'TAK1', 'TAK1C', 'TAK1p', 'TAK1pC', 'TRAF6s', 'Cp', 'CpB', 'CpM', 'CpBM']), stUp);
       rightZone('→ Cell cycle / proliferation', 3, pick(['cycD', 'Cycdt', 'p27', 'cMyc', 'cMyct', 'Mass', 'GM', 'newSwitch', 'r31switch', 'fateSwitch', 'RasP']), stCell);
       rightZone('→ Apoptosis / Bcl-2 family', 2, pick(['L', 'Bcl2t', 'Bclxlt', 'Mcl1t']), stApop);
       rightZone('→ Differentiation / A20 feedback', 2, pick(['A20', 'tA20', 'IRF4', 'Blimp1']), stDiff);
       rightZone('Rel / NF-κB monomers (shared)', 2, pick(['RelA', 'cRel']), stNf);
-      // remaining linking species: IκB-bound Rel dimers and free NF-κB dimers exported to NF-κB
       const dimers = names.filter(n => !used.has(n));
-      leftZone('→ NF-κB — dimers & IκB complexes', 4, dimers, stNf);
-      H = Math.max(ly, ry) + 34;
+      leftZone('→ NF-κB — dimers & IκB complexes', 3, dimers, stNf);
     } else if (mname === 'TLR') {
-      W = 1120;
-      addZone('Endosome — receptor complex', 40, 50, 500, 4, pick(['CD14', 'CD14LPS', 'TLR4', 'TLR4LPS', 'CD14LPSen', 'TLR4en', 'TLR4LPSen']));
-      addZone('Cytoplasm — adaptors & TAK1', 40, 250, 500, 3, pick(['MYD88', 'MYD88s', 'TRIF', 'TRIFs', 'TRAF6', 'TRAF6s', 'TAK1', 'TAK1p', 'TAK1pC', 'cbswitch']), null, 170);
-      addZone('IRF3 / IKK signalling', 585, 50, 480, 3, pick(['TBK1', 'TBK1s', 'IRF3', 'IRF3s', 'IRF3n', 'IRF3ns', 'IKK_off', 'IKK_i', 'IKK_on']), null, 180);
+      W = 1680;
+      const z1 = addZone('Endosome — receptor complex', 60, 60, 700, 3, pick(['CD14', 'CD14LPS', 'TLR4', 'TLR4LPS', 'CD14LPSen', 'TLR4en', 'TLR4LPSen']), null, 260);
+      const y2 = (z1 ? z1.y + z1.h : 60) + 70;
+      addZone('Cytoplasm — adaptors & TAK1', 60, y2, 700, 3, pick(['MYD88', 'MYD88s', 'TRIF', 'TRIFs', 'TRAF6', 'TRAF6s', 'TAK1', 'TAK1p', 'TAK1pC', 'cbswitch']), null, 330);
+      addZone('IRF3 / IKK signalling', 830, 60, 760, 3, pick(['TBK1', 'TBK1s', 'IRF3', 'IRF3s', 'IRF3n', 'IRF3ns', 'IKK_off', 'IKK_i', 'IKK_on']), null, 300);
     } else if (mname === 'BCR') {
-      W = 1120;
-      addZone('BCR / co-receptor complexes', 50, 50, 640, 4, pick(['C', 'CB', 'CM', 'CBM', 'Cp', 'CpB', 'CpM', 'CpBM', 'B', 'BM', 'M']), null, 180);
-      addZone('TAK1 / IKK output', 740, 50, 320, 2, pick(['TAK1', 'TAK1C', 'TAK1p', 'TAK1pC', 'IKK_on']), null, 170);
+      W = 1560;
+      addZone('BCR / co-receptor complexes', 60, 60, 900, 3, pick(['C', 'CB', 'CM', 'CBM', 'Cp', 'CpB', 'CpM', 'CpBM', 'B', 'BM', 'M']), null, 420);
+      addZone('TAK1 / IKK output', 1040, 60, 460, 2, pick(['TAK1', 'TAK1C', 'TAK1p', 'TAK1pC', 'IKK_on']), null, 320);
     } else if (mname === 'differentiation') {
-      W = 1000;
-      addZone('Transcription factor network', 50, 50, 900, 4, pick(['Pax5', 'Bcl6', 'RelA', 'cRel', 'IRF4', 'Blimp1', 'AID']), null, 130);
+      W = 1700;
+      addZone('B-cell identity (Pax5 · Bcl6)', 60, 60, 470, 2, pick(['Pax5', 'Bcl6', 'AID']), null, 200);
+      addZone('Plasma-cell programme (IRF4 · Blimp1)', 600, 60, 470, 2, pick(['IRF4', 'Blimp1']), null, 200);
+      addZone('NF-κB input & A20 feedback', 1140, 60, 500, 2, pick(['RelA', 'cRel']), null, 200);
     } else if (mname === 'cellCycle') {
-      W = 1140;
-      addZone('G1 phase', 40, 50, 360, 2, pick(['cycD', 'p27', 'p27_cycD_Cdk2', 'cycE', 'p27_cycE_Cdk2', 'E2F', 'E2F_Rb', 'Rb', 'HypoP_Rb', 'pE2F', 'pE2F_Rb']), { fill: '#d9eaf7', stroke: '#4a90c2', label: '#245d8a' }, 260);
-      addZone('S phase', 430, 50, 300, 2, pick(['cycA', 'p27_cycA_Cdk2', 'Cdc20', 'Cdc20t']), { fill: '#dff0e6', stroke: '#4f9d6c', label: '#2f6b45' }, 190);
-      addZone('G2 phase', 760, 50, 320, 2, pick(['cycB', 'Cdh1', 'ERG', 'DRG']), { fill: '#e6e4f5', stroke: '#7b6bbf', label: '#514187' }, 220);
-      addZone('M phase / fate switches', 430, 300, 300, 2, pick(['PPX', 'IEP', 'Mass', 'GM', 'newSwitch', 'r31switch']), { fill: '#fde6e4', stroke: '#c96b62', label: '#8a3c35' }, 210);
+      W = 1760;
+      addZone('G1 phase', 60, 60, 680, 2, pick(['cycD', 'p27', 'p27_cycD_Cdk2', 'cycE', 'p27_cycE_Cdk2', 'E2F', 'E2F_Rb', 'Rb', 'HypoP_Rb', 'pE2F', 'pE2F_Rb']), { fill: '#d9eaf7', stroke: '#4a90c2', label: '#245d8a' }, 460);
+      const zS = addZone('S phase', 810, 60, 440, 2, pick(['cycA', 'p27_cycA_Cdk2', 'Cdc20', 'Cdc20t']), { fill: '#dff0e6', stroke: '#4f9d6c', label: '#2f6b45' }, 220);
+      addZone('G2 phase', 1320, 60, 380, 2, pick(['cycB', 'Cdh1', 'ERG', 'DRG']), { fill: '#e6e4f5', stroke: '#7b6bbf', label: '#514187' }, 220);
+      addZone('M phase / fate switches', 810, (zS ? zS.y + zS.h : 60) + 70, 440, 2, pick(['PPX', 'IEP', 'Mass', 'GM', 'newSwitch', 'r31switch']), { fill: '#fde6e4', stroke: '#c96b62', label: '#8a3c35' }, 270);
     } else if (mname === 'NFkB-new') {
-      W = 1380;
+      W = 2360;
+      const leftX = 60, leftW = 1420, rightX = 1540, rightW = 760, gap = 70;
       const transcripts = pick(names.filter(n => /^t[A-Za-z]/.test(n)));
       const nik = pick(['NIK', 'IkBdNIK', 'p100NIK', 'p100', 'p100n', 'p52', 'p52n', 'p52p52', 'p52np52n']);
       const freeIkb = pick(['IkBa', 'IkBan', 'IkBb', 'IkBbn', 'IkBe', 'IkBen', 'IkBd', 'IkBdn']);
@@ -215,19 +218,21 @@
       const rest = names.filter(n => !used.has(n));
       const nuclear = [], dimers = [];
       rest.forEach(nm => { if (/n$/.test(nm) || /nIkB/.test(nm)) nuclear.push(nm); else dimers.push(nm); });
-      let y = 50;
-      const z1 = addZone('Transcription / feedback', 40, y, 900, 4, transcripts);
-      const z2 = addZone('NIK / p100 processing', 970, y, 370, 2, nik);
-      y += Math.max((z1 && z1.h) || 0, (z2 && z2.h) || 0) + 30;
-      const z3 = addZone('I\u03baB family', 40, y, 900, 4, freeIkb);
-      y += ((z3 && z3.h) || 0) + 30;
-      const z4 = addZone('Rel / NF-\u03baB monomers', 40, y, 335, 2, monomers);
-      const z5 = addZone('Cytoplasmic dimers & I\u03baB complexes', 405, y, 935, 5, dimers);
-      y = Math.max(y + ((z4 && z4.h) || 0), y + ((z5 && z5.h) || 0)) + 30;
-      const z6 = addZone('Nucleus \u2014 DNA-bound dimers', 40, y, 1300, 6, nuclear, { fill: '#e8f1fb', stroke: '#4a76b8', label: '#2f5b8c' });
-      H = y + ((z6 && z6.h) || 80) + 40;
+      let ly = 60, ry = 60;
+      const z1 = addZone('Transcription / feedback', leftX, ly, leftW, 4, transcripts);
+      if (z1) ly = z1.y + z1.h + gap;
+      const z2 = addZone('NIK / p100 processing', rightX, ry, rightW, 2, nik);
+      if (z2) ry = z2.y + z2.h + gap;
+      const z3 = addZone('I\u03baB family', leftX, ly, leftW, 4, freeIkb);
+      if (z3) ly = z3.y + z3.h + gap;
+      const z4 = addZone('Rel / NF-\u03baB monomers', rightX, ry, rightW, 2, monomers);
+      if (z4) ry = z4.y + z4.h + gap;
+      const z5 = addZone('Cytoplasmic dimers & I\u03baB complexes', leftX, ly, leftW, 5, dimers);
+      if (z5) ly = z5.y + z5.h + gap;
+      addZone('Nucleus \u2014 DNA-bound dimers', 60, ly, W - 120, 6, nuclear, { fill: '#e8f1fb', stroke: '#4a76b8', label: '#2f5b8c' });
     } else if (mname === 'apoptosis-new') {
-      W = 1440;
+      W = 2300;
+      const leftX = 60, leftW = 1380, rightX = 1500, rightW = 740, gap = 70;
       const rec = pick(['L', 'L_R', 'DIS', 'DISC', 'flip', 'flip_DISC', 'DISC_pC8', 'Bid', 'Bid_C8', 'tBid', 'pC8', 'C8', 'BAR', 'BAR_C8', 'tBidm']);
       const rest = names.filter(n => !used.has(n));
       const mito = [], casp = [], bcl = [];
@@ -236,37 +241,27 @@
         else if (/^(Procasp9|Apaf|Apop|XIAP|C3|C6|pC3|pC6|C3_U|PARP|CPARP)/.test(nm)) casp.push(nm);
         else bcl.push(nm);
       });
-      const recH = zoneHeight(rec.length, 4);
-      const bclH = zoneHeight(bcl.length, 5);
-      const mitoH = zoneHeight(mito.length, 4);
-      const caspAll = casp.slice();
-      // keep CPARP at the end of the caspase/effector zone if present
-      const leftX = 40, leftW = 660, rightX = 735, rightW = 650;
-      addZone('Receptor / DISC / initiator', leftX, 50, leftW, 4, pick(rec), null, recH);
-      addZone('Bcl-2 family & complexes', leftX, 50 + recH + 34, leftW, 5, pick(bcl), null, bclH);
-      addZone('Mitochondria / apoptosome / XIAP', rightX, 50, rightW, 4, pick(mito), { fill: '#eef2ec', stroke: '#789f6b', label: '#44683b' }, mitoH);
-      addZone('Caspase cascade & cell death', rightX, 50 + mitoH + 34, rightW, 4, pick(caspAll), { fill: '#f3eff7', stroke: '#8b6bb8', label: '#5b3f86' }, Math.max(190, zoneHeight(caspAll.length, 4)));
-      H = Math.max(50 + recH + 34 + bclH, 50 + mitoH + 34 + zoneHeight(caspAll.length, 4)) + 50;
+      const zRec = addZone('Receptor / DISC / initiator', leftX, 60, leftW, 4, rec, null, 330);
+      const yBcl = (zRec ? zRec.y + zRec.h : 60) + gap;
+      const zBcl = addZone('Bcl-2 family & complexes', leftX, yBcl, leftW, 5, bcl);
+      const zMito = addZone('Mitochondria / apoptosome / XIAP', rightX, 60, rightW, 3, mito, { fill: '#eef2ec', stroke: '#789f6b', label: '#44683b' }, 280);
+      const yCasp = (zMito ? zMito.y + zMito.h : 60) + gap;
+      const zCasp = addZone('Caspase cascade & cell death', rightX, yCasp, rightW, 3, casp, { fill: '#f3eff7', stroke: '#8b6bb8', label: '#5b3f86' }, 360);
     } else {
-      // generic structured grid
-      W = 1200;
-      const cols = Math.max(3, Math.ceil(Math.sqrt(Math.max(1, names.length) * 1.6)));
-      const rows = Math.max(1, Math.ceil(names.length / cols));
-      const h = 50 + rows * 46 + 40;
-      addZone(mname || 'Species', 40, 50, W - 80, cols, names.slice(), baseStyle, h - 80);
-      H = h;
+      // generic spacious structured grid
+      W = 1800;
+      const cols = Math.max(2, Math.ceil(Math.sqrt(Math.max(1, names.length) * 0.9)));
+      addZone(mname || 'Species', 60, 60, W - 120, cols, names.slice(), baseStyle);
     }
     // place any remaining species in a fallback zone
     const left = names.filter(n => !used.has(n));
     if (left.length) {
       const maxBottom = zones.reduce((m, z) => Math.max(m, z.y + z.h), 0);
-      const cols = Math.max(3, Math.ceil(Math.sqrt(left.length * 1.5)));
-      const zf = addZone('Other species', 40, maxBottom + 26, Math.max(600, W - 80), cols, left, baseStyle);
-      if (zf) H = Math.max(H, zf.y + zf.h + 30);
+      const cols = Math.max(2, Math.ceil(Math.sqrt(left.length * 0.9)));
+      addZone('Other species', 60, maxBottom + 60, Math.max(900, W - 120), cols, left, baseStyle);
     }
     const maxH = zones.reduce((m, z) => Math.max(m, z.y + z.h), 0);
-    if (mname === 'NFkB-new' || mname === 'apoptosis-new' || isLinkingName(mname)) H = Math.max(H, maxH + 36);
-    else H = Math.max(220, maxH + 36);
+    H = Math.max(280, maxH + 60);
     return { pos, posStyle, zones, W, H };
   }
 
@@ -326,7 +321,7 @@
       currentModule: null, moduleGraph: null,
       selection: null, moduleCache: {},
       scale: 1, tx: 0, ty: 0,
-      seriesCache: null, callbacksOpen: false, addFormOpen: false,
+      inspectorOpen: true, _fsFallback: false, seriesCache: null, callbacksOpen: false, addFormOpen: false,
       dirty: 0
     };
 
@@ -334,13 +329,8 @@
       '<div class="sbgn-shell">' +
         '<div class="sbgn-toolbar">' +
           '<div class="sbgn-breadcrumb" id="sbgnCrumb">Overview</div>' +
-          '<div class="sbgn-zoom">' +
-            '<button type="button" class="small" id="sbgnZoomOut" aria-label="Zoom out">−</button>' +
-            '<span id="sbgnZoomLabel">100%</span>' +
-            '<button type="button" class="small" id="sbgnZoomIn" aria-label="Zoom in">+</button>' +
-            '<button type="button" class="small" id="sbgnZoomFit">Fit</button>' +
-          '</div>' +
-          '<div class="btn-row" style="margin:0">' +
+          '<div class="btn-row" style="margin:0 0 0 auto">' +
+            '<button type="button" class="small" id="sbgnInspectorBtn" title="Hide or show the details panel">Hide details</button>' +
             '<button type="button" class="small" id="sbgnCallbacksBtn" title="View or edit model callbacks">Callbacks</button>' +
             '<button type="button" class="small hidden-section" id="sbgnAddReactionBtn" title="Add a reaction to the open module">+ Add reaction</button>' +
             '<span id="sbgnDirtyLabel" class="muted"></span>' +
@@ -349,11 +339,26 @@
           '</div>' +
         '</div>' +
         '<div id="sbgnStatus" class="status-box" style="display:none"></div>' +
-        '<div class="ui-split wide-main" style="padding:12px">' +
-          '<div class="ui-split-main">' +
-            '<div class="sbgn-canvas" id="sbgnCanvas"><div class="sbgn-stage" id="sbgnStage"><p class="muted">Loading diagram…</p></div></div>' +
-            '<div class="sbgn-foot" id="sbgnLegend"></div>' +
+        '<div class="sbgn-map-pane">' +
+          '<div class="sbgn-canvas" id="sbgnCanvas" tabindex="0" role="application" aria-label="Interactive model map. Drag to pan, scroll or pinch to zoom, double-click to zoom in.">' +
+            '<div class="sbgn-map-controls" role="group" aria-label="Map zoom and view controls">' +
+              '<div class="sbgn-map-ctrl-group">' +
+                '<button type="button" id="sbgnZoomIn" title="Zoom in" aria-label="Zoom in">+</button>' +
+                '<button type="button" id="sbgnZoomOut" title="Zoom out" aria-label="Zoom out">−</button>' +
+              '</div>' +
+              '<div class="sbgn-map-ctrl-group">' +
+                '<button type="button" id="sbgnZoomFit" title="Fit whole model in view" aria-label="Fit whole model in view">Fit</button>' +
+                '<button type="button" id="sbgnZoomOne" title="Zoom to 100%" aria-label="Zoom to 100 percent">1:1</button>' +
+              '</div>' +
+              '<div class="sbgn-map-ctrl-group">' +
+                '<button type="button" id="sbgnFullscreenBtn" title="Full screen" aria-label="Toggle full screen">Full</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="sbgn-map-status"><span id="sbgnZoomLabel">100%</span></div>' +
+            '<div class="sbgn-map-hint">Drag to pan · scroll / pinch to zoom · double-click to zoom · hover to highlight</div>' +
+            '<div class="sbgn-stage" id="sbgnStage"><p class="muted" style="padding:22px">Loading diagram…</p></div>' +
           '</div>' +
+          '<div class="sbgn-foot" id="sbgnLegend"></div>' +
           '<aside class="ui-inspector sbgn-inspector" id="sbgnInspector" aria-label="Diagram inspector"></aside>' +
         '</div>' +
         '<div id="sbgnModalWrap"></div>' +
@@ -361,6 +366,8 @@
 
     const el = s => host.querySelector(s);
     const stage = el('#sbgnStage'), inspector = el('#sbgnInspector'), statusEl = el('#sbgnStatus');
+    const canvasEl = el('#sbgnCanvas');
+    const MIN_SCALE = 0.15, MAX_SCALE = 4.0;
     function setSvgStatus(txt, kind) { setStatus(statusEl, txt, kind || ''); }
     function updateToolbar() {
       const editing = state.mode === 'edit';
@@ -371,18 +378,246 @@
       el('#sbgnCrumb').innerHTML = state.currentModule
         ? '<a href="#" data-sbgn-overview="1">Overview</a> / <strong>' + xesc(state.currentModule) + '</strong>'
         : '<strong>Overview</strong>' + (state.overviewModel && state.overviewModel.name ? ' <span class="muted">· ' + xesc(state.overviewModel.name) + '</span>' : '');
-      el('#sbgnZoomLabel').textContent = Math.round(state.scale * 100) + '%';
+      const zl = el('#sbgnZoomLabel'); if (zl) zl.textContent = Math.round(state.scale * 100) + '%';
     }
+
+    /* ---------------- Google-Maps-style pan / zoom map behaviour ---------------- */
+    function clampScale(v) { return Math.max(MIN_SCALE, Math.min(MAX_SCALE, v)); }
     function applyTransform() {
-      const vp = stage.querySelector('#sbgnViewport');
-      if (vp) vp.setAttribute('transform', 'translate(' + state.tx.toFixed(2) + ' ' + state.ty.toFixed(2) + ') scale(' + state.scale.toFixed(3) + ')');
-      el('#sbgnZoomLabel').textContent = Math.round(state.scale * 100) + '%';
+      if (stage) stage.style.transform = 'translate3d(' + state.tx.toFixed(2) + 'px,' + state.ty.toFixed(2) + 'px,0) scale(' + state.scale.toFixed(4) + ')';
+      const zl = el('#sbgnZoomLabel'); if (zl) zl.textContent = Math.round(state.scale * 100) + '%';
     }
-    function zoomBy(factor) { state.scale = Math.max(0.35, Math.min(3.5, state.scale * factor)); applyTransform(); }
-    function zoomFit() { state.scale = 1; state.tx = 0; state.ty = 0; applyTransform(); }
-    el('#sbgnZoomIn').addEventListener('click', () => zoomBy(1.2));
-    el('#sbgnZoomOut').addEventListener('click', () => zoomBy(1 / 1.2));
-    el('#sbgnZoomFit').addEventListener('click', zoomFit);
+    function zoomAt(clientX, clientY, factor) {
+      const rect = canvasEl.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const cx = clientX - rect.left, cy = clientY - rect.top;
+      const old = state.scale, next = clampScale(old * factor);
+      if (Math.abs(next - old) < 1e-6) return;
+      const k = next / old;
+      state.tx = cx - (cx - state.tx) * k;
+      state.ty = cy - (cy - state.ty) * k;
+      state.scale = next;
+      applyTransform();
+    }
+    function zoomBy(factor) {
+      const rect = canvasEl.getBoundingClientRect();
+      zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, factor);
+    }
+    function fitView() {
+      const rect = canvasEl.getBoundingClientRect();
+      const W = state.docW || 1200, H = state.docH || 800;
+      if (!rect.width || !rect.height) { state.scale = 1; state.tx = 68; state.ty = 16; applyTransform(); return; }
+      const left = 66, right = 24, top = 22, bottom = 22;
+      const availW = Math.max(80, rect.width - left - right), availH = Math.max(80, rect.height - top - bottom);
+      const s = clampScale(Math.min(availW / W, availH / H));
+      state.scale = s;
+      state.tx = left + (availW - W * s) / 2;
+      state.ty = top + (availH - H * s) / 2;
+      applyTransform();
+    }
+    function zoomOne() {
+      const rect = canvasEl.getBoundingClientRect();
+      zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, 1 / state.scale);
+    }
+    function resetView(kind) {
+      state.mapKind = kind === 'module' ? 'module' : 'overview';
+      const rect = canvasEl.getBoundingClientRect();
+      const W = state.docW || 1200, H = state.docH || 800;
+      if (!rect.width || !rect.height) {
+        state._pendingView = state.mapKind; state.scale = 1; state.tx = 16; state.ty = 16; applyTransform(); return;
+      }
+      state._pendingView = null;
+      const pad = 26;
+      const fit = Math.min((rect.width - pad * 2) / W, (rect.height - pad * 2) / H);
+      // Start large enough to read labels and require panning; the Fit button shows the whole map.
+      let s = state.mapKind === 'overview' ? Math.max(Math.min(fit, 1), 0.72) : Math.max(Math.min(fit, 1), 0.80);
+      s = clampScale(s);
+      const fitsW = W * s <= rect.width - 20, fitsH = H * s <= rect.height - 20;
+      state.scale = s;
+      state.tx = fitsW ? Math.max(68, (rect.width - W * s) / 2) : 68;
+      state.ty = fitsH ? Math.max(16, (rect.height - H * s) / 2) : 16;
+      applyTransform();
+    }
+    el('#sbgnZoomIn').addEventListener('click', () => zoomBy(1.25));
+    el('#sbgnZoomOut').addEventListener('click', () => zoomBy(1 / 1.25));
+    el('#sbgnZoomFit').addEventListener('click', fitView);
+    el('#sbgnZoomOne').addEventListener('click', zoomOne);
+
+    function setFullscreenUi(on) {
+      const shell = el('.sbgn-shell'); if (!shell) return;
+      shell.classList.toggle('is-fullscreen', !!on);
+      const btn = el('#sbgnFullscreenBtn');
+      if (btn) { btn.textContent = on ? 'Exit' : 'Full'; btn.title = on ? 'Exit full screen' : 'Full screen'; btn.setAttribute('aria-label', on ? 'Exit full screen' : 'Toggle full screen'); }
+      setTimeout(() => syncCanvasSize(), 60);
+      setTimeout(() => syncCanvasSize(), 300);
+    }
+    function toggleFullscreen() {
+      const shell = el('.sbgn-shell'); if (!shell) return;
+      const nativeFs = document.fullscreenElement || document.webkitFullscreenElement;
+      if (nativeFs) {
+        const exit = document.exitFullscreen || document.webkitExitFullscreen;
+        if (exit) { try { const p = exit.call(document); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignore */ } }
+        return;
+      }
+      // fallback pseudo-fullscreen class if native fullscreen is unavailable or blocked
+      if (shell.classList.contains('is-fullscreen') && state._fsFallback) { state._fsFallback = false; setFullscreenUi(false); return; }
+      const fallback = () => { if (document.fullscreenElement || document.webkitFullscreenElement) return; state._fsFallback = true; setFullscreenUi(true); };
+      const req = shell.requestFullscreen || shell.webkitRequestFullscreen;
+      if (req) {
+        try {
+          const p = req.call(shell);
+          const watchdog = setTimeout(() => { if (!(document.fullscreenElement || document.webkitFullscreenElement) && !shell.classList.contains('is-fullscreen')) fallback(); }, 400);
+          if (p && p.then) p.then(() => { clearTimeout(watchdog); }, () => { clearTimeout(watchdog); fallback(); });
+          else if (!p && !(document.fullscreenElement || document.webkitFullscreenElement)) { clearTimeout(watchdog); fallback(); }
+        } catch (e) { fallback(); }
+      } else fallback();
+    }
+    function onFullscreenChange() {
+      const shell = el('.sbgn-shell'); if (!shell) return;
+      const nativeFs = document.fullscreenElement || document.webkitFullscreenElement;
+      const on = document.fullscreenElement === shell || document.webkitFullscreenElement === shell;
+      if (on) { state._fsFallback = false; setFullscreenUi(true); }
+      else if (state._fsFallback) setTimeout(() => syncCanvasSize(), 60);
+      else setFullscreenUi(false);
+    }
+    el('#sbgnFullscreenBtn').addEventListener('click', toggleFullscreen);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', onFullscreenChange);
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Escape') return;
+      const shell = el('.sbgn-shell');
+      if (shell && shell.classList.contains('is-fullscreen') && !(document.fullscreenElement || document.webkitFullscreenElement)) { state._fsFallback = false; setFullscreenUi(false); }
+    });
+    // Details panel show/hide toggle
+    function setInspectorOpen(open) {
+      state.inspectorOpen = !!open;
+      const shell = el('.sbgn-shell'); if (shell) shell.classList.toggle('inspector-hidden', !state.inspectorOpen);
+      const btn = el('#sbgnInspectorBtn'); if (btn) btn.textContent = state.inspectorOpen ? 'Hide details' : 'Show details';
+      setTimeout(() => syncCanvasSize(), 0);
+    }
+    function showInspector() { if (!state.inspectorOpen) setInspectorOpen(true); }
+    el('#sbgnInspectorBtn').addEventListener('click', () => setInspectorOpen(!state.inspectorOpen));
+
+    function syncCanvasSize() {
+      const w = canvasEl.clientWidth, h = canvasEl.clientHeight;
+      if (!w || !h) return;
+      const prev = state._canvasSize;
+      state._canvasSize = { w: w, h: h };
+      if (state._pendingView) { resetView(state._pendingView); return; }
+      if (prev && (prev.w !== w || prev.h !== h)) {
+        // Keep the logical centre stable when the map viewport resizes.
+        state.tx += (w - prev.w) / 2;
+        state.ty += (h - prev.h) / 2;
+        applyTransform();
+      }
+    }
+    if (window.ResizeObserver) {
+      const ro = new ResizeObserver(() => syncCanvasSize());
+      ro.observe(canvasEl);
+    }
+    window.addEventListener('resize', () => syncCanvasSize());
+
+    function isMapControlTarget(t) { return !!(t && t.closest && t.closest('.sbgn-map-controls')); }
+    canvasEl.addEventListener('wheel', e => {
+      if (isMapControlTarget(e.target)) return;
+      e.preventDefault();
+      const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      const factor = Math.exp(-delta * 0.0015);
+      zoomAt(e.clientX, e.clientY, factor);
+    }, { passive: false });
+    canvasEl.addEventListener('dblclick', e => {
+      if (isMapControlTarget(e.target)) return;
+      if (e.target && e.target.closest && e.target.closest('.sbgn-node, .sbgn-process, .sbgn-route-row')) return;
+      e.preventDefault();
+      zoomAt(e.clientX, e.clientY, e.shiftKey ? 1 / 1.7 : 1.7);
+    });
+
+    const activePointers = new Map();
+    let panState = null, pinchState = null;
+    canvasEl.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (isMapControlTarget(e.target)) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activePointers.size === 1) {
+        panState = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+        pinchState = null;
+      } else if (activePointers.size === 2) {
+        activePointers.forEach((pt, pid) => { try { canvasEl.setPointerCapture(pid); } catch (err) { /* ignore */ } });
+        const pts = Array.from(activePointers.values());
+        pinchState = { dist: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y), mx: (pts[0].x + pts[1].x) / 2, my: (pts[0].y + pts[1].y) / 2 };
+        panState = null;
+      }
+      if (!(e.target && e.target.closest && e.target.closest('input,textarea,select'))) {
+        try { canvasEl.focus({ preventScroll: true }); } catch (err) { /* ignore */ }
+      }
+    });
+    canvasEl.addEventListener('pointermove', e => {
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activePointers.size === 2) {
+        if (!pinchState) return;
+        const pts = Array.from(activePointers.values());
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        const mx = (pts[0].x + pts[1].x) / 2, my = (pts[0].y + pts[1].y) / 2;
+        if (pinchState.dist > 0 && dist > 0) {
+          zoomAt(mx, my, dist / pinchState.dist);
+          state.tx += mx - pinchState.mx;
+          state.ty += my - pinchState.my;
+          applyTransform();
+          state._suppressClickUntil = performance.now() + 350;
+          canvasEl.classList.add('is-panning');
+          e.preventDefault();
+        }
+        pinchState = { dist: dist, mx: mx, my: my };
+        return;
+      }
+      if (panState && panState.id === e.pointerId) {
+        const dx = e.clientX - panState.x, dy = e.clientY - panState.y;
+        if (!panState.moved && Math.hypot(dx, dy) <= 4) return;
+        if (!panState.moved) {
+          panState.moved = true;
+          canvasEl.classList.add('is-panning');
+          try { canvasEl.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+        }
+        panState.x = e.clientX; panState.y = e.clientY;
+        state.tx += dx; state.ty += dy;
+        applyTransform();
+        e.preventDefault();
+      }
+    });
+    function endPointer(e) {
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.delete(e.pointerId);
+      try { canvasEl.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      if (panState && panState.id === e.pointerId && panState.moved) state._suppressClickUntil = performance.now() + 350;
+      if (activePointers.size === 0) {
+        panState = null; pinchState = null;
+        canvasEl.classList.remove('is-panning');
+      } else if (activePointers.size === 1) {
+        const rest = Array.from(activePointers.entries())[0];
+        panState = { id: rest[0], x: rest[1].x, y: rest[1].y, moved: true };
+        pinchState = null;
+      }
+    }
+    canvasEl.addEventListener('pointerup', endPointer);
+    canvasEl.addEventListener('pointercancel', endPointer);
+    canvasEl.addEventListener('lostpointercapture', e => {
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.delete(e.pointerId);
+      if (!activePointers.size) { panState = null; pinchState = null; canvasEl.classList.remove('is-panning'); }
+    });
+    canvasEl.addEventListener('keydown', e => {
+      if (e.target && e.target.closest && e.target.closest('input,textarea,select')) return;
+      const step = e.shiftKey ? 160 : 60;
+      if (e.key === '+' || e.key === '=') { zoomBy(1.2); e.preventDefault(); }
+      else if (e.key === '-' || e.key === '_') { zoomBy(1 / 1.2); e.preventDefault(); }
+      else if (e.key === '0') { fitView(); e.preventDefault(); }
+      else if (e.key === '1') { zoomOne(); e.preventDefault(); }
+      else if (e.key === 'ArrowLeft') { state.tx += step; applyTransform(); e.preventDefault(); }
+      else if (e.key === 'ArrowRight') { state.tx -= step; applyTransform(); e.preventDefault(); }
+      else if (e.key === 'ArrowUp') { state.ty += step; applyTransform(); e.preventDefault(); }
+      else if (e.key === 'ArrowDown') { state.ty -= step; applyTransform(); e.preventDefault(); }
+    });
 
     function legendHtml() {
       if (state.currentModule) {
@@ -447,22 +682,25 @@
       const groups = crossLinkGroups(ov);
       const inputs = ov.input_entries || [];
       const fates = ov.fate_species || [];
-      const W = 1240;
-      // Reference-inspired logical module arrangement: receptors on top, NF-kB hub in the middle,
-      // linking hub below it, differentiation to the left, apoptosis and cell cycle along the bottom.
+      const W = 1700;
+      // Spacious logical module map: receptors on top, NF-kB hub in the middle, linking hub below it,
+      // differentiation to the left, apoptosis and cell cycle along the bottom.
       const KNOWN = {
-        'TLR': { x: 215, y: 92, w: 250, h: 96 },
-        'BCR': { x: 730, y: 92, w: 260, h: 96 },
-        'NFkB-new': { x: 480, y: 272, w: 300, h: 104 },
-        'differentiation': { x: 188, y: 512, w: 205, h: 96 },
-        'apoptosis-new': { x: 230, y: 730, w: 280, h: 96 },
-        'cellCycle': { x: 700, y: 730, w: 290, h: 96 }
+        'TLR': { x: 320, y: 140, w: 330, h: 118 },
+        'BCR': { x: 1000, y: 140, w: 350, h: 118 },
+        'NFkB-new': { x: 630, y: 370, w: 420, h: 128 },
+        'differentiation': { x: 270, y: 700, w: 280, h: 116 },
+        'apoptosis-new': { x: 320, y: 1000, w: 370, h: 116 },
+        'cellCycle': { x: 940, y: 1000, w: 380, h: 116 }
       };
       const hasLink = !!(linking && (linking.name || linking.id));
       const linkId = hasLink ? String(linking.id || linking.name) : '';
       const shownRows = hasLink ? Math.min(8, Math.max(1, groups.length)) : 0;
-      const linkH = Math.max(176, 58 + shownRows * 30 + 16 + (groups.length > shownRows ? 16 : 0));
-      const linkPos = hasLink ? { x: 460, y: 420, w: 484, h: linkH, cx: 702, cy: 420 + linkH / 2, openKey: linkId, isLinkBox: true, m: { id: linkId, name: 'Linking module', is_linking: true, stats: linking.stats || {} } } : null;
+      const linkH = Math.max(220, 78 + shownRows * 40 + 22 + (groups.length > shownRows ? 20 : 0));
+      const linkPos = hasLink ? { x: 640, y: 590, w: 580, h: linkH, cx: 930, cy: 590 + linkH / 2, openKey: linkId, isLinkBox: true, m: { id: linkId, name: 'Linking module', is_linking: true, stats: linking.stats || {} } } : null;
+      const bottomY = Math.max(1000, (hasLink ? linkPos.y + linkPos.h + 80 : 1000));
+      KNOWN['apoptosis-new'].y = bottomY;
+      KNOWN['cellCycle'].y = bottomY;
       const pos = {};
       const boxes = [];
       let knownCount = 0;
@@ -471,19 +709,18 @@
         if (!key) return;
         let p = KNOWN[key] ? Object.assign({}, KNOWN[key]) : null;
         if (p) knownCount++;
-        if (!p) p = { x: 0, y: 0, w: 300, h: 96, fallback: true };
+        if (!p) p = { x: 0, y: 0, w: 360, h: 118, fallback: true };
         p.m = m; p.openKey = String(m.id || m.name || key); p.key = key;
         pos[key] = p; pos[p.openKey] = p; pos[m.id || key] = p;
         boxes.push(p);
       });
-      // Any custom/unknown modules get tidy grid slots in free space.
-      const extraW = modules.some(m => !KNOWN[String(m.name || m.id || '')]);
-      let ex = 215, ey = knownCount ? Math.max(856, ...boxes.map(b => (b.fallback ? 0 : b.y + b.h)) + 44) : 100, ecol = 0;
+      const allKnown = !boxes.some(p => p.fallback);
+      let ex = 280, ey = knownCount ? Math.max(bottomY + 180, ...boxes.map(b => (b.fallback ? 0 : b.y + b.h)) + 70) : 150, ecol = 0;
       boxes.forEach(p => {
         if (!p.fallback) return;
-        p.x = ex; p.y = ey;
-        ex += 280 + 28; ecol++;
-        if (ecol >= 3) { ecol = 0; ex = 215; ey += 120; }
+        p.x = ex; p.y = ey; p.w = 360; p.h = 118;
+        ex += p.w + 48; ecol++;
+        if (ecol >= 3) { ecol = 0; ex = 280; ey += p.h + 46; }
       });
       if (hasLink) {
         pos[linkId] = linkPos;
@@ -501,37 +738,36 @@
         });
         return hit ? pos[hit] : null;
       }
-      const pieces = [];
       const bottomBoxes = boxes.filter(p => !p.fallback).map(p => p.y + p.h);
       if (linkPos) bottomBoxes.push(linkPos.y + linkPos.h);
-      if (boxes.some(p => p.fallback)) bottomBoxes.push(ey + 130);
-      const H = Math.max(860, 104 + fates.length * 29 + 36, 112 + inputs.length * 76 + 36, (bottomBoxes.length ? Math.max.apply(null, bottomBoxes) : 0) + 42);
+      if (boxes.some(p => p.fallback)) bottomBoxes.push(ey + 150);
+      const H = Math.max(1180, 132 + fates.length * 38 + 48, 124 + inputs.length * 96 + 50, (bottomBoxes.length ? Math.max.apply(null, bottomBoxes) : 0) + 56);
 
       const svg = [];
-      svg.push('<svg class="sbgn-svg" id="sbgnSvg" viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="Connected module overview diagram: logical module layout with linking regulation">');
+      svg.push('<svg class="sbgn-svg" id="sbgnSvg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" style="width:' + W + 'px;height:' + H + 'px;max-width:none" role="img" aria-label="Connected module overview diagram: logical module layout with linking regulation">');
       svg.push('<rect width="' + W + '" height="' + H + '" fill="#fbfcfd"/>');
       svg.push('<g id="sbgnViewport">');
-      // subtle grid for orientation
-      svg.push('<g opacity="0.35" pointer-events="none">');
-      for (let gx = 195; gx < 1040; gx += 36) svg.push('<line x1="' + gx + '" y1="62" x2="' + gx + '" y2="' + (H - 18) + '" stroke="#e7edf3" stroke-width="1"/>');
-      for (let gy = 62; gy < H - 14; gy += 36) svg.push('<line x1="185" y1="' + gy + '" x2="1040" y2="' + gy + '" stroke="#e7edf3" stroke-width="1"/>');
+      // subtle map grid for orientation
+      svg.push('<g opacity="0.32" pointer-events="none">');
+      for (let gx = 270; gx < 1425; gx += 50) svg.push('<line x1="' + gx + '" y1="88" x2="' + gx + '" y2="' + (H - 24) + '" stroke="#e7edf3" stroke-width="1"/>');
+      for (let gy = 88; gy < H - 20; gy += 50) svg.push('<line x1="260" y1="' + gy + '" x2="1435" y2="' + gy + '" stroke="#e7edf3" stroke-width="1"/>');
       svg.push('</g>');
       // diagram heading
-      svg.push('<text x="195" y="27" font-size="17" font-weight="700" style="fill:#17202a">' + xesc((state.overviewModel && state.overviewModel.name) || state.modelId) + ' · logical module map</text>');
-      svg.push('<text x="195" y="44" font-size="10.8" style="fill:#5d6b7a">' + xesc('Receptors → NF-κB hub → fate modules; linking box lists the species-level routes crossing modules') + '</text>');
+      svg.push('<text x="276" y="40" font-size="24" font-weight="700" style="fill:#17202a">' + xesc((state.overviewModel && state.overviewModel.name) || state.modelId) + ' · logical module map</text>');
+      svg.push('<text x="276" y="66" font-size="14.5" style="fill:#5d6b7a">' + xesc('Receptors → NF-κB hub → fate modules; the linking box lists the species-level regulatory routes crossing modules') + '</text>');
 
       // input / fate side panels
-      const inpX = 14, inpW = 154, inpH = 44;
-      const panelTop = 58;
-      svg.push('<rect x="6" y="' + panelTop + '" width="' + (inpW + 20) + '" height="' + Math.max(150, inputs.length * 76 + 42) + '" rx="11" fill="#fffdf6" stroke="#eadfc0" stroke-width="1.1" stroke-dasharray="5 4"/>');
-      svg.push('<text x="' + inpX + '" y="' + (panelTop + 23) + '" font-size="12.5" font-weight="700" style="fill:#7c5600">Input curves</text>');
-      const fx = 1068, fw = 158;
-      const fpanelH = Math.max(160, fates.length * 29 + 62);
-      svg.push('<rect x="' + (fx - 8) + '" y="' + panelTop + '" width="' + (fw + 16) + '" height="' + fpanelH + '" rx="11" fill="#f6fbfa" stroke="#cfe8e2" stroke-width="1.1" stroke-dasharray="5 4"/>');
-      svg.push('<text x="' + fx + '" y="' + (panelTop + 20) + '" font-size="12" font-weight="700" style="fill:#134e45">Cell fate / checkpoint</text>');
-      svg.push('<text x="' + fx + '" y="' + (panelTop + 34) + '" font-size="12" font-weight="700" style="fill:#134e45">species</text>');
+      const inpX = 26, inpW = 196, inpH = 54;
+      const panelTop = 72;
+      svg.push('<rect x="14" y="' + panelTop + '" width="' + (inpW + 24) + '" height="' + Math.max(180, inputs.length * 96 + 64) + '" rx="14" fill="#fffdf6" stroke="#eadfc0" stroke-width="1.4" stroke-dasharray="6 4"/>');
+      svg.push('<text x="' + inpX + '" y="' + (panelTop + 30) + '" font-size="15" font-weight="700" style="fill:#7c5600">Input curves</text>');
+      const fx = 1452, fw = 208;
+      const fpanelH = Math.max(180, fates.length * 38 + 66);
+      svg.push('<rect x="1440" y="' + panelTop + '" width="236" height="' + fpanelH + '" rx="14" fill="#f6fbfa" stroke="#cfe8e2" stroke-width="1.4" stroke-dasharray="6 4"/>');
+      svg.push('<text x="' + fx + '" y="' + (panelTop + 24) + '" font-size="14.5" font-weight="700" style="fill:#134e45">Cell fate / checkpoint</text>');
+      svg.push('<text x="' + fx + '" y="' + (panelTop + 42) + '" font-size="14.5" font-weight="700" style="fill:#134e45">species</text>');
 
-      // module boxes (colored cards with logical position)
+      // module boxes (spacious coloured cards)
       boxes.forEach(p => {
         const m = p.m;
         const st = moduleStyle(m.name || m.key);
@@ -541,100 +777,120 @@
         const keyLine = moduleKeyLine(m.name || m.key);
         svg.push('<g class="sbgn-node sbgn-module" data-module="' + xesc(p.openKey) + '" data-module-key="' + xesc(m.id || m.name) + '" data-module-label="' + xesc(m.name || m.id) + '" tabindex="0" role="button" aria-label="Module ' + xesc(m.name || m.id) + ', ' + nsp + ' species, ' + nrx + ' reactions. Click to open">' +
           '<title>' + xesc((m.name || m.id) + ' — ' + nsp + ' species · ' + nrx + ' reactions') + '</title>' +
-          '<rect class="sbgn-node-shape sbgn-mod-bg" x="' + p.x + '" y="' + p.y + '" width="' + p.w + '" height="' + p.h + '" rx="13" fill="' + st.fill + '" stroke="' + st.stroke + '" stroke-width="2"/>' +
-          '<path d="M ' + (p.x + 7) + ' ' + (p.y + 1) + ' v ' + (p.h - 2) + '" stroke="' + st.stroke + '" stroke-width="5" stroke-linecap="round" opacity="0.9"/>' +
-          '<text x="' + (p.x + 18) + '" y="' + (p.y + 27) + '" font-size="17" font-weight="700" style="fill:' + st.label + '">' + xesc(moduleDisplayName(m.name || m.key)) + '</text>' +
-          '<text x="' + (p.x + 18) + '" y="' + (p.y + 48) + '" font-size="11.2" style="fill:#475569">' + xesc(nsp + ' species · ' + nrx + ' reactions') + '</text>' +
-          '<text x="' + (p.x + 18) + '" y="' + (p.y + 70) + '" font-size="10.3" style="fill:#475569">' + xesc(shortText(keyLine, Math.max(22, Math.floor((p.w - 42) / 5.0)))) + '</text>' +
-          '<path d="M ' + (p.x + p.w - 22) + ' ' + (p.y + 18) + ' l 7 7 l -7 7" fill="none" stroke="' + st.stroke + '" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<rect class="sbgn-node-shape sbgn-mod-bg" x="' + p.x + '" y="' + p.y + '" width="' + p.w + '" height="' + p.h + '" rx="16" fill="' + st.fill + '" stroke="' + st.stroke + '" stroke-width="2.4"/>' +
+          '<path d="M ' + (p.x + 9) + ' ' + (p.y + 1) + ' v ' + (p.h - 2) + '" stroke="' + st.stroke + '" stroke-width="6" stroke-linecap="round" opacity="0.9"/>' +
+          '<text x="' + (p.x + 22) + '" y="' + (p.y + 33) + '" font-size="21" font-weight="700" style="fill:' + st.label + '">' + xesc(moduleDisplayName(m.name || m.key)) + '</text>' +
+          '<text x="' + (p.x + 22) + '" y="' + (p.y + 57) + '" font-size="14" style="fill:#475569">' + xesc(nsp + ' species · ' + nrx + ' reactions') + '</text>' +
+          '<text x="' + (p.x + 22) + '" y="' + (p.y + 85) + '" font-size="12.8" style="fill:#475569">' + xesc(shortText(keyLine, Math.max(22, Math.floor((p.w - 46) / 6.2)))) + '</text>' +
+          '<path d="M ' + (p.x + p.w - 28) + ' ' + (p.y + 24) + ' l 9 9 l -9 9" fill="none" stroke="' + st.stroke + '" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>' +
           '</g>');
       });
 
       // linking module box: explicitly lists which species regulate which module targets
       if (hasLink) {
-        const lp = linkPos, m = lp.m, st = moduleStyle('linking');
+        const lp = linkPos, m = lp.m;
         const lst = m.stats || {};
         const nsp = lst.species !== undefined ? lst.species : (lst.num_species !== undefined ? lst.num_species : (m.species_count || (lst.exported_species || 0)));
         const nrx = lst.reactions !== undefined ? lst.reactions : (lst.num_reactions !== undefined ? lst.num_reactions : (m.reaction_count || 0));
         svg.push('<g class="sbgn-node sbgn-module sbgn-linking-box" data-module="' + xesc(lp.openKey) + '" data-module-key="' + xesc(linkId) + '" data-module-label="' + xesc(linking.name || linkId) + '" tabindex="0" role="button" aria-label="Linking module ' + xesc(linkId) + '. Click to open linking module reactions and species">' +
           '<title>Open linking module ' + xesc(linkId) + ' (' + nsp + ' shared/exported species, ' + nrx + ' reactions)</title>' +
-          '<rect class="sbgn-node-shape sbgn-linking-bg" x="' + lp.x + '" y="' + lp.y + '" width="' + lp.w + '" height="' + lp.h + '" rx="14" fill="#f4f7fa" stroke="#5d6b7a" stroke-width="2.2"/>' +
-          '<path d="M ' + (lp.x + 8) + ' ' + (lp.y + 1) + ' v ' + (lp.h - 2) + '" stroke="#5d6b7a" stroke-width="5" stroke-linecap="round"/>' +
-          '<text x="' + (lp.x + 20) + '" y="' + (lp.y + 25) + '" font-size="14.5" font-weight="700" style="fill:#334155">Linking module · ' + xesc(linkId) + '</text>' +
-          '<text x="' + (lp.x + lp.w - 16) + '" y="' + (lp.y + 25) + '" font-size="9.8" text-anchor="end" style="fill:#64748b">' + xesc(nsp + ' shared/exported species · ' + nrx + ' reactions') + '</text>' +
-          '<text x="' + (lp.x + 20) + '" y="' + (lp.y + 43) + '" font-size="10" style="fill:#64748b">Cross-module regulation — regulator species → target species (click a row to inspect)</text>' +
-          '<line x1="' + (lp.x + 14) + '" y1="' + (lp.y + 52) + '" x2="' + (lp.x + lp.w - 14) + '" y2="' + (lp.y + 52) + '" stroke="#d5dde6" stroke-width="1"/>');
+          '<rect class="sbgn-node-shape sbgn-linking-bg" x="' + lp.x + '" y="' + lp.y + '" width="' + lp.w + '" height="' + lp.h + '" rx="18" fill="#f4f7fa" stroke="#5d6b7a" stroke-width="2.6"/>' +
+          '<path d="M ' + (lp.x + 10) + ' ' + (lp.y + 1) + ' v ' + (lp.h - 2) + '" stroke="#5d6b7a" stroke-width="6" stroke-linecap="round"/>' +
+          '<text x="' + (lp.x + 24) + '" y="' + (lp.y + 33) + '" font-size="19" font-weight="700" style="fill:#334155">Linking module · ' + xesc(linkId) + '</text>' +
+          '<text x="' + (lp.x + lp.w - 20) + '" y="' + (lp.y + 33) + '" font-size="12.6" text-anchor="end" style="fill:#64748b">' + xesc(nsp + ' shared/exported species · ' + nrx + ' reactions') + '</text>' +
+          '<text x="' + (lp.x + 24) + '" y="' + (lp.y + 55) + '" font-size="12.8" style="fill:#64748b">Cross-module regulation — regulator species → target species</text>' +
+          '<text x="' + (lp.x + lp.w - 20) + '" y="' + (lp.y + 55) + '" font-size="12.4" font-weight="700" text-anchor="end" style="fill:#2563eb">Open module →</text>' +
+          '<line x1="' + (lp.x + 18) + '" y1="' + (lp.y + 66) + '" x2="' + (lp.x + lp.w - 18) + '" y2="' + (lp.y + 66) + '" stroke="#d5dde6" stroke-width="1.2"/>');
         if (!groups.length) {
-          svg.push('<text x="' + (lp.x + 22) + '" y="' + (lp.y + 82) + '" font-size="12" style="fill:#64748b">No cross-module regulatory reactions were detected for this model. Click to open the linking module.</text>');
+          svg.push('<text x="' + (lp.x + 24) + '" y="' + (lp.y + 104) + '" font-size="14" style="fill:#64748b">No cross-module regulatory reactions were detected for this model. Click to open the linking module.</text>');
         }
         groups.slice(0, 8).forEach((gr, gi) => {
-          const rowY = lp.y + 58 + gi * 30;
+          const rowY = lp.y + 78 + gi * 40;
           const tst = moduleStyle(gr.toModules[0] || '');
           const fromLbl = gr.fromModules.map(moduleDisplayName).join(' + ') || 'Linking';
           const toLbl = gr.toModules.map(moduleDisplayName).join(' + ') || 'Module';
-          const line2 = routeSpeciesLine(gr, Math.floor((lp.w - 44) / 4.9));
+          const line2 = routeSpeciesLine(gr, Math.floor((lp.w - 60) / 6.0));
           svg.push('<g class="sbgn-route-row" data-cross-key="' + xesc(gr.key) + '" tabindex="0" role="button" aria-label="Regulation ' + xesc(fromLbl + ' to ' + toLbl + ': ' + line2) + '">' +
             '<title>' + xesc(fromLbl + ' → ' + toLbl + ' · ' + line2 + ' · ' + gr.count + ' reaction' + (gr.count === 1 ? '' : 's')) + '</title>' +
-            '<rect class="sbgn-route-bg" x="' + (lp.x + 10) + '" y="' + (rowY - 2) + '" width="' + (lp.w - 20) + '" height="28" rx="7" fill="transparent"/>' +
-            '<rect x="' + (lp.x + 15) + '" y="' + (rowY + 3) + '" width="3" height="18" rx="1.5" fill="' + tst.stroke + '"/>' +
-            '<text x="' + (lp.x + 24) + '" y="' + (rowY + 10) + '" font-size="11.4" font-weight="700" style="fill:#1e293b">' + xesc(fromLbl) + ' <tspan style="fill:' + tst.label + '">→ ' + xesc(toLbl) + '</tspan></text>' +
-            '<text x="' + (lp.x + lp.w - 16) + '" y="' + (rowY + 10) + '" font-size="9.2" text-anchor="end" style="fill:#64748b">' + gr.count + ' reaction' + (gr.count === 1 ? '' : 's') + '</text>' +
-            '<text x="' + (lp.x + 24) + '" y="' + (rowY + 23) + '" font-size="9.9" style="fill:#475569">' + xesc(line2) + '</text>' +
+            '<rect class="sbgn-route-bg" x="' + (lp.x + 12) + '" y="' + (rowY - 3) + '" width="' + (lp.w - 24) + '" height="34" rx="9" fill="transparent"/>' +
+            '<rect x="' + (lp.x + 18) + '" y="' + (rowY + 4) + '" width="4" height="23" rx="2" fill="' + tst.stroke + '"/>' +
+            '<text x="' + (lp.x + 30) + '" y="' + (rowY + 14) + '" font-size="14.4" font-weight="700" style="fill:#1e293b">' + xesc(fromLbl) + ' <tspan style="fill:' + tst.label + '">→ ' + xesc(toLbl) + '</tspan></text>' +
+            '<text x="' + (lp.x + lp.w - 20) + '" y="' + (rowY + 14) + '" font-size="11.5" text-anchor="end" style="fill:#64748b">' + gr.count + ' reaction' + (gr.count === 1 ? '' : 's') + '</text>' +
+            '<text x="' + (lp.x + 30) + '" y="' + (rowY + 31) + '" font-size="12.2" style="fill:#475569">' + xesc(line2) + '</text>' +
             '</g>');
         });
         if (groups.length > 8) {
-          svg.push('<text x="' + (lp.x + 22) + '" y="' + (lp.y + lp.h - 10) + '" font-size="10" style="fill:#64748b">+' + (groups.length - 8) + ' more route(s) — click the linking module to see all.</text>');
+          svg.push('<text x="' + (lp.x + 24) + '" y="' + (lp.y + lp.h - 12) + '" font-size="12" style="fill:#64748b">+' + (groups.length - 8) + ' more route(s) — click the linking module to see all.</text>');
         }
         svg.push('</g>');
       }
 
-      // input curve edges (orthogonal; behind cards and modules)
+      // input curve routing with obstacle avoidance; choose shortest clear orthogonal candidate
+      const obstacles = boxes.concat(hasLink ? [linkPos] : []);
+      function segClear(x1, y1, x2, y2, target) {
+        const horiz = Math.abs(y1 - y2) < 0.5;
+        const xa = Math.min(x1, x2), xb = Math.max(x1, x2), ya = Math.min(y1, y2), yb = Math.max(y1, y2);
+        return !obstacles.some(b => b !== target && (horiz
+          ? (y1 > b.y - 10 && y1 < b.y + b.h + 10 && xb > b.x - 10 && xa < b.x + b.w + 10)
+          : (x1 > b.x - 10 && x1 < b.x + b.w + 10 && yb > b.y - 10 && ya < b.y + b.h + 10)));
+      }
+      function pathClear(pts, target) {
+        for (let i = 1; i < pts.length; i++) {
+          if (!segClear(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, target)) return false;
+        }
+        return true;
+      }
+      function pathLength(pts) {
+        let len = 0;
+        for (let i = 1; i < pts.length; i++) len += Math.abs(pts[i].x - pts[i - 1].x) + Math.abs(pts[i].y - pts[i - 1].y);
+        return len;
+      }
+      function routeInput(start, target) {
+        const midX = target.x + target.w / 2, midY = target.y + target.h / 2;
+        const cands = [];
+        if (start.y >= target.y && start.y <= target.y + target.h) cands.push([start, { x: target.x, y: start.y }]);
+        cands.push([start, { x: 252, y: start.y }, { x: 252, y: 104 }, { x: midX, y: 104 }, { x: midX, y: target.y }]);
+        cands.push([start, { x: 278, y: start.y }, { x: 278, y: midY }, { x: target.x, y: midY }]);
+        const clear = cands.filter(pts => pathClear(pts, target));
+        if (clear.length) { clear.sort((a, b) => pathLength(a) - pathLength(b)); return clear[0]; }
+        return cands[1];
+      }
       inputs.forEach((ie, i) => {
-        const iy = 112 + i * 76;
+        const iy = 124 + i * 96;
         const target = findPos(ie.module);
         if (!target) return;
         const start = { x: inpX + inpW, y: iy + inpH / 2 };
-        let pts;
-        if (target.x - start.x > 20 && target.y + target.h <= start.y + 4) {
-          // target above: route along the top corridor
-          const corridorY = 56;
-          pts = [start, { x: 190, y: start.y }, { x: 190, y: corridorY }, { x: target.x + target.w / 2, y: corridorY }, { x: target.x + target.w / 2, y: target.y }];
-        } else if (target.x - start.x > 20 && start.y >= target.y && start.y <= target.y + target.h) {
-          pts = [start, { x: target.x, y: start.y }];
-        } else if (target.x - start.x > 20) {
-          const corridorX = Math.max(start.x + 16, Math.min(200, target.x - 16));
-          pts = [start, { x: corridorX, y: start.y }, { x: corridorX, y: target.y + target.h / 2 }, { x: target.x, y: target.y + target.h / 2 }];
-        } else {
-          const midY = (start.y + target.y + target.h / 2) / 2;
-          pts = [start, { x: start.x + 12, y: start.y }, { x: start.x + 12, y: midY }, { x: target.x + target.w / 2, y: midY }, { x: target.x + target.w / 2, y: target.y }];
-        }
-        const d = roundedOrthoPath(pts, 6);
+        const pts = routeInput(start, target);
+        const d = roundedOrthoPath(pts, 9);
         const pp = pts[pts.length - 2], tip = pts[pts.length - 1];
-        svg.push('<g class="sbgn-edge-group sbgn-input-edge" data-input-route="' + i + '" data-tip="Input ' + xesc(ie.signal || '') + ' → ' + xesc(ie.module || '') + '">' +
-          '<path class="sbgn-edge-hit" d="' + d + '" fill="none" stroke="transparent" stroke-width="14"/>' +
-          '<path class="sbgn-edge sbgn-edge--input" d="' + d + '" fill="none" stroke="#b07a00" stroke-width="1.7" stroke-dasharray="5 3" opacity="0.8"/>' +
-          arrowPolygon(pp.x, pp.y, tip.x, tip.y, 7.5, '#b07a00') + '</g>');
+        const targetKey = target.openKey || target.key || String(ie.module || '');
+        svg.push('<g class="sbgn-edge-group sbgn-input-edge" data-input-route="' + i + '" data-input-idx="' + i + '" data-target-module="' + xesc(targetKey) + '" data-tip="Input ' + xesc(ie.signal || '') + ' → ' + xesc(ie.module || '') + '">' +
+          '<path class="sbgn-edge-hit" d="' + d + '" fill="none" stroke="transparent" stroke-width="18"/>' +
+          '<path class="sbgn-edge sbgn-edge--input" d="' + d + '" fill="none" stroke="#b07a00" stroke-width="2.2" stroke-dasharray="6 4" opacity="0.85"/>' +
+          arrowPolygon(pp.x, pp.y, tip.x, tip.y, 9.5, '#b07a00') + '</g>');
       });
       // input cards
       inputs.forEach((ie, i) => {
-        const y = 112 + i * 76;
-        svg.push('<g class="sbgn-node sbgn-entry" data-input-idx="' + i + '" tabindex="0" role="button" aria-label="Input ' + xesc(ie.signal) + ' to ' + xesc(ie.parameter || '') + '">' +
-          '<rect class="sbgn-node-shape" x="' + inpX + '" y="' + y + '" width="' + inpW + '" height="' + inpH + '" rx="18" fill="#fff6dd" stroke="#b07a00" stroke-width="1.5" stroke-dasharray="5 3"/>' +
-          '<text x="' + (inpX + 10) + '" y="' + (y + 18) + '" font-size="11.3" font-weight="650" style="fill:#7c5600">' + xesc(shortText((ie.signal || 'signal') + ' → ' + (ie.parameter || ''), 24)) + '</text>' +
-          '<text x="' + (inpX + 10) + '" y="' + (y + 33) + '" font-size="9.6" style="fill:#8a6a22">' + xesc(shortText((ie.module ? '→ ' + (moduleDisplayName(ie.module) || ie.module) : '') + (ie.target_species && ie.target_species.length ? ' · ' + ie.target_species.slice(0, 2).join(', ') : ''), 28)) + '</text>' +
+        const y = 124 + i * 96;
+        const tpos = findPos(ie.module);
+        const targetKey = tpos ? (tpos.openKey || tpos.key || '') : String(ie.module || '');
+        svg.push('<g class="sbgn-node sbgn-entry" data-input-idx="' + i + '" data-target-module="' + xesc(targetKey) + '" tabindex="0" role="button" aria-label="Input ' + xesc(ie.signal) + ' to ' + xesc(ie.parameter || '') + '">' +
+          '<rect class="sbgn-node-shape" x="' + inpX + '" y="' + y + '" width="' + inpW + '" height="' + inpH + '" rx="22" fill="#fff6dd" stroke="#b07a00" stroke-width="1.8" stroke-dasharray="6 4"/>' +
+          '<text x="' + (inpX + 13) + '" y="' + (y + 21) + '" font-size="13.4" font-weight="650" style="fill:#7c5600">' + xesc(shortText((ie.signal || 'signal') + ' → ' + (ie.parameter || ''), 23)) + '</text>' +
+          '<text x="' + (inpX + 13) + '" y="' + (y + 40) + '" font-size="11.2" style="fill:#8a6a22">' + xesc(shortText((ie.module ? '→ ' + (moduleDisplayName(ie.module) || ie.module) : '') + (ie.target_species && ie.target_species.length ? ' · ' + ie.target_species.slice(0, 2).join(', ') : ''), 29)) + '</text>' +
           '</g>');
       });
       // fate species with owner module colour dot
       fates.forEach((sp, i) => {
         const name = (sp && typeof sp === 'object') ? (sp.name || sp.species || '') : String(sp);
-        const y = 104 + i * 29;
+        const y = 132 + i * 38;
         const owner = fateOwnerModule(name);
         const ost = moduleStyle(owner || '');
         svg.push('<g class="sbgn-node sbgn-fate" data-species="' + xesc(name) + '" data-module="" tabindex="0" role="button" aria-label="Fate species ' + xesc(name) + (owner ? ', ' + xesc(owner) : '') + '">' +
           '<title>' + xesc(name + (owner ? ' · exported by ' + owner : ' · fate/checkpoint species')) + '</title>' +
-          '<rect class="sbgn-node-shape" x="' + fx + '" y="' + y + '" width="' + fw + '" height="' + 24 + '" rx="12" fill="#e7f4f1" stroke="#1b7a6e" stroke-width="1.3"/>' +
-          '<circle cx="' + (fx + 13) + '" cy="' + (y + 12) + '" r="4" fill="' + (owner ? ost.stroke : '#1b7a6e') + '"/>' +
-          '<text x="' + (fx + 23) + '" y="' + (y + 16) + '" font-size="11.2" font-weight="600" style="fill:#134e45">' + xesc(shortText(name, 22)) + '</text>' +
+          '<rect class="sbgn-node-shape" x="' + fx + '" y="' + y + '" width="' + fw + '" height="' + 34 + '" rx="17" fill="#e7f4f1" stroke="#1b7a6e" stroke-width="1.6"/>' +
+          '<circle cx="' + (fx + 16) + '" cy="' + (y + 17) + '" r="5.2" fill="' + (owner ? ost.stroke : '#1b7a6e') + '"/>' +
+          '<text x="' + (fx + 28) + '" y="' + (y + 22) + '" font-size="13.2" font-weight="600" style="fill:#134e45">' + xesc(shortText(name, 21)) + '</text>' +
           '</g>');
       });
 
@@ -642,22 +898,23 @@
       const edgeSvg = [], labelSvg = [];
       function addHubEdge(pts, opts) {
         opts = opts || {};
-        const d = roundedOrthoPath(pts, 7);
+        const d = roundedOrthoPath(pts, 10);
         const color = opts.color || '#5d6b7a';
-        let html = '<g class="sbgn-edge-group sbgn-hub-edge"' + (opts.crossKey ? ' data-cross-key="' + xesc(opts.crossKey) + '"' : '') + ' data-tip="' + xesc(opts.tip || '') + '">' +
-          '<path class="sbgn-edge-hit" d="' + d + '" fill="none" stroke="transparent" stroke-width="16"/>' +
-          '<path class="sbgn-edge" d="' + d + '" fill="none" stroke="' + color + '" stroke-width="' + (opts.width || 2.2) + '"' + (opts.dash ? ' stroke-dasharray="' + opts.dash + '"' : '') + ' opacity="0.9"/>';
-        if (opts.both) { const p0 = pts[0], p1 = pts[1]; html += arrowPolygon(p1.x, p1.y, p0.x, p0.y, 8.5, color); }
-        if (opts.endArrow !== false) { const pn = pts[pts.length - 1], pp = pts[pts.length - 2]; html += arrowPolygon(pp.x, pp.y, pn.x, pn.y, 8.5, color); }
+        let html = '<g class="sbgn-edge-group sbgn-hub-edge"' + (opts.crossKey ? ' data-cross-key="' + xesc(opts.crossKey) + '"' : '') + (opts.modules ? ' data-hub-modules="' + xesc(opts.modules.join('|')) + '"' : '') + ' data-tip="' + xesc(opts.tip || '') + '">' +
+          '<path class="sbgn-edge-hit" d="' + d + '" fill="none" stroke="transparent" stroke-width="20"/>' +
+          '<path class="sbgn-edge" d="' + d + '" fill="none" stroke="' + color + '" stroke-width="' + (opts.width || 2.8) + '"' + (opts.dash ? ' stroke-dasharray="' + opts.dash + '"' : '') + ' opacity="0.92"/>';
+        if (opts.both) { const p0 = pts[0], p1 = pts[1]; html += arrowPolygon(p1.x, p1.y, p0.x, p0.y, 10.5, color); }
+        if (opts.endArrow !== false) { const pn = pts[pts.length - 1], pp = pts[pts.length - 2]; html += arrowPolygon(pp.x, pp.y, pn.x, pn.y, 10.5, color); }
         html += '</g>';
         edgeSvg.push(html);
       }
       function addHubLabel(x, y, text, opts) {
         opts = opts || {};
-        labelSvg.push('<text class="sbgn-hub-label" x="' + x + '" y="' + y + '" font-size="' + (opts.size || 10.2) + '" font-weight="' + (opts.weight || 600) + '" text-anchor="' + (opts.anchor || 'start') + '" style="fill:' + (opts.color || '#334155') + '">' + xesc(text) + '</text>');
+        labelSvg.push('<text class="sbgn-hub-label" x="' + x + '" y="' + y + '" font-size="' + (opts.size || 12.4) + '" font-weight="' + (opts.weight || 600) + '" text-anchor="' + (opts.anchor || 'start') + '" style="fill:' + (opts.color || '#334155') + '">' + xesc(text) + '</text>');
       }
       if (hasLink) {
         const lp = linkPos;
+        const linkBottom = lp.y + lp.h;
         const tlrP = findPos('TLR'), bcrP = findPos('BCR'), nfP = findPos('NFkB-new'), diffP = findPos('differentiation'), apoP = findPos('apoptosis-new'), cycP = findPos('cellCycle');
         const findGroup = pred => groups.find(pred) || null;
         const gApo = findGroup(g => g.toModules.indexOf('apoptosis-new') !== -1);
@@ -670,63 +927,63 @@
         // BCR supplies IKK_on upstream (arrow into linking)
         if (bcrP) {
           const sx = bcrP.x + bcrP.w * 0.55, sy = bcrP.y + bcrP.h;
-          const tx = Math.min(lp.x + lp.w - 38, sx - 16), ty = lp.y;
-          addHubEdge([{ x: sx, y: sy }, { x: sx, y: 236 }, { x: tx, y: 236 }, { x: tx, y: ty }], {
-            color: moduleStyle('BCR').stroke, tip: 'BCR → linking: IKK_on feeds NF-κB / TLR regulation', crossKey: keyOf(gNf)
+          const tx = Math.min(lp.x + lp.w - 52, sx - 22), ty = lp.y;
+          addHubEdge([{ x: sx, y: sy }, { x: sx, y: 320 }, { x: tx, y: 320 }, { x: tx, y: ty }], {
+            color: moduleStyle('BCR').stroke, tip: 'BCR → linking: IKK_on feeds NF-κB / TLR regulation', crossKey: keyOf(gNf), modules: [bcrP.openKey || 'BCR', lp.openKey]
           });
-          addHubLabel(tx + 8, 330, 'IKK_on', { color: moduleStyle('BCR').label });
+          addHubLabel(tx + 10, 434, 'IKK_on', { color: moduleStyle('BCR').label });
         }
         // TLR ↔ linking (IKK_on / IKK_off)
         if (tlrP) {
           const sx = tlrP.x + tlrP.w * 0.5, sy = tlrP.y + tlrP.h;
-          const cx = Math.max(diffP ? diffP.x + diffP.w + 16 : 430, lp.x - 14), ey = lp.y + 150;
-          addHubEdge([{ x: sx, y: sy }, { x: sx, y: 220 }, { x: cx, y: 220 }, { x: cx, y: ey }, { x: lp.x, y: ey }], {
-            color: moduleStyle('TLR').stroke, both: true, tip: 'TLR ↔ linking: IKK_on → IKK_off (A20 / spontaneous)', crossKey: keyOf(gTlr)
+          const cx = Math.max(diffP ? diffP.x + diffP.w + 66 : 610, lp.x - 24), ey = lp.y + 190;
+          addHubEdge([{ x: sx, y: sy }, { x: sx, y: 310 }, { x: cx, y: 310 }, { x: cx, y: ey }, { x: lp.x, y: ey }], {
+            color: moduleStyle('TLR').stroke, both: true, tip: 'TLR ↔ linking: IKK_on → IKK_off (A20 / spontaneous)', crossKey: keyOf(gTlr), modules: [tlrP.openKey || 'TLR', lp.openKey]
           });
-          addHubLabel(cx - 8, 400, 'IKK_on ⇄ IKK_off', { anchor: 'end', color: moduleStyle('TLR').label });
+          addHubLabel(cx - 12, 520, 'IKK_on ⇄ IKK_off', { anchor: 'end', color: moduleStyle('TLR').label });
         }
         // NF-κB ↔ linking (central vertical)
         if (nfP) {
           const sx = nfP.x + nfP.w * 0.5, sy = nfP.y + nfP.h, ty = lp.y;
           addHubEdge([{ x: sx, y: sy }, { x: sx, y: ty }], {
-            color: moduleStyle('NFkB-new').stroke, both: true, tip: 'NF-κB ↔ linking: IKK_on drives IκB degradation; RelAnp50n / cRelnp50n regulate cell cycle, apoptosis and differentiation', crossKey: keyOf(gNf)
+            color: moduleStyle('NFkB-new').stroke, both: true, tip: 'NF-κB ↔ linking: IKK_on drives IκB degradation; RelAnp50n / cRelnp50n regulate cell cycle, apoptosis and differentiation', crossKey: keyOf(gNf), modules: [nfP.openKey || 'NFkB-new', lp.openKey]
           });
-          addHubLabel(sx + 9, 392, 'IKK_on → IκB / Rel release', { color: moduleStyle('NFkB-new').label, size: 9.6 });
-          addHubLabel(sx + 9, 405, 'RelAnp50n · cRelnp50n → target modules', { color: '#475569', size: 9.1, weight: 500 });
+          addHubLabel(sx + 14, 532, 'IKK_on → IκB / Rel release', { color: moduleStyle('NFkB-new').label, size: 12.6 });
+          addHubLabel(sx + 14, 553, 'RelAnp50n · cRelnp50n → target modules', { color: '#475569', size: 11.8, weight: 500 });
         }
         // differentiation ↔ linking
         if (diffP) {
           const y = diffP.y + diffP.h * 0.5;
           addHubEdge([{ x: diffP.x + diffP.w, y: y }, { x: lp.x, y: y }], {
             color: moduleStyle('differentiation').stroke, both: true, tip: 'Differentiation ↔ linking: Blimp1 → tcRel; RelAnp50n / cRelnp50n → tA20, IRF4',
-            crossKey: keyOf(gDiffTo) || keyOf(gDiffFrom)
+            crossKey: keyOf(gDiffTo) || keyOf(gDiffFrom), modules: [diffP.openKey || 'differentiation', lp.openKey]
           });
           const srcDiff = gDiffFrom ? fitListText(gDiffFrom.fromSpecies, 12) : 'Blimp1';
           const dstDiff = gDiffTo ? fitListText(gDiffTo.toSpecies, 11) : 'IRF4, tA20';
           const lx = diffP.x + diffP.w + (lp.x - diffP.x - diffP.w) / 2;
-          addHubLabel(lx, y - 8, srcDiff + ' →', { anchor: 'middle', color: moduleStyle('differentiation').label, size: 8.8 });
-          addHubLabel(lx, y + 14, '← ' + dstDiff.replace(', ', '/'), { anchor: 'middle', color: '#475569', size: 8.8, weight: 500 });
+          addHubLabel(lx, y - 12, srcDiff + ' →', { anchor: 'middle', color: moduleStyle('differentiation').label, size: 11.6 });
+          addHubLabel(lx, y + 21, '← ' + dstDiff.replace(', ', '/'), { anchor: 'middle', color: '#475569', size: 11.6, weight: 500 });
         }
         // linking → apoptosis
         if (apoP) {
           const tx = apoP.x + apoP.w * 0.5, ty = apoP.y;
           const sx = lp.x + lp.w * 0.36;
-          const midY = (lp.y + lp.h + ty) / 2;
-          addHubEdge([{ x: sx, y: lp.y + lp.h }, { x: sx, y: midY }, { x: tx, y: midY }, { x: tx, y: ty }], {
-            color: moduleStyle('apoptosis-new').stroke, tip: 'Linking → apoptosis: Bcl2t, Bclxlt, Mcl1t expression', crossKey: keyOf(gApo)
+          const midY = (linkBottom + ty) / 2;
+          addHubEdge([{ x: sx, y: linkBottom }, { x: sx, y: midY }, { x: tx, y: midY }, { x: tx, y: ty }], {
+            color: moduleStyle('apoptosis-new').stroke, tip: 'Linking → apoptosis: Bcl2t, Bclxlt, Mcl1t expression', crossKey: keyOf(gApo), modules: [apoP.openKey || 'apoptosis-new', lp.openKey]
           });
           const toApo = gApo ? fitListText(gApo.toSpecies, 32) : 'Bcl2t, Bclxlt, Mcl1t';
-          addHubLabel((sx + tx) / 2, midY - 4, toApo.split(',').join(' · '), { anchor: 'middle', color: moduleStyle('apoptosis-new').label, size: 9.6 });
+          addHubLabel((sx + tx) / 2, midY - 6, toApo.split(',').join(' · '), { anchor: 'middle', color: moduleStyle('apoptosis-new').label, size: 13.2 });
         }
         // linking → cell cycle
         if (cycP) {
           const tx = cycP.x + cycP.w * 0.42, ty = cycP.y;
-          const sx = Math.max(lp.x + 50, Math.min(lp.x + lp.w - 50, tx));
-          addHubEdge([{ x: sx, y: lp.y + lp.h }, { x: sx, y: ty }], {
-            color: moduleStyle('cellCycle').stroke, tip: 'Linking → cell cycle: cMyct, Cycdt expression', crossKey: keyOf(gCyc)
+          const sx = Math.max(lp.x + 60, Math.min(lp.x + lp.w - 60, tx));
+          addHubEdge([{ x: sx, y: linkBottom }, { x: sx, y: ty }], {
+            color: moduleStyle('cellCycle').stroke, tip: 'Linking → cell cycle: cMyct, Cycdt expression', crossKey: keyOf(gCyc), modules: [cycP.openKey || 'cellCycle', lp.openKey]
           });
           const toCyc = gCyc ? fitListText(gCyc.toSpecies, 24) : 'cMyct, Cycdt';
-          addHubLabel(sx + 8, (lp.y + lp.h + ty) / 2 + 3, toCyc.split(',').join(' · '), { color: moduleStyle('cellCycle').label, size: 9.6 });
+          addHubLabel(sx + 12, (linkBottom + ty) / 2 + 5, toCyc.split(',').join(' · '), { color: moduleStyle('cellCycle').label, size: 13.2 });
         }
       }
       svg.push(edgeSvg.join(''));
@@ -734,11 +991,13 @@
       svg.push('</g></svg>');
       stage.innerHTML = svg.join('');
       el('#sbgnLegend').innerHTML = legendHtml();
-      state.selection = null; state.scale = 1; state.tx = 0; state.ty = 0;
+      state.selection = null;
+      state.docW = W; state.docH = H;
       state._overviewLayout = { pos: pos, linkPos: linkPos, W: W, H: H };
       renderOverviewInspector();
       updateToolbar();
       wireCanvasBasics();
+      resetView('overview');
     }
 
     function renderOverviewInspector() {
@@ -819,6 +1078,7 @@
       const pos = layout.pos || {}, zones = layout.zones || [];
       const W = layout.W || 1200, H = layout.H || 600;
       const names = species.map(s => s.name).filter(nm => pos[nm]);
+      const SPECIES_H = 32, REACTION_W = 16, REACTION_H = 16;
       // Reaction nodes: centroid of the participating species, then relaxed away from species boxes and each other.
       const rlist = [];
       reactions.forEach((rx, ri) => {
@@ -830,40 +1090,65 @@
         } else { cx = W / 2; cy = H / 2; }
         const hh = hashInt(rx.id + ':' + ri);
         const ang = (hh % 360) * Math.PI / 180;
-        const rad = 10 + (hh % 14);
+        const rad = 18 + (hh % 24);
         const ax = cx + Math.cos(ang) * rad, ay = cy + Math.sin(ang) * rad;
-        rlist.push({ rx: rx, ri: ri, involved: involved, ax: ax, ay: ay, x: ax, y: ay, hw: 9, hh: 9 });
+        rlist.push({ rx: rx, ri: ri, involved: involved, ax: ax, ay: ay, x: ax, y: ay, hw: REACTION_W / 2 + 2, hh: REACTION_H / 2 + 2 });
       });
-      const spObs = names.map(nm => ({ nm: nm, x: pos[nm].x, y: pos[nm].y, hw: labelWidthFor(nm) / 2 + 5, hh: 17 }));
-      for (let pass = 0; pass < 10; pass++) {
+      const spObs = names.map(nm => ({ nm: nm, x: pos[nm].x, y: pos[nm].y, hw: labelWidthFor(nm) / 2 + 6, hh: SPECIES_H / 2 + 2 }));
+      const labelObs = zones.map(z => {
+        const tw = Math.min(z.w - 56, String(z.label || '').length * 8.4 + 26);
+        return { nm: 'label:' + z.label, x: z.x + 20 + tw / 2, y: z.y + 25, hw: tw / 2 + 4, hh: 18 };
+      });
+      const hardObs = spObs.concat(labelObs);
+      for (let pass = 0; pass < 14; pass++) {
         let moved = 0;
         for (let i = 0; i < rlist.length; i++) {
           const r = rlist[i];
-          r.x += (r.ax - r.x) * 0.015; r.y += (r.ay - r.y) * 0.015;
-          for (let si = 0; si < spObs.length; si++) {
-            const sp = spObs[si];
+          r.x += (r.ax - r.x) * 0.012; r.y += (r.ay - r.y) * 0.012;
+          for (let si = 0; si < hardObs.length; si++) {
+            const sp = hardObs[si];
             const dx = r.x - sp.x, dy = r.y - sp.y;
             const ox = sp.hw + r.hw - Math.abs(dx), oy = sp.hh + r.hh - Math.abs(dy);
             if (ox > 0 && oy > 0) {
-              if (oy < ox) r.y += (dy >= 0 ? 1 : -1) * (oy + 0.3);
-              else r.x += (dx >= 0 ? 1 : -1) * (ox + 0.3);
+              if (oy < ox) r.y += (dy >= 0 ? 1 : -1) * (oy + 0.5);
+              else r.x += (dx >= 0 ? 1 : -1) * (ox + 0.5);
               moved++;
             }
           }
           for (let j = 0; j < i; j++) {
             const q = rlist[j];
             const dx = r.x - q.x, dy = r.y - q.y;
-            const ox = r.hw + q.hw + 3 - Math.abs(dx), oy = r.hh + q.hh + 3 - Math.abs(dy);
+            const ox = r.hw + q.hw + 4 - Math.abs(dx), oy = r.hh + q.hh + 4 - Math.abs(dy);
             if (ox > 0 && oy > 0) {
-              if (oy < ox) { const sg = dy >= 0 ? 1 : -1; r.y += sg * (oy * 0.5 + 0.2); q.y -= sg * (oy * 0.5 + 0.2); }
-              else { const sg = dx >= 0 ? 1 : -1; r.x += sg * (ox * 0.5 + 0.2); q.x -= sg * (ox * 0.5 + 0.2); }
+              if (oy < ox) { const sg = dy >= 0 ? 1 : -1; r.y += sg * (oy * 0.5 + 0.4); q.y -= sg * (oy * 0.5 + 0.4); }
+              else { const sg = dx >= 0 ? 1 : -1; r.x += sg * (ox * 0.5 + 0.4); q.x -= sg * (ox * 0.5 + 0.4); }
               moved++;
             }
           }
           if (!Number.isFinite(r.x)) r.x = r.ax;
           if (!Number.isFinite(r.y)) r.y = r.ay;
-          r.x = Math.max(20, Math.min(W - 20, r.x));
-          r.y = Math.max(20, Math.min(H - 20, r.y));
+          r.x = Math.max(26, Math.min(W - 26, r.x));
+          r.y = Math.max(26, Math.min(H - 26, r.y));
+        }
+        if (!moved) break;
+      }
+      // Final hard projection: ensure no reaction square overlaps a species box or a zone label.
+      for (let pass = 0; pass < 24; pass++) {
+        let moved = 0;
+        for (let i = 0; i < rlist.length; i++) {
+          const r = rlist[i];
+          for (let oi = 0; oi < hardObs.length; oi++) {
+            const sp = hardObs[oi];
+            const dx = r.x - sp.x, dy = r.y - sp.y;
+            const ox = sp.hw + r.hw - Math.abs(dx), oy = sp.hh + r.hh - Math.abs(dy);
+            if (ox > 0 && oy > 0) {
+              if (oy <= ox) r.y += (dy >= 0 ? 1 : -1) * (oy + 0.4);
+              else r.x += (dx >= 0 ? 1 : -1) * (ox + 0.4);
+              moved++;
+            }
+          }
+          r.x = Math.max(26, Math.min(W - 26, r.x));
+          r.y = Math.max(26, Math.min(H - 26, r.y));
         }
         if (!moved) break;
       }
@@ -872,20 +1157,21 @@
       const dense = reactions.length > 180;
       const defsId = 'sbgn-arrow-' + hashInt(state.modelId + '-' + state.currentModule);
       const svg = [];
-      svg.push('<svg class="sbgn-svg" id="sbgnSvg" viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="Module ' + xesc(g.module_name || state.currentModule) + ' reaction diagram">');
+      svg.push('<svg class="sbgn-svg" id="sbgnSvg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" style="width:' + W + 'px;height:' + H + 'px;max-width:none" role="img" aria-label="Module ' + xesc(g.module_name || state.currentModule) + ' reaction diagram">');
       svg.push('<defs>' +
-        '<marker id="' + defsId + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#4b5a6a"/></marker>' +
-        '<marker id="' + defsId + '-mod" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1b7a6e"/></marker>' +
+        '<marker id="' + defsId + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#4b5a6a"/></marker>' +
+        '<marker id="' + defsId + '-mod" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1b7a6e"/></marker>' +
         '</defs>');
       svg.push('<rect width="' + W + '" height="' + H + '" fill="#fbfcfd"/>');
       svg.push('<g id="sbgnViewport">');
-      // functional zone backdrops
+      // functional zone backdrops (labels are drawn after edges so route lines never obscure them)
+      const zoneLabelSvg = [];
       zones.forEach(z => {
         const st = z.style || moduleStyle(g.module_name || state.currentModule);
         svg.push('<g class="sbgn-zone" aria-hidden="true">' +
-          '<rect class="sbgn-zone-bg" x="' + z.x + '" y="' + z.y + '" width="' + z.w + '" height="' + z.h + '" rx="12" fill="' + st.fill + '" fill-opacity="0.52" stroke="' + st.stroke + '" stroke-opacity="0.65" stroke-width="1.3" stroke-dasharray="5 4"/>' +
-          '<text class="sbgn-zone-label" x="' + (z.x + 12) + '" y="' + (z.y + 19) + '" font-size="11.5" font-weight="700" style="fill:' + st.label + '">' + xesc(z.label) + '</text>' +
+          '<rect class="sbgn-zone-bg" x="' + z.x + '" y="' + z.y + '" width="' + z.w + '" height="' + z.h + '" rx="18" fill="' + st.fill + '" fill-opacity="0.52" stroke="' + st.stroke + '" stroke-opacity="0.65" stroke-width="1.6" stroke-dasharray="7 5"/>' +
           '</g>');
+        zoneLabelSvg.push('<text class="sbgn-zone-label" x="' + (z.x + 20) + '" y="' + (z.y + 32) + '" font-size="15" font-weight="700" style="fill:' + st.label + '">' + xesc(z.label) + '</text>');
       });
       // edges: orthogonal routing with rounded corners from/to node rectangle boundaries
       (g.edges || []).forEach(edge => {
@@ -900,49 +1186,51 @@
         const spP = pos[spName];
         let aC, bC, aW, aH, bW, bH;
         if (isProd) {
-          aC = rp; aW = 13; aH = 13; bC = spP; bW = labelWidthFor(spName); bH = 24;
+          aC = rp; aW = REACTION_W; aH = REACTION_H; bC = spP; bW = labelWidthFor(spName); bH = SPECIES_H;
         } else {
-          aC = spP; aW = labelWidthFor(spName); aH = 24; bC = rp; bW = 13; bH = 13;
+          aC = spP; aW = labelWidthFor(spName); aH = SPECIES_H; bC = rp; bW = REACTION_W; bH = REACTION_H;
         }
         const p1 = rectEdgePoint(aC, bC, aW, aH);
         const p2 = rectEdgePoint(bC, aC, bW, bH);
         const pts = orthoPoints(p1, p2, hashInt((rx ? rx.id : reactionId || '') + '|' + edge.type + '|' + spName));
-        const d = roundedOrthoPath(pts, 4);
+        const d = roundedOrthoPath(pts, 6);
         const rxId = rx ? rx.id : (edge.reaction_id || reactionId || '');
         const rc = (rx || {}).row_index;
         const modCls = mod ? ' sbgn-edge--catalysis' : '';
         const opacity = mod ? (dense ? 0.55 : 0.85) : (dense ? 0.4 : 0.78);
-        svg.push('<g class="sbgn-edge-group' + modCls + '" data-reaction-node="' + xesc(rxId) + '" data-reaction-row="' + (rc !== undefined ? rc : '') + '" data-edge-type="' + xesc(edge.type) + '" data-tip="' + xesc((rx ? (rx.substrate || '∅') + ' → ' + (rx.products || '∅') + ' · ' + (rx.kinetic_law || '') : edge.type)) + '">' +
-          '<path class="sbgn-edge-hit" d="' + d + '" fill="none" stroke="transparent" stroke-width="12"/>' +
-          '<path class="sbgn-edge' + modCls + '" d="' + d + '" fill="none" stroke="' + (mod ? '#1b7a6e' : '#4b5a6a') + '" stroke-width="' + (mod ? '1.4' : '1.6') + '"' + (mod ? ' stroke-dasharray="4 3"' : '') + ' marker-end="url(#' + defsId + (mod ? '-mod' : '') + ')" opacity="' + opacity + '"/>' +
+        svg.push('<g class="sbgn-edge-group' + modCls + '" data-reaction-node="' + xesc(rxId) + '" data-species="' + xesc(spName) + '" data-reaction-row="' + (rc !== undefined ? rc : '') + '" data-edge-type="' + xesc(edge.type) + '" data-tip="' + xesc((rx ? (rx.substrate || '∅') + ' → ' + (rx.products || '∅') + ' · ' + (rx.kinetic_law || '') : edge.type)) + '">' +
+          '<path class="sbgn-edge-hit" d="' + d + '" fill="none" stroke="transparent" stroke-width="16"/>' +
+          '<path class="sbgn-edge' + modCls + '" d="' + d + '" fill="none" stroke="' + (mod ? '#1b7a6e' : '#4b5a6a') + '" stroke-width="' + (mod ? '1.6' : '1.9') + '"' + (mod ? ' stroke-dasharray="5 4"' : '') + ' marker-end="url(#' + defsId + (mod ? '-mod' : '') + ')" opacity="' + opacity + '"/>' +
           '</g>');
       });
+      svg.push('<g class="sbgn-zone-labels" aria-hidden="true">' + zoneLabelSvg.join('') + '</g>');
       // species nodes
       species.forEach(sp => {
         const p = pos[sp.name]; if (!p) return;
-        const w = labelWidthFor(sp.name), h = 24;
+        const w = labelWidthFor(sp.name), h = SPECIES_H;
         const fate = sp.is_fate;
         const shared = sp.shared || sp.in_linking;
         const fill = fate ? '#e7f4f1' : (shared ? '#f5f3ff' : '#ffffff');
         const stroke = fate ? '#1b7a6e' : (shared ? '#5b4b9a' : '#334155');
-        const fs = sp.name.length > 15 ? 9.3 : (sp.name.length > 12 ? 10.2 : 11.2);
+        const fs = sp.name.length > 18 ? 10.2 : (sp.name.length > 14 ? 11.4 : 12.8);
         svg.push('<g class="sbgn-node sbgn-species' + (shared ? ' sbgn-shared' : '') + (fate ? ' sbgn-fate' : '') + '" data-species="' + xesc(sp.name) + '" data-node-id="' + xesc(sp.id) + '" tabindex="0" role="button" aria-label="Species ' + xesc(sp.name) + (shared ? ', shared/exported' : '') + '">' +
           '<title>' + xesc(sp.name + (sp.module ? ' · ' + sp.module : '')) + '</title>' +
-          '<rect class="sbgn-node-shape" x="' + (p.x - w / 2).toFixed(1) + '" y="' + (p.y - h / 2).toFixed(1) + '" width="' + w.toFixed(1) + '" height="' + h + '" rx="8" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.5"/>' +
-          '<text class="sbgn-node-label" x="' + p.x.toFixed(1) + '" y="' + (p.y + 4).toFixed(1) + '" font-size="' + fs + '" style="font-size:' + fs + 'px" text-anchor="middle">' + xesc(sp.name) + '</text>' +
+          '<rect class="sbgn-node-shape" x="' + (p.x - w / 2).toFixed(1) + '" y="' + (p.y - h / 2).toFixed(1) + '" width="' + w.toFixed(1) + '" height="' + h + '" rx="11" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.8"/>' +
+          '<text class="sbgn-node-label" x="' + p.x.toFixed(1) + '" y="' + (p.y + 5).toFixed(1) + '" font-size="' + fs + '" style="font-size:' + fs + 'px" text-anchor="middle">' + xesc(sp.name) + '</text>' +
           '</g>');
       });
       // reaction process squares
       reactions.forEach(rx => {
         const p = rpos[rx.id]; if (!p) return;
         svg.push('<g class="sbgn-process" data-reaction-node="' + xesc(rx.id) + '" data-reaction-row="' + rx.row_index + '" tabindex="0" role="button" aria-label="Reaction ' + (rx.row_index + 1) + ': ' + xesc((rx.substrate || '∅') + ' to ' + (rx.products || '∅')) + '">' +
-          '<rect class="sbgn-process-shape" x="' + (p.x - 6.5).toFixed(1) + '" y="' + (p.y - 6.5).toFixed(1) + '" width="13" height="13" fill="#ffffff" stroke="#334155" stroke-width="1.5"/>' +
+          '<rect class="sbgn-process-shape" x="' + (p.x - REACTION_W / 2).toFixed(1) + '" y="' + (p.y - REACTION_H / 2).toFixed(1) + '" width="' + REACTION_W + '" height="' + REACTION_H + '" rx="4" fill="#ffffff" stroke="#334155" stroke-width="1.8"/>' +
           '<title>' + xesc((rx.substrate || '∅') + ' → ' + (rx.products || '∅') + ' · ' + (rx.kinetic_law || '')) + '</title></g>');
       });
       svg.push('</g></svg>');
       stage.innerHTML = svg.join('');
       el('#sbgnLegend').innerHTML = legendHtml();
-      state.scale = 1; state.tx = 0; state.ty = 0; state._layout = { pos: pos, rpos: rpos, W: W, H: H, zones: zones };
+      state.docW = W; state.docH = H;
+      state._layout = { pos: pos, rpos: rpos, W: W, H: H, zones: zones };
     }
 
     function renderModuleDetail() {
@@ -952,6 +1240,7 @@
       renderModuleInspector();
       updateToolbar();
       wireCanvasBasics();
+      resetView('module');
     }
 
     function findReaction(rowIndex) {
@@ -985,6 +1274,7 @@
     }
 
     function renderCrossLinkInspector(group) {
+      showInspector();
       if (!group) return;
       state.selection = { crossKey: group.key };
       const fromLbl = group.fromModules.map(moduleDisplayName).join(' + ');
@@ -1012,6 +1302,7 @@
     }
 
     function renderInputInspector(ie) {
+      showInspector();
       const reactions = ie.reactions || [];
       inspector.innerHTML =
         '<div class="ui-inspector-section"><h4>Input curve entry: ' + xesc(ie.signal || '') + '</h4>' +
@@ -1031,6 +1322,7 @@
     }
 
     function renderSpeciesInspector(spName, moduleName) {
+      showInspector();
       const g = state.moduleGraph;
       const sp = g ? ((g.nodes || []).find(n => n.type === 'species' && n.name === spName) || { name: spName }) : { name: spName };
       const rxs = g ? (g.reactions || []).filter(r => (r.substrate_tokens || []).concat(r.product_tokens || [], r.modifier_tokens || []).indexOf(spName) !== -1) : [];
@@ -1104,6 +1396,7 @@
         '<datalist id="sbgnParamList">' + params.sort().map(s => '<option value="' + xesc(s) + '"></option>').join('') + '</datalist>';
     }
     function renderReactionInspector(rowIndex, isAdd) {
+      showInspector();
       const g = state.moduleGraph; if (!g) return;
       const rx = isAdd ? { row_index: -1, substrate: '', products: '', kinetic_law: '', modifiers: '', parameters: '' } : findReaction(rowIndex);
       if (!rx) { inspector.innerHTML = '<p class="muted">Reaction not found.</p>'; return; }
@@ -1391,6 +1684,7 @@
       const svg = stage.querySelector('#sbgnSvg');
       if (!svg) return;
       svg.addEventListener('click', e => {
+        if (performance.now() < state._suppressClickUntil) { e.preventDefault(); e.stopPropagation(); return; }
         const t = e.target;
         const overviewLink = t.closest('[data-sbgn-overview]');
         if (overviewLink) { e.preventDefault(); renderOverview(); return; }
@@ -1437,20 +1731,139 @@
           if (spName) { markSelectedSvg({ species: spName }); renderSpeciesInspector(spName, state.currentModule || ''); }
         }
       });
+      // ---- hover highlighting: hovering a line highlights its connected nodes, and vice versa ----
+      let hoverEl = null;
+      const cssEsc = v => (window.CSS && CSS.escape ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, '\\$&'));
+      function clearHover() {
+        if (!svg) return;
+        svg.querySelectorAll('.is-hover, .is-related').forEach(x => x.classList.remove('is-hover', 'is-related'));
+        hoverEl = null;
+      }
+      function moduleElsByNameList(names) {
+        const list = (names || []).filter(Boolean);
+        if (!list.length) return [];
+        return Array.from(svg.querySelectorAll('.sbgn-module')).filter(el => {
+          const a = el.getAttribute('data-module'), b = el.getAttribute('data-module-key');
+          return list.some(n => n === a || n === b);
+        });
+      }
+      function setHover(el, type) {
+        hoverEl = el;
+        clearHoverClassesOnly();
+        el.classList.add('is-hover');
+        if (state.currentModule) {
+          if (type === 'module-edge') {
+            const spName = el.getAttribute('data-species');
+            const rxId = el.getAttribute('data-reaction-node');
+            if (spName) svg.querySelectorAll('.sbgn-species[data-species="' + cssEsc(spName) + '"]').forEach(x => x.classList.add('is-related'));
+            if (rxId) svg.querySelectorAll('.sbgn-process[data-reaction-node="' + cssEsc(rxId) + '"]').forEach(x => x.classList.add('is-related'));
+          } else if (type === 'species') {
+            const spName = el.getAttribute('data-species');
+            const rxIds = new Set();
+            svg.querySelectorAll('.sbgn-edge-group[data-species="' + cssEsc(spName) + '"]').forEach(ed => {
+              ed.classList.add('is-related');
+              const r = ed.getAttribute('data-reaction-node'); if (r !== null && r !== undefined) rxIds.add(r);
+            });
+            rxIds.forEach(rid => svg.querySelectorAll('.sbgn-process[data-reaction-node="' + cssEsc(rid) + '"]').forEach(x => x.classList.add('is-related')));
+          } else if (type === 'process') {
+            const rxId = el.getAttribute('data-reaction-node');
+            const sps = new Set();
+            svg.querySelectorAll('.sbgn-edge-group[data-reaction-node="' + cssEsc(rxId) + '"]').forEach(ed => {
+              ed.classList.add('is-related');
+              const sName = ed.getAttribute('data-species'); if (sName) sps.add(sName);
+            });
+            sps.forEach(sName => svg.querySelectorAll('.sbgn-species[data-species="' + cssEsc(sName) + '"]').forEach(x => x.classList.add('is-related')));
+          }
+          return;
+        }
+        // overview map
+        if (type === 'route') {
+          const key = el.getAttribute('data-cross-key');
+          svg.querySelectorAll('.sbgn-route-row[data-cross-key="' + cssEsc(key) + '"], .sbgn-hub-edge[data-cross-key="' + cssEsc(key) + '"]').forEach(x => {
+            if (x !== el) x.classList.add('is-related');
+          });
+          const gr = findRouteGroup(key);
+          const names = gr ? gr.fromModules.concat(gr.toModules) : [];
+          moduleElsByNameList(names).forEach(m => { if (m !== el) m.classList.add('is-related'); });
+          const linkEl = svg.querySelector('.sbgn-linking-box'); if (linkEl) linkEl.classList.add('is-related');
+        } else if (type === 'hub-edge') {
+          const key = el.getAttribute('data-cross-key');
+          const mods = (el.getAttribute('data-hub-modules') || '').split('|').filter(Boolean);
+          moduleElsByNameList(mods).forEach(m => m.classList.add('is-related'));
+          if (key) svg.querySelectorAll('.sbgn-route-row[data-cross-key="' + cssEsc(key) + '"], .sbgn-hub-edge[data-cross-key="' + cssEsc(key) + '"]').forEach(x => {
+            if (x !== el) x.classList.add('is-related');
+          });
+        } else if (type === 'input-edge') {
+          const idx = el.getAttribute('data-input-idx');
+          const tgt = el.getAttribute('data-target-module');
+          if (idx !== null) svg.querySelectorAll('.sbgn-entry[data-input-idx="' + cssEsc(idx) + '"]').forEach(x => x.classList.add('is-related'));
+          if (tgt) moduleElsByNameList([tgt]).forEach(m => m.classList.add('is-related'));
+        } else if (type === 'input-card') {
+          const idx = el.getAttribute('data-input-idx');
+          const tgt = el.getAttribute('data-target-module');
+          if (idx !== null) svg.querySelectorAll('.sbgn-input-edge[data-input-idx="' + cssEsc(idx) + '"]').forEach(x => x.classList.add('is-related'));
+          if (tgt) moduleElsByNameList([tgt]).forEach(m => m.classList.add('is-related'));
+        } else if (type === 'module') {
+          const ids = [el.getAttribute('data-module'), el.getAttribute('data-module-key')].filter(Boolean);
+          const isLinkBox = el.classList.contains('sbgn-linking-box');
+          svg.querySelectorAll('.sbgn-hub-edge').forEach(edge => {
+            if (isLinkBox) { edge.classList.add('is-related'); return; }
+            const mods = (edge.getAttribute('data-hub-modules') || '').split('|');
+            if (ids.some(id => mods.indexOf(id) !== -1)) edge.classList.add('is-related');
+          });
+          svg.querySelectorAll('.sbgn-input-edge').forEach(edge => {
+            if (isLinkBox) return;
+            if (ids.indexOf(edge.getAttribute('data-target-module')) !== -1) {
+              edge.classList.add('is-related');
+              const idx = edge.getAttribute('data-input-idx');
+              if (idx !== null) svg.querySelectorAll('.sbgn-entry[data-input-idx="' + cssEsc(idx) + '"]').forEach(x => x.classList.add('is-related'));
+            }
+          });
+          svg.querySelectorAll('.sbgn-route-row').forEach(row => {
+            if (isLinkBox) { row.classList.add('is-related'); return; }
+            const key = row.getAttribute('data-cross-key');
+            const gr = findRouteGroup(key);
+            const names = gr ? gr.fromModules.concat(gr.toModules) : [];
+            if (names.some(n => ids.indexOf(n) !== -1)) row.classList.add('is-related');
+          });
+        }
+      }
+      function clearHoverClassesOnly() {
+        if (!svg) return;
+        svg.querySelectorAll('.is-hover, .is-related').forEach(x => x.classList.remove('is-hover', 'is-related'));
+      }
+      svg.addEventListener('mouseover', e => {
+        const t = e.target;
+        if (!t || !t.closest) return;
+        let el = null, type = '';
+        if (state.currentModule) {
+          const edge = t.closest('.sbgn-edge-group');
+          if (edge) { el = edge; type = 'module-edge'; }
+          if (!el) { const sp = t.closest('.sbgn-species'); if (sp) { el = sp; type = 'species'; } }
+          if (!el) { const pr = t.closest('.sbgn-process'); if (pr) { el = pr; type = 'process'; } }
+        } else {
+          const row = t.closest('.sbgn-route-row'); if (row) { el = row; type = 'route'; }
+          if (!el) { const hub = t.closest('.sbgn-hub-edge'); if (hub) { el = hub; type = 'hub-edge'; } }
+          if (!el) { const ie = t.closest('.sbgn-input-edge'); if (ie) { el = ie; type = 'input-edge'; } }
+          if (!el) { const en = t.closest('.sbgn-entry'); if (en) { el = en; type = 'input-card'; } }
+          if (!el) { const mod = t.closest('.sbgn-module'); if (mod) { el = mod; type = 'module'; } }
+          if (!el) { const fate = t.closest('.sbgn-fate'); if (fate) { el = fate; type = 'fate'; } }
+        }
+        if (!el) { if (hoverEl) clearHover(); return; }
+        if (el === hoverEl) return;
+        setHover(el, type);
+      });
+      svg.addEventListener('mouseleave', () => clearHover());
+
       svg.addEventListener('keydown', e => {
         if (e.key === 'Enter' || e.key === ' ') {
           const target = e.target.closest('[data-cross-key],[data-module],[data-reaction-row],[data-species],[data-input-idx]');
           if (target) { e.preventDefault(); target.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
         }
       });
-      // wheel zoom
-      svg.addEventListener('wheel', e => {
-        if (!e.ctrlKey && !e.metaKey) return;
-        e.preventDefault();
-        zoomBy(e.deltaY < 0 ? 1.12 : 1 / 1.12);
-      }, { passive: false });
     }
     function renderConnectionInspector(c) {
+      showInspector();
       const ev = c.evidence || [];
       inspector.innerHTML = '<div class="ui-inspector-section"><h4>Module connection</h4>' +
         '<p><strong>' + xesc(c.source) + ' ↔ ' + xesc(c.target) + '</strong></p>' +
