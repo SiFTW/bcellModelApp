@@ -139,6 +139,66 @@ _frames_lock = threading.Lock()
 _cellcycle_cache = {}
 _cellcycle_lock = threading.Lock()
 
+_CYCLE_MARKER_NAMES = ("Cdh1", "cycA", "cycB", "cycE", "Mass")
+
+
+def _csv_header(path):
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as f:
+            return next(csv.reader(f), [])
+    except OSError:
+        return []
+
+
+def _bulk_markers_available(rdir):
+    for fname in ("species_series.csv", "series.csv"):
+        p = os.path.join(rdir, fname)
+        if not os.path.isfile(p):
+            continue
+        hdr = set(_csv_header(p))
+        if all((m in hdr or ("mean_" + m) in hdr) for m in _CYCLE_MARKER_NAMES):
+            return True
+    return False
+
+
+def _cellcycle_is_bulk_mode(rdir):
+    meta = {}
+    mp = os.path.join(rdir, "metadata.json")
+    if os.path.isfile(mp):
+        try:
+            meta = json.load(open(mp))
+        except Exception:
+            meta = {}
+    if str(meta.get("kind", "")).strip().lower() == "bulk":
+        return True
+    snap = os.path.join(rdir, "snapshots.csv")
+    if not os.path.isfile(snap):
+        return _bulk_markers_available(rdir) or str(meta.get("kind", "")).strip().lower() != "spatial"
+    hdr = set(_csv_header(snap))
+    if not all(m in hdr for m in _CYCLE_MARKER_NAMES) and _bulk_markers_available(rdir):
+        return True
+    return False
+
+
+def _analyze_cellcycle_result(rdir, slug, t0=None, t1=None, region=None):
+    if _cellcycle_is_bulk_mode(rdir):
+        return cellcycle_mod.analyze_bulk_result(rdir, slug=slug, t0=t0, t1=t1, region=region)
+    return cellcycle_mod.analyze_spatial_result(rdir, slug=slug, t0=t0, t1=t1, region=region)
+
+
+def _analyze_cellcycle_selections(rdir, slug, selections):
+    if _cellcycle_is_bulk_mode(rdir):
+        return cellcycle_mod.analyze_bulk_selections(rdir, slug=slug, selections=selections)
+    return cellcycle_mod.analyze_spatial_selections(rdir, slug=slug, selections=selections)
+
+
+def _file_stamp(path):
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (0, 0)
+
 
 def load_frames(slug):
     with _frames_lock:
@@ -816,18 +876,23 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(region, dict):
                         return self._err(400, "invalid region specification")
                 try:
-                    key = (slug, os.path.getmtime(sp) if os.path.isfile(sp) else 0,
-                           os.path.getsize(sp) if os.path.isfile(sp) else 0,
+                    _mode = "bulk" if _cellcycle_is_bulk_mode(rdir) else "spatial"
+                    key = (slug, _mode,
+                           _file_stamp(sp),
+                           _file_stamp(os.path.join(rdir, "species_series.csv")),
+                           _file_stamp(os.path.join(rdir, "series.csv")),
+                           _file_stamp(os.path.join(rdir, "events.csv")),
                            str(t0), str(t1),
                            json.dumps(region, sort_keys=True) if region else "")
-                except OSError:
-                    key = (slug, 0, 0, str(t0), str(t1), json.dumps(region, sort_keys=True) if region else "")
+                except Exception:
+                    _mode = "spatial"
+                    key = (slug, _mode, (0, 0), (0, 0), (0, 0), (0, 0), str(t0), str(t1),
+                           json.dumps(region, sort_keys=True) if region else "")
                 with _cellcycle_lock:
                     cached = _cellcycle_cache.get(key)
                 if cached is None:
                     try:
-                        cached = cellcycle_mod.analyze_spatial_result(
-                            rdir, slug=slug, t0=t0, t1=t1, region=region)
+                        cached = _analyze_cellcycle_result(rdir, slug, t0=t0, t1=t1, region=region)
                     except Exception as e:  # noqa: BLE001
                         return self._err(500, "cell-cycle analysis failed: " + str(e))
                     with _cellcycle_lock:
@@ -1250,7 +1315,7 @@ class Handler(BaseHTTPRequestHandler):
                             "region": region,
                         })
                     try:
-                        out = cellcycle_mod.analyze_spatial_selections(rdir, slug=slug, selections=cleaned)
+                        out = _analyze_cellcycle_selections(rdir, slug, cleaned)
                     except Exception as e:  # noqa: BLE001
                         return self._err(500, "cell-cycle comparison failed: " + str(e))
                     return self._json(out)
@@ -3525,7 +3590,7 @@ end
                         pass
     if "cellcycle" in inc and cellcycle_mod is not None:
         try:
-            cc = cellcycle_mod.analyze_spatial_result(rdir, slug=slug)
+            cc = _analyze_cellcycle_result(rdir, slug)
         except Exception:
             cc = None
         blocks = _cellcycle_csv_blocks(cc)

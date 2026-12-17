@@ -1384,6 +1384,442 @@ def analyze_spatial_result(result_dir, slug=None, t0=None, t1=None, region=None)
 
 
 
+# ------------------------------------------------------------------ bulk-run cell-cycle analysis
+_BULK_BASE_CACHE = {}
+_BULK_BASE_LOCK = threading.Lock()
+_BULK_BASE_MAX = 4
+
+
+def _read_bulk_marker_series(result_dir):
+    """Read mean marker trajectories for Cdh1/cycA/cycB/cycE/Mass from bulk outputs."""
+    candidates = ("species_series.csv", "series.csv")
+    columns_present = []
+    missing_union = list(CYCLE_MARKERS)
+    for fname in candidates:
+        path = os.path.join(result_dir, fname)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, newline="", encoding="utf-8-sig") as f:
+                r = csv.reader(f)
+                header = next(r, [])
+                columns_present = header
+                hdr = {str(name).strip().lstrip("\ufeff"): i for i, name in enumerate(header)}
+                marker_idx = {}
+                for m in CYCLE_MARKERS:
+                    for variant in ("mean_" + m, m):
+                        if variant in hdr:
+                            marker_idx[m] = hdr[variant]
+                            break
+                missing = [m for m in CYCLE_MARKERS if m not in marker_idx]
+                if missing:
+                    missing_union = missing
+                    continue
+                i_t = hdr.get("time_h")
+                if i_t is None:
+                    i_t = hdr.get("time")
+                if i_t is None:
+                    missing_union = ["time_h"]
+                    continue
+                need = max([i_t] + list(marker_idx.values()))
+                entries = {}
+                for row in r:
+                    if len(row) <= need:
+                        continue
+                    tt = _finite_float(row[i_t])
+                    if tt is None:
+                        continue
+                    marks = {}
+                    any_val = False
+                    for m, idx in marker_idx.items():
+                        v = _finite_float(row[idx])
+                        marks[m] = v
+                        if v is not None:
+                            any_val = True
+                    if any_val:
+                        entries[float(tt)] = marks
+                traj = sorted(entries.items(), key=lambda p: p[0])
+                if not traj:
+                    return {
+                        "ok": False,
+                        "reason": fname + " contains no numeric marker values for Cdh1, cycA, cycB, cycE and Mass.",
+                        "columns_present": columns_present,
+                        "missing_columns": [],
+                    }
+                return {
+                    "ok": True,
+                    "source_file": fname,
+                    "times": [p[0] for p in traj],
+                    "traj": traj,
+                    "columns_present": columns_present,
+                    "missing_columns": [],
+                    "marker_columns": marker_idx,
+                }
+        except OSError:
+            continue
+    return {
+        "ok": False,
+        "reason": "Bulk result does not contain mean trajectories for Cdh1, cycA, cycB, cycE and Mass (expected mean_<species> columns in species_series.csv or series.csv).",
+        "columns_present": columns_present,
+        "missing_columns": missing_union,
+    }
+
+
+def _load_bulk_base_analysis(result_dir, slug=None):
+    """Compute cell-cycle timings for a bulk result from mean marker series + events."""
+    result_dir = os.fspath(result_dir) if result_dir is not None else ""
+    if slug is None:
+        slug = os.path.basename(os.path.normpath(result_dir)) if result_dir else None
+    if not result_dir or not os.path.isdir(result_dir):
+        return {"ok": False, "reason": "result directory not found: %s" % (result_dir,), "slug": slug}
+    files = ("metadata.json", "species_series.csv", "series.csv", "events.csv", "lineage.csv")
+    cache_key = (os.path.realpath(result_dir),) + tuple(_file_sig(os.path.join(result_dir, fn)) for fn in files)
+    with _BULK_BASE_LOCK:
+        cached = _BULK_BASE_CACHE.get(cache_key)
+    if cached is not None:
+        out = dict(cached)
+        out["slug"] = slug
+        return out
+    meta = {}
+    meta_path = os.path.join(result_dir, "metadata.json")
+    if os.path.isfile(meta_path):
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+        except Exception:
+            meta = {}
+    markers = _read_bulk_marker_series(result_dir)
+    if not markers.get("ok"):
+        return _base_error(markers.get("reason"), slug,
+                           columns_present=markers.get("columns_present"),
+                           missing=markers.get("missing_columns"))
+    warnings = []
+    times = markers["times"]
+    traj = markers["traj"]
+    duration = _finite_float(meta.get("duration_h"))
+    if duration is None or duration <= 0:
+        duration = max(times) if times else 0.0
+    if duration <= 0:
+        duration = 1.0
+    try:
+        max_marker_t = max(times) if times else duration
+    except ValueError:
+        max_marker_t = duration
+
+    events, has_events = _load_events(os.path.join(result_dir, "events.csv"))
+    if not has_events:
+        warnings.append("events.csv not found: bulk cell cycles could not use division/death timings; using marker trajectory only")
+    n_founders = _to_int(meta.get("n_founders"), 0) or 0
+    if not events and n_founders <= 0:
+        n_founders = 1
+
+    # Assemble the set of tracked cells: event cells plus founders that are still
+    # alive at observation end (bulk events only records divisions/deaths).
+    all_ids = set(events.keys())
+    if n_founders > 0:
+        for cid in range(1, n_founders + 1):
+            all_ids.add(cid)
+    if not all_ids:
+        all_ids.add(1)
+
+    def resolve_birth(cid, parent, gen):
+        if gen <= 1 or parent is None or parent <= 0:
+            return 0.0
+        pe = events.get(parent)
+        if pe is not None and pe.get("div") is not None:
+            return float(pe["div"])
+        return 0.0
+
+    def sliced_traj(birth_h, end_h):
+        pts = []
+        for t_abs, marks in traj:
+            if t_abs >= birth_h - _EPS and t_abs <= end_h + _EPS:
+                pts.append((t_abs, marks))
+        return pts
+
+    raw_cells = []
+    for cid in sorted(all_ids):
+        ev = events.get(cid, {})
+        parent = _to_int(ev.get("parent"), 0) or 0
+        gen = _to_int(ev.get("gen"), 1) or 1
+        founder = _to_int(ev.get("founder"), 0)
+        if not founder:
+            founder = cid if gen <= 1 else 0
+        if gen <= 1 or parent == cid:
+            parent = 0
+        birth_h = resolve_birth(cid, parent, gen)
+        div_h = ev.get("div")
+        death_h = ev.get("death")
+        death_cause = ev.get("cause") if death_h is not None else None
+        divided = div_h is not None
+        if divided:
+            end_h = float(div_h)
+        elif death_h is not None:
+            end_h = float(death_h)
+        else:
+            end_h = float(duration if duration > 0 else max_marker_t)
+        if end_h < birth_h:
+            end_h = birth_h
+        end_rel = end_h - birth_h
+        cell_traj = sliced_traj(birth_h, end_h)
+        det = _detect_cell_transitions(cell_traj, birth_h, end_rel, allow_last_peak=divided)
+        phases_complete = _complete_phases(det, end_rel) if divided else None
+        complete_markers = phases_complete is not None
+        raw = {
+            "id": int(cid), "founder": int(founder), "gen": int(gen), "parent": int(parent),
+            "birth_h": float(birth_h), "end_h": float(end_h),
+            "complete": bool(complete_markers), "divided": bool(divided),
+            "death_cause": death_cause if not divided else None,
+            "det": det, "complete_phases": phases_complete, "n_snapshots": len(cell_traj),
+        }
+        if complete_markers:
+            g1s = det["G1S_t"]; sg2 = det["SG2_t"]; g2m = det["G2M_t"]
+            raw["phases"] = phases_complete
+            raw["transitions"] = {"G1S_t": g1s, "SG2_t": sg2, "G2M_t": g2m, "M_t": end_rel}
+        raw_cells.append(raw)
+
+    complete_raw = [r for r in raw_cells if r.get("complete")]
+    if complete_raw:
+        medians = {p: _median([r["complete_phases"][p] for r in complete_raw]) for p in PHASES}
+        for p in PHASES:
+            if medians[p] is None:
+                medians[p] = FALLBACK_MEDIANS_H[p]
+    else:
+        medians = dict(FALLBACK_MEDIANS_H)
+        warnings.append(
+            "no bulk cells had complete marker-derived transitions; estimated phase proportions use reference medians (hours): "
+            + ", ".join("%s=%.3f" % (p, medians[p]) for p in PHASES)
+        )
+    ref_total = sum(float(medians.get(p) or 0.0) for p in PHASES)
+    if ref_total <= _EPS:
+        ref_total = sum(FALLBACK_MEDIANS_H.values())
+        medians = dict(FALLBACK_MEDIANS_H)
+
+    cells = []
+    for raw in raw_cells:
+        end_rel = max(0.0, raw["end_h"] - raw["birth_h"])
+        if raw.get("complete"):
+            phases = {p: raw["phases"][p] for p in PHASES}
+            transitions = dict(raw["transitions"])
+            complete = True
+            estimated = False
+            estimated_phases = []
+        elif raw.get("divided"):
+            # A division event gives the real cycle length; split it using marker-derived
+            # phase proportions (or reference proportions when marker peaks were not usable).
+            scale = (end_rel / ref_total) if end_rel > _EPS else 1.0
+            phases = {p: float(medians[p]) * scale for p in PHASES}
+            g1s = phases["G1"]
+            sg2 = g1s + phases["S"]
+            g2m = sg2 + phases["G2"]
+            transitions = {"G1S_t": g1s, "SG2_t": sg2, "G2M_t": g2m, "M_t": end_rel}
+            complete = True
+            estimated = True
+            estimated_phases = list(PHASES)
+        else:
+            phases, transitions, est = _finalize_incomplete(raw.get("det") or {}, False, end_rel, medians)
+            complete = False
+            estimated = bool(est)
+            estimated_phases = list(est)
+        rec = {
+            "id": raw["id"], "founder": raw["founder"], "gen": raw["gen"], "parent": raw["parent"],
+            "birth_h": raw["birth_h"], "end_h": raw["end_h"],
+            "complete": bool(complete), "divided": bool(raw["divided"]),
+            "death_cause": raw["death_cause"],
+            "cycle_h": float(transitions["M_t"]),
+            "phases": {p: float(phases[p]) for p in PHASES},
+            "transitions": {
+                "G1S_t": float(transitions["G1S_t"]),
+                "SG2_t": float(transitions["SG2_t"]),
+                "G2M_t": float(transitions["G2M_t"]),
+                "M_t": float(transitions["M_t"]),
+            },
+            "estimated": bool(estimated),
+            "estimated_phases": list(estimated_phases),
+            "n_snapshots": raw["n_snapshots"],
+        }
+        cells.append(rec)
+    cells.sort(key=lambda c: (c["founder"], c["birth_h"], c["id"]))
+    cells_by_time = {}
+    for t in times:
+        ids = []
+        for c in cells:
+            if c["birth_h"] - _EPS <= t <= c["end_h"] + _EPS:
+                ids.append(c["id"])
+        cells_by_time[float(t)] = ids
+    step_by_time = {float(t): None for t in times}
+    warnings.append(
+        "Cell-cycle analysis for this bulk result uses population-mean species trajectories "
+        "(Cdh1, cycA, cycB, cycE, Mass) and division/death events; cells without recorded events "
+        "(alive daughters) are not listed individually."
+    )
+    base = {
+        "ok": True,
+        "slug": slug,
+        "meta": meta,
+        "warnings": warnings,
+        "columns_present": markers["columns_present"],
+        "missing_columns": [],
+        "duration": float(duration),
+        "medians": medians,
+        "cells": cells,
+        "positions_by_id": {},
+        "cells_by_time": cells_by_time,
+        "step_by_time": step_by_time,
+    }
+    with _BULK_BASE_LOCK:
+        if len(_BULK_BASE_CACHE) >= _BULK_BASE_MAX:
+            for k in list(_BULK_BASE_CACHE.keys())[:max(1, len(_BULK_BASE_CACHE) - _BULK_BASE_MAX + 1)]:
+                _BULK_BASE_CACHE.pop(k, None)
+        _BULK_BASE_CACHE[cache_key] = base
+    return base
+
+
+def analyze_bulk_result(result_dir, slug=None, t0=None, t1=None, region=None):
+    """Cell-cycle analysis for a bulk simulation using mean marker series + events."""
+    base = _load_bulk_base_analysis(result_dir, slug)
+    if not base.get("ok"):
+        return _empty_result(
+            base.get("reason", "result unavailable"),
+            slug,
+            columns_present=base.get("columns_present"),
+            missing=base.get("missing_columns"),
+        )
+    warnings = list(base.get("warnings") or [])
+    if region:
+        warnings.append("Region filtering is spatial-only for bulk results; using the whole population.")
+    sel = _filter_cells_for_selection(base, t0=t0, t1=t1, region=None)
+    warnings.extend(sel["warnings"])
+    cells = sel["cells"]
+    has_tf = sel["has_tf"]
+    tf_from = sel["tf_from"]
+    tf_to = sel["tf_to"]
+    n_cells_all = sel["n_cells_all"]
+    duration = base["duration"]
+    medians = base["medians"]
+    columns_present = base["columns_present"]
+    cells_by_time = base["cells_by_time"]
+    step_by_time = base["step_by_time"]
+    summary = _summary_for_cells(cells, medians)
+    cell_by_id = {c["id"]: c for c in cells}
+    frames = []
+    times = sorted(cells_by_time.keys())
+    if has_tf:
+        times = [t for t in times if tf_from - _EPS <= float(t) <= tf_to + _EPS]
+    included_ids = set(cell_by_id.keys())
+    for t in times:
+        counts = {p: 0 for p in PHASES}
+        n_est = 0
+        total = 0
+        for cid in cells_by_time.get(t, []):
+            if cid not in included_ids:
+                continue
+            rec = cell_by_id.get(cid)
+            if rec is None:
+                continue
+            total += 1
+            if rec["estimated"]:
+                n_est += 1
+            elapsed = t - rec["birth_h"]
+            tr = rec["transitions"]
+            if elapsed < tr["G1S_t"]:
+                phase = "G1"
+            elif elapsed < tr["SG2_t"]:
+                phase = "S"
+            elif elapsed < tr["G2M_t"]:
+                phase = "G2"
+            else:
+                phase = "M"
+            counts[phase] += 1
+        fractions = {p: (counts[p] / total if total > 0 else 0.0) for p in PHASES}
+        frames.append({
+            "step": None, "time_h": float(t), "counts": counts, "fractions": fractions,
+            "n": total, "n_estimated": n_est,
+        })
+    heatmap_cells = []
+    for c in cells:
+        b = c["birth_h"]
+        e = max(b, c["end_h"])
+        if c.get("window_segments") is not None:
+            segments = [dict(seg) for seg in c["window_segments"]]
+        else:
+            segments = []
+            for phase, lo, hi in _cell_phase_bounds(c):
+                lo2 = max(lo, b)
+                hi2 = min(hi, e)
+                if hi2 > lo2 + _EPS:
+                    segments.append({"phase": phase, "start_h": float(lo2), "end_h": float(hi2)})
+        heatmap_cells.append({
+            "id": c["id"], "founder": c["founder"], "gen": c["gen"],
+            "birth_h": b, "end_h": e, "complete": c["complete"],
+            "estimated": c["estimated"], "segments": segments,
+        })
+    return {
+        "available": True,
+        "reason": None,
+        "slug": slug,
+        "duration_h": float(duration),
+        "cells": cells,
+        "singles": cells,
+        "summary": summary,
+        "frames": frames,
+        "heatmap_cells": heatmap_cells,
+        "columns_present": columns_present,
+        "missing_columns": [],
+        "warnings": warnings,
+        "timeframe": {
+            "from_h": float(tf_from), "to_h": float(tf_to), "filtered": bool(has_tf),
+            "region_applied": False,
+        },
+        "n_cells_all": n_cells_all,
+        "region_applied": False,
+        "analysis_mode": "bulk",
+    }
+
+
+def analyze_bulk_selections(result_dir, slug=None, selections=None):
+    """Multiple time-window selections for a bulk cell-cycle analysis."""
+    base = _load_bulk_base_analysis(result_dir, slug)
+    if not base.get("ok"):
+        return {
+            "available": False, "reason": base.get("reason", "result unavailable"), "slug": slug,
+            "duration_h": None, "columns_present": base.get("columns_present") or [],
+            "missing_columns": base.get("missing_columns") or [], "warnings": [], "groups": [],
+        }
+    keep_fields = ("id", "founder", "gen", "parent", "birth_h", "end_h", "complete",
+                   "divided", "death_cause", "estimated", "cycle_h", "phases", "transitions",
+                   "windowed", "window_start_h", "window_end_h", "complete_original")
+    groups_out = []
+    for sel in selections or []:
+        if not isinstance(sel, dict):
+            continue
+        t0 = sel.get("t0")
+        t1 = sel.get("t1")
+        filtered = _filter_cells_for_selection(base, t0=t0, t1=t1, region=None)
+        cells_trimmed = [{k: c.get(k) for k in keep_fields if k in c} for c in filtered["cells"]]
+        groups_out.append({
+            "key": str(sel.get("key") or ""),
+            "label": str(sel.get("label") or ""),
+            "region_applied": False,
+            "t0": filtered["tf_from"] if sel.get("t0") is not None else None,
+            "t1": filtered["tf_to"] if sel.get("t1") is not None else None,
+            "timeframe": {
+                "from_h": filtered["tf_from"], "to_h": filtered["tf_to"],
+                "filtered": filtered["has_tf"], "region_applied": False,
+            },
+            "n_cells_all": filtered["n_cells_all"],
+            "cells": cells_trimmed,
+            "summary": _summary_for_cells(filtered["cells"], base["medians"]),
+            "warnings": filtered["warnings"],
+        })
+    return {
+        "available": True, "reason": None, "slug": slug,
+        "duration_h": float(base["duration"]),
+        "columns_present": base["columns_present"], "missing_columns": [],
+        "warnings": list(base.get("warnings") or []), "groups": groups_out,
+    }
+
+
 def analyze_spatial_selections(result_dir, slug=None, selections=None):
     """Analyse multiple region/time-window selections from one parsed snapshot table.
 

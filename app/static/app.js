@@ -5214,19 +5214,37 @@ async function renderRun(app, slug) {
   })();
 
   /* snapshots player */
-  if (meta.has_snapshots === false) { $('#snapNone').classList.remove('hidden-section'); return; }
+  function startCellCycleSection(ccOpts) {
+    if (!window.initCellCycleSection) return null;
+    const ccCardEl = $('#cellCycleCard');
+    if (ccCardEl) ccCardEl.classList.remove('hidden-section');
+    try { return window.initCellCycleSection(slug, meta, ccOpts || { getRegions: () => [], getRegionSpec: () => null }); }
+    catch (e) { return null; }
+  }
+  if (meta.has_snapshots === false) {
+    $('#snapNone').classList.remove('hidden-section');
+    startCellCycleSection({ getRegions: () => [], getRegionSpec: () => null });
+    return;
+  }
   let framesMeta = null;
   try {
     framesMeta = await fetchJSON('/api/runs/' + enc(slug) + '/frames');
   } catch (err) {
     if (meta.has_snapshots) setStatus($('#snapStatus'), 'Could not load snapshot index: ' + err.message, 'error');
-    else $('#snapNone').classList.remove('hidden-section');
+    else {
+      $('#snapNone').classList.remove('hidden-section');
+      startCellCycleSection({ getRegions: () => [], getRegionSpec: () => null });
+    }
     return;
   }
   const steps = Array.isArray(framesMeta.steps) ? framesMeta.steps : [];
   const fields = Array.isArray(framesMeta.fields) ? framesMeta.fields : [];
   const types = Array.isArray(framesMeta.types) ? framesMeta.types : [];
-  if (!steps.length) { $('#snapNone').classList.remove('hidden-section'); return; }
+  if (!steps.length) {
+    $('#snapNone').classList.remove('hidden-section');
+    startCellCycleSection({ getRegions: () => [], getRegionSpec: () => null });
+    return;
+  }
   $('#snapNone').classList.add('hidden-section');
   $('#snapBody').classList.remove('hidden-section');
   $('#regionCard').classList.remove('hidden-section');
@@ -6667,16 +6685,10 @@ async function renderRun(app, slug) {
     updateRegionModeUI();
     renderRegionComparison();
   })();
-  if (window.initCellCycleSection) {
-    const _ccCard = $('#cellCycleCard');
-    if (_ccCard) _ccCard.classList.remove('hidden-section');
-    try {
-      ccUI = window.initCellCycleSection(slug, meta, {
-        getRegions: () => regions,
-        getRegionSpec: id => { const r = regions.find(x => String(x.id) === String(id)); return r && r.spec ? r.spec : null; }
-      });
-    } catch (e) { /* ignore */ }
-  }
+  ccUI = startCellCycleSection({
+    getRegions: () => regions,
+    getRegionSpec: id => { const r = regions.find(x => String(x.id) === String(id)); return r && r.spec ? r.spec : null; }
+  });
   attachDragRotate($('#snapCanvas'), playerRot, () => playerIs3D && !regionMode, () => { if (currentFrame) drawSnapshot(currentFrame); });
   loadFrame(0).then(ok => {
     if (ok && playerGenToken === playerRenderGeneration) prefetchRange(1, Math.min(14, steps.length - 1));

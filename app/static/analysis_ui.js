@@ -440,6 +440,13 @@
     if (!card) return null;
     const statusEl = $('#ccStatus');
     const body = $('#ccBody');
+    const bulkMode = String((meta && meta.kind) || '').toLowerCase() === 'bulk' || (meta && meta.has_snapshots === false);
+    if (bulkMode) {
+      const regSel = $('#ccRegion');
+      if (regSel && regSel.closest) { const regField = regSel.closest('.field'); if (regField) regField.classList.add('hidden-section'); }
+      const cmpRegField = card.querySelector('.cc-cmp-regions-field');
+      if (cmpRegField) cmpRegField.classList.add('hidden-section');
+    }
     let storedHeatSize = null;
     try {
       const rawSize = localStorage.getItem('bcellapp.ccHeatSize');
@@ -750,9 +757,15 @@
         const windowCount = new Set(metas.map(m => m.windowLabel)).size;
         const totalCells = entries.reduce((sum, e) => sum + (e.cells || []).length, 0);
         const complete = entries.reduce((sum, e) => sum + (e.cells || []).filter(c => c.complete === true).length, 0);
-        noteEl.textContent = regionCount + ' region' + (regionCount === 1 ? '' : 's') + ' × ' + windowCount + ' time window' + (windowCount === 1 ? '' : 's') +
-          ' = ' + entries.length + ' group' + (entries.length === 1 ? '' : 's') + ' · ' + totalCells + ' cell entries (' + complete + ' complete cycles)' +
-          ' · phases are clipped to each time window and region membership is evaluated within that window.';
+        if (bulkMode) {
+          noteEl.textContent = windowCount + ' time window' + (windowCount === 1 ? '' : 's') +
+            ' = ' + entries.length + ' group' + (entries.length === 1 ? '' : 's') + ' · ' + totalCells + ' cell entries (' + complete + ' complete cycles)' +
+            ' · whole population (bulk run); phases are clipped to each time window.';
+        } else {
+          noteEl.textContent = regionCount + ' region' + (regionCount === 1 ? '' : 's') + ' × ' + windowCount + ' time window' + (windowCount === 1 ? '' : 's') +
+            ' = ' + entries.length + ' group' + (entries.length === 1 ? '' : 's') + ' · ' + totalCells + ' cell entries (' + complete + ' complete cycles)' +
+            ' · phases are clipped to each time window and region membership is evaluated within that window.';
+        }
       }
       const tableEl = $('#ccCmpTableWrap');
       if (tableEl) {
@@ -762,7 +775,7 @@
           const meta = metaByKey.get(String(e.key)) || {};
           const cells = e.cells || [];
           const totalVals = timed.map(c => Number(c.cycle_h)).filter(v => Number.isFinite(v) && v >= 0);
-          const regLabel = meta.regionLabel || (e.region_applied ? 'Selected region' : 'Whole field');
+          const regLabel = meta.regionLabel || (e.region_applied ? 'Selected region' : (bulkMode ? 'Whole population' : 'Whole field'));
           const tf = e.timeframe || {};
           const winLabel = meta.windowLabel || (tf.from_h !== undefined ? cmpHourLabel(tf.from_h) + '–' + cmpHourLabel(tf.to_h) + ' h' : '');
           html += '<tr><td><strong>' + esc(regLabel) + '</strong></td><td>' + esc(winLabel) + '</td>' +
