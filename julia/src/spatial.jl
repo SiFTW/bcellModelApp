@@ -835,10 +835,34 @@ function _finite_mean_sd(vals)
     return (mean(fv), length(fv) > 1 ? std(fv) : 0.0)
 end
 
+function _write_population_stats(step_num, t_h, cells, births, deaths_mito, deaths_other, suppressed)
+    alive_now = [c for c in cells if c.alive]
+    means = Float64[]; sds = Float64[]
+    for k in KEY_SPECIES
+        j = kidx(k)
+        mn, sdv = _finite_mean_sd([c.y[j] for c in alive_now])
+        push!(means, mn); push!(sds, sdv)
+    end
+    gmax = isempty(alive_now) ? 0 : maximum(c.gen for c in alive_now)
+    println(summ_io, "$t_h,$(length(alive_now)),$gmax,$births,$deaths_mito,$deaths_other,$suppressed," *
+        join(means, ",") * "," * join(sds, ",") * ",$(length(stromal))")
+    all_means = Float64[]; all_sds = Float64[]
+    for j in 1:length(syms)
+        mn, sdv = _finite_mean_sd([c.y[j] for c in alive_now])
+        push!(all_means, mn); push!(all_sds, sdv)
+    end
+    println(species_io, "$t_h," * join(all_means, ",") * "," * join(all_sds, ","))
+    return alive_now
+end
+
 # ---------------- macro-step loop ----------------
 nsteps = round(Int, DURATION_H * 60 / DT_MIN)
 step0 = round(Int, START_H * 60 / DT_MIN)
-START_H == 0.0 && write_snapshot(0, 0.0, cells, stromal)
+if START_H == 0.0
+    write_snapshot(0, 0.0, cells, stromal)
+    _write_population_stats(0, 0.0, cells, 0, 0, 0, 0)
+    flush(summ_io); flush(species_io); flush(snap_io)
+end
 header_done = false
 treat_done = Ref(TREAT_START_MIN == 0.0 || START_H * 60 > TREAT_START_MIN)  # chunk starting exactly at TREAT_START must still apply mods on its first step
 for step in (step0 + 1):nsteps
@@ -996,22 +1020,7 @@ for step in (step0 + 1):nsteps
     append!(cells, newcells)
     relax!(cells, stromal, PITCH, DOMAIN_UM / 2)
     # summary for this step (finite entries only per species)
-    alive_now = [c for c in cells if c.alive]
-    means = Float64[]; sds = Float64[]
-    for k in KEY_SPECIES
-        j = kidx(k)
-        mn, sdv = _finite_mean_sd([c.y[j] for c in alive_now])
-        push!(means, mn); push!(sds, sdv)
-    end
-    gmax = isempty(alive_now) ? 0 : maximum(c.gen for c in alive_now)
-    println(summ_io, "$(step*DT_MIN/60),$(length(alive_now)),$gmax,$births,$deaths_mito,$deaths_other,$suppressed," *
-        join(means, ",") * "," * join(sds, ",") * ",$(length(stromal))")
-    all_means = Float64[]; all_sds = Float64[]
-    for j in 1:length(syms)
-        mn, sdv = _finite_mean_sd([c.y[j] for c in alive_now])
-        push!(all_means, mn); push!(all_sds, sdv)
-    end
-    println(species_io, "$(step*DT_MIN/60)," * join(all_means, ",") * "," * join(all_sds, ","))
+    alive_now = _write_population_stats(step, step * DT_MIN / 60, cells, births, deaths_mito, deaths_other, suppressed)
     flush(species_io)
     if get(ENV, "SPATIAL_NO_RECORD", "0") != "1"  # diagnostic toggle: skip snapshot/summary IO
         flush(snap_io); flush(summ_io); flush(ev_io)

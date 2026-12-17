@@ -204,6 +204,179 @@ def _series_has_nonfinite(summary_path):
     return False
 
 
+def ensure_spatial_t0_from_snapshots(snap_path, summary_path, species_path,
+                                     out_summary_path, out_species_path):
+    """Prepend a t=0 row computed from snapshots when the spatial summary lacks it.
+
+    Older spatial engine outputs start summary.csv / species_series.csv at t=1 h
+    while snapshots.csv contains the initial t=0 population. Returns True if a
+    t=0 row was inserted.
+    """
+    with open(summary_path, newline="") as f:
+        sr = csv.DictReader(f)
+        summary_fields = list(sr.fieldnames or [])
+        summary_rows = list(sr)
+    with open(species_path, newline="") as f:
+        spr = csv.DictReader(f)
+        species_fields = list(spr.fieldnames or [])
+        species_rows = list(spr)
+    def has_t0(rows):
+        for r in rows:
+            try:
+                if abs(float(r.get("time_h", ""))) < 1e-9:
+                    return True
+            except (TypeError, ValueError):
+                pass
+        return False
+    if has_t0(summary_rows) and has_t0(species_rows):
+        return False
+    if "time_h" in species_fields:
+        species_names = [c[5:] for c in species_fields if c.startswith("mean_")]
+    else:
+        species_names = [c[5:] for c in summary_fields if c.startswith("mean_")]
+        species_fields = ["time_h"] + ["mean_" + n for n in species_names] + ["sd_" + n for n in species_names]
+    n_species = len(species_names)
+    counts = [0] * n_species
+    means = [0.0] * n_species
+    m2 = [0.0] * n_species
+    tumour_count = 0
+    stromal_count = 0
+    gmax = 0
+    saw_t0 = False
+    with open(snap_path, newline="") as f:
+        rr = csv.reader(f)
+        header = next(rr, None)
+        if not header:
+            return False
+        try:
+            ti = header.index("time_h")
+            typi = header.index("type")
+        except ValueError:
+            return False
+        geni = header.index("gen") if "gen" in header else -1
+        sidx = [header.index(n) if n in header else -1 for n in species_names]
+        for row in rr:
+            if len(row) <= max(ti, typi):
+                continue
+            try:
+                tf = float(row[ti])
+            except (TypeError, ValueError):
+                continue
+            if abs(tf) > 1e-9:
+                if saw_t0:
+                    break
+                continue
+            saw_t0 = True
+            typ = row[typi]
+            if typ == "tumour":
+                tumour_count += 1
+                if geni >= 0:
+                    try:
+                        gmax = max(gmax, int(float(row[geni])))
+                    except (TypeError, ValueError):
+                        pass
+                for k in range(n_species):
+                    ci = sidx[k]
+                    if ci < 0 or ci >= len(row):
+                        continue
+                    v = row[ci]
+                    if v == "" or v == "NaN" or v == "nan" or v == "Inf" or v == "-Inf":
+                        continue
+                    try:
+                        x = float(v)
+                    except (TypeError, ValueError):
+                        continue
+                    if not math.isfinite(x):
+                        continue
+                    c = counts[k] + 1
+                    delta = x - means[k]
+                    means[k] += delta / c
+                    m2[k] += delta * (x - means[k])
+                    counts[k] = c
+            elif typ:
+                stromal_count += 1
+    if not saw_t0 or tumour_count == 0:
+        return False
+    mus = [0.0] * n_species
+    sds = [0.0] * n_species
+    for k in range(n_species):
+        c = counts[k]
+        if c > 0:
+            mus[k] = means[k]
+            if c > 1:
+                var = m2[k] / (c - 1)
+                sds[k] = math.sqrt(var) if var > 0.0 else 0.0
+        else:
+            mus[k] = float("nan")
+            sds[k] = float("nan")
+    base = {field: "" for field in summary_fields}
+    base["time_h"] = "0.0"
+    for field in ("n_tumour", "n_genmax", "births", "deaths_mito", "deaths_other", "suppressed_div", "n_stromal"):
+        if field in base:
+            if field == "n_tumour":
+                base[field] = str(tumour_count)
+            elif field == "n_genmax":
+                base[field] = str(gmax or 1)
+            elif field == "n_stromal":
+                base[field] = str(stromal_count)
+            else:
+                base[field] = "0"
+    for k, name in enumerate(species_names):
+        mc = "mean_" + name
+        sc = "sd_" + name
+        if mc in base:
+            base[mc] = _fmt_num(mus[k])
+        if sc in base:
+            base[sc] = _fmt_num(sds[k])
+    tmp_sum = out_summary_path + ".tmp"
+    with open(tmp_sum, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=summary_fields)
+        w.writeheader()
+        w.writerow(base)
+        for r in summary_rows:
+            w.writerow(r)
+    os.replace(tmp_sum, out_summary_path)
+    t0_sp = {}
+    if "time_h" in species_fields:
+        t0_sp["time_h"] = "0.0"
+        for k, name in enumerate(species_names):
+            if ("mean_" + name) in species_fields:
+                t0_sp["mean_" + name] = _fmt_num(mus[k])
+            if ("sd_" + name) in species_fields:
+                t0_sp["sd_" + name] = _fmt_num(sds[k])
+        tmp_sp = out_species_path + ".tmp"
+        with open(tmp_sp, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=species_fields)
+            w.writeheader()
+            w.writerow(t0_sp)
+            for r in species_rows:
+                w.writerow(r)
+    else:
+        tmp_sp = out_species_path + ".tmp"
+        with open(tmp_sp, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(species_fields)
+            row = []
+            for c in species_fields:
+                if c == "time_h":
+                    row.append("0.0")
+                elif c.startswith("mean_"):
+                    nm = c[5:]
+                    k = species_names.index(nm) if nm in species_names else -1
+                    row.append(_fmt_num(mus[k]) if k >= 0 else "")
+                elif c.startswith("sd_"):
+                    nm = c[3:]
+                    k = species_names.index(nm) if nm in species_names else -1
+                    row.append(_fmt_num(sds[k]) if k >= 0 else "")
+                else:
+                    row.append("")
+            w.writerow(row)
+            for r in species_rows:
+                w.writerow([r.get(c, "") for c in species_fields])
+    os.replace(tmp_sp, out_species_path)
+    return True
+
+
 def recompute_spatial_stats_from_snapshots(snap_path, summary_path, species_path,
                                             out_summary_path, out_species_path):
     """Recompute spatial mean/SD per time point over finite entries only.
@@ -381,13 +554,36 @@ def import_spatial_run_dir(run_dir, screened, slug_override=None, title=None, me
     tmp_stats_dir = None
     try:
         snap_src = os.path.join(run_dir, "snapshots.csv")
-        if _series_has_nonfinite(summary) and os.path.isfile(snap_src) and os.path.isfile(species_use):
-            tmp_stats_dir = tempfile.mkdtemp(prefix="bcellapp-spatial-stats-")
-            out_sum = os.path.join(tmp_stats_dir, "summary.csv")
-            out_sp = os.path.join(tmp_stats_dir, "species_series.csv")
-            recompute_spatial_stats_from_snapshots(snap_src, summary, species_use, out_sum, out_sp)
-            summary_use = out_sum
-            species_use = out_sp
+        if os.path.isfile(snap_src):
+            if _series_has_nonfinite(summary) and os.path.isfile(species_use):
+                tmp_stats_dir = tempfile.mkdtemp(prefix="bcellapp-spatial-stats-")
+                out_sum = os.path.join(tmp_stats_dir, "summary.csv")
+                out_sp = os.path.join(tmp_stats_dir, "species_series.csv")
+                recompute_spatial_stats_from_snapshots(snap_src, summary, species_use, out_sum, out_sp)
+                summary_use = out_sum
+                species_use = out_sp
+            if os.path.isfile(species_use):
+                out_sum2 = os.path.join(tmp_stats_dir, "summary-t0.csv") if tmp_stats_dir else None
+                out_sp2 = os.path.join(tmp_stats_dir, "species-t0.csv") if tmp_stats_dir else None
+                if out_sum2 is None:
+                    # check cheaply whether t0 already exists; only create temp if missing
+                    with open(summary_use, newline="") as _f:
+                        _rd = csv.DictReader(_f)
+                        _peek = next(_rd, None)
+                        _has0 = False
+                        for _row in ([_peek] if _peek else []):
+                            try:
+                                _has0 = abs(float(_row.get("time_h", ""))) < 1e-9
+                            except (TypeError, ValueError):
+                                pass
+                    if not _has0:
+                        tmp_stats_dir = tempfile.mkdtemp(prefix="bcellapp-spatial-stats-")
+                        out_sum2 = os.path.join(tmp_stats_dir, "summary-t0.csv")
+                        out_sp2 = os.path.join(tmp_stats_dir, "species-t0.csv")
+                if out_sum2 is not None:
+                    if ensure_spatial_t0_from_snapshots(snap_src, summary_use, species_use, out_sum2, out_sp2):
+                        summary_use = out_sum2
+                        species_use = out_sp2
     except Exception:
         summary_use = summary
         species_use = os.path.join(run_dir, "species_series.csv")

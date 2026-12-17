@@ -518,6 +518,44 @@ function repSdColumnFor(varName, columns) {
   const cand = 'rep_sd_' + String(varName || '');
   return Array.isArray(columns) && columns.indexOf(cand) !== -1 ? cand : null;
 }
+function seriesDisplayBase(varName) {
+  const s = String(varName === null || varName === undefined ? '' : varName);
+  let m = /^mean_(.+)$/.exec(s);
+  if (m) return m[1];
+  m = /^sd_(.+)$/.exec(s);
+  if (m) return m[1];
+  m = /^rep_sd_mean_(.+)$/.exec(s);
+  if (m) return m[1];
+  return s;
+}
+function seriesFriendlyLabel(varName, hasSd) {
+  const s = String(varName === null || varName === undefined ? '' : varName);
+  const m = /^mean_(.+)$/.exec(s);
+  if (m) return m[1] + (hasSd ? ' (mean ± SD)' : ' (mean)');
+  return seriesDisplayBase(s);
+}
+function resolveSeriesVarName(text, vars, columns) {
+  const list = (Array.isArray(vars) && vars.length ? vars : (columns || []).filter(c => c !== 'time_h' && c !== 'time'))
+    .map(v => String(v));
+  const raw = String(text === null || text === undefined ? '' : text).trim();
+  if (!raw || !list.length) return null;
+  if (list.indexOf(raw) !== -1) return raw;
+  const low = raw.toLowerCase();
+  let hit = list.find(v => v.toLowerCase() === low);
+  if (hit) return hit;
+  const strip = v => String(v || '').toLowerCase().replace(/\s+/g, '');
+  const fq = strip(raw);
+  hit = list.find(v => strip(seriesFriendlyLabel(v, true)) === fq ||
+                      strip(seriesFriendlyLabel(v, false)) === fq ||
+                      strip(seriesDisplayBase(v)) === fq);
+  if (hit) return hit;
+  const matches = list.filter(v => {
+    const base = strip(seriesDisplayBase(v));
+    const friendly = strip(seriesFriendlyLabel(v, true));
+    return base.indexOf(fq) !== -1 || friendly.indexOf(fq) !== -1 || v.toLowerCase().indexOf(low) !== -1;
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
 function chosenErrorColumn(varName, columns, mode, replicates) {
   const cell = sdColumnFor(varName, columns);
   const rep = repSdColumnFor(varName, columns);
@@ -5004,7 +5042,7 @@ async function renderRun(app, slug) {
     '<div id="runStatus" class="status-box" style="display:none"></div>' +
     '<section class="card"><h2>Metadata</h2><div id="metaTable"><p class="muted">Loading metadata…</p></div></section>' +
     '<section class="card"><h2>Time series</h2>' +
-      '<div class="toolbar"><label class="field"><span class="lbl">Variable</span><select id="varSelect"></select></label>' +
+      '<div class="toolbar"><label class="field" for="varSelect"><span class="lbl">Variable</span><input type="text" id="varSelect" list="varSelectOptions" autocomplete="off" spellcheck="false" placeholder="Type to search, e.g. RelA" aria-label="Variable (autocomplete)" style="min-width:260px"><datalist id="varSelectOptions"></datalist></label>' +
       '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="logToggle"> Log scale (y)</label>' +
       '<label class="field hidden-section" id="runErrWrap" title="Choose whether shaded error bands show SD across replicate runs or SD across individual cells (when available)."><span class="lbl">Error region</span><select id="runErrMode"><option value="replicate">Replicates</option><option value="cell">Cells</option></select></label>' +
       '<label class="inline-check hidden-section" id="runTreatLineWrap" title="Overlay the treatment start time as a dashed vertical line on the plot"><input type="checkbox" id="runTreatLine"> Treatment start</label>' +
@@ -5287,14 +5325,21 @@ async function renderRun(app, slug) {
     if (!vars.length) vars = columns.filter(c => c !== 'time_h' && c !== 'time');
     vars = seriesVarPairs(vars);
     const sel = $('#varSelect');
-    sel.innerHTML = vars.map(v => '<option value="' + esc(v) + '">' + esc(v) + ((sdColumnFor(v, columns) || repSdColumnFor(v, columns)) ? ' (mean ± SD)' : '') + '</option>').join('');
-    if (vars.indexOf('n_tumour') !== -1) sel.value = 'n_tumour';
+    const varOptionsEl = $('#varSelectOptions');
+    const hasSdForVar = v => !!(sdColumnFor(v, columns) || repSdColumnFor(v, columns));
+    const varFriendly = v => seriesFriendlyLabel(v, hasSdForVar(v));
+    if (varOptionsEl) varOptionsEl.innerHTML = vars.map(v => '<option value="' + esc(varFriendly(v)) + '"></option>').join('');
+    if (vars.indexOf('n_tumour') !== -1) sel.value = varFriendly('n_tumour');
+    else if (vars.length) sel.value = varFriendly(vars[0]);
     const timeIdx = columns.indexOf('time_h') !== -1 ? columns.indexOf('time_h') : 0;
-    runExportState = { columns, rows, timeIdx, replicates: runReplicates };
+    runExportState = { columns, rows, timeIdx, replicates: runReplicates, vars };
     const errWrap = $('#runErrWrap');
     const errModeEl = $('#runErrMode');
     function drawSeries(hoverX) {
-      const v = sel.value;
+      const vInput = sel ? String(sel.value || '') : '';
+      const vResolved = resolveSeriesVarName(vInput, vars, columns);
+      const v = vResolved || vInput;
+      const varLabel = vResolved ? seriesFriendlyLabel(v, hasSdForVar(v)) : vInput;
       const vi = columns.indexOf(v);
       const cellSdName = sdColumnFor(v, columns);
       const repSdName = repSdColumnFor(v, columns);
@@ -5325,9 +5370,9 @@ async function renderRun(app, slug) {
           }
         });
       }
-      let noteTxt = vi === -1 ? 'Variable “' + v + '” is not present in this series.' :
-        (rows.length + ' time points · variable ' + v +
-          (sdi !== -1 ? ' · shaded band = ± SD ' + (sdKind === 'replicate' ? 'across ' + runReplicates + ' replicates' : 'across cells') + ' (' + sdName + ')' : '') +
+      let noteTxt = vi === -1 ? 'Variable “' + (varLabel || vInput) + '” is not present in this series.' :
+        (rows.length + ' time points · variable ' + varLabel +
+          (sdi !== -1 ? ' · shaded band = ± SD ' + (sdKind === 'replicate' ? 'across ' + runReplicates + ' replicates' : 'across cells') : '') +
           ' · ' + (runReplicates > 1 ? runReplicates + ' replicates' : 'single replicate'));
       if (nonFiniteCount) {
         noteTxt += ' · WARNING: ' + nonFiniteCount + ' non-finite (NaN) value' + (nonFiniteCount === 1 ? '' : 's') +
@@ -5344,7 +5389,7 @@ async function renderRun(app, slug) {
       const hv = (hoverX === null || hoverX === undefined || !Number.isFinite(Number(hoverX))) ? null : Number(hoverX);
       const mainSeries = { label: v, color: PALETTE[0], points: pts, visible: true };
       if (sdi !== -1 && bands.some(b => b)) mainSeries.band = bands;
-      const chartOpts = { xLabel: columns[timeIdx] || 'time_h', yLabel: v, logY: $('#logToggle').checked, hoverX: hv, vlines: runTreatmentVlines() };
+      const chartOpts = { xLabel: columns[timeIdx] || 'time_h', yLabel: seriesDisplayBase(v), logY: $('#logToggle').checked, hoverX: hv, vlines: runTreatmentVlines() };
       if (nonFiniteCount && Number.isFinite(firstRowT) && Number.isFinite(lastRowT)) {
         chartOpts.xMin = firstRowT;
         chartOpts.xMax = lastRowT;
@@ -5352,7 +5397,21 @@ async function renderRun(app, slug) {
       drawChart($('#seriesChart'), overlays.concat([mainSeries]), chartOpts);
     }
     runSeriesDraw = drawSeries;
-    sel.addEventListener('change', () => drawSeries(runHoverT));
+    function syncVarInput(canonical) {
+      const r = resolveSeriesVarName(sel.value, vars, columns);
+      if (r && canonical) sel.value = varFriendly(r);
+      drawSeries(runHoverT);
+    }
+    sel.addEventListener('change', () => syncVarInput(true));
+    sel.addEventListener('blur', () => syncVarInput(true));
+    sel.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); syncVarInput(true); sel.blur(); }
+    });
+    sel.addEventListener('input', () => {
+      const txt = String(sel.value || '').trim();
+      const r = resolveSeriesVarName(txt, vars, columns);
+      if (r && (txt === r || txt === varFriendly(r) || txt === seriesDisplayBase(r))) drawSeries(runHoverT);
+    });
     $('#logToggle').addEventListener('change', () => drawSeries(runHoverT));
     if (errModeEl) errModeEl.addEventListener('change', () => drawSeries(runHoverT));
     if (runGenShowSel) runGenShowSel.addEventListener('change', () => drawSeries(runHoverT));
@@ -5454,11 +5513,13 @@ async function renderRun(app, slug) {
     function runExportFail(msg) { setStatus(exportStatusEl || statusEl, msg, 'error'); }
     function currentRunExport() {
       const selEl = $('#varSelect');
-      const v = selEl ? selEl.value : '';
+      const rawText = selEl ? selEl.value : '';
       const state = runExportState;
       if (!state) return { error: 'No series data to export' };
+      const v = resolveSeriesVarName(rawText, state.vars || [], state.columns) || rawText;
+      const baseLabel = seriesDisplayBase(v);
       const vi = state.columns.indexOf(v);
-      if (vi === -1) return { error: 'Variable “' + v + '” is not present in this series.' };
+      if (vi === -1) return { error: 'Variable “' + rawText + '” is not present in this series.' };
       const errModeEl = $('#runErrMode');
       const sdName = chosenErrorColumn(v, state.columns, errModeEl ? errModeEl.value : 'replicate', state.replicates || 1);
       const sdi = sdName ? state.columns.indexOf(sdName) : -1;
@@ -5477,32 +5538,32 @@ async function renderRun(app, slug) {
       const ph = (chartCanvas && chartCanvas.clientHeight) || (chartCanvas && chartCanvas.height) || 360;
       const logToggleEl = $('#logToggle');
       const exportOpts = {
-        title: (meta.title || slug) + ' — ' + v,
+        title: (meta.title || slug) + ' — ' + baseLabel,
         xLabel: state.columns[state.timeIdx] || 'time_h',
-        yLabel: v,
+        yLabel: baseLabel,
         logY: logToggleEl ? !!logToggleEl.checked : false,
         width: Math.round(pw), height: Math.round(ph),
         pixelWidth: Math.round(pw), pixelHeight: Math.round(ph),
         legend: false, vlines: runTreatmentVlines()
       };
-      const filenameBase = sanitizeExportBase(slug) + '-' + sanitizeExportBase(v);
+      const filenameBase = sanitizeExportBase(slug) + '-' + sanitizeExportBase(baseLabel);
       const showGen = runGenShowSel ? runGenShowSel.value : 'off';
       let overlays = [];
       if (v === 'n_tumour' && showGen !== 'off' && runLineageData && runLineageData.nodes && runLineageData.nodes.length && pts.length) {
-        overlays = buildGenOverlaysFor(v, PALETTE[0], runLineageData, pts.map(p => p[0]), null, showGen, runLineageData.max_gen, 1);
+        overlays = buildGenOverlaysFor(baseLabel, PALETTE[0], runLineageData, pts.map(p => p[0]), null, showGen, runLineageData.max_gen, 1);
       }
-      const mainSeries = { label: v, color: PALETTE[0], points: pts, visible: true };
+      const mainSeries = { label: baseLabel, color: PALETTE[0], points: pts, visible: true };
       if (sdi !== -1 && bands.some(b => b)) mainSeries.band = bands;
       const seriesArr = overlays.map(o => ({ label: o.label, color: o.color, points: o.points, visible: true }))
         .concat([mainSeries]);
-      return { v, vi, pts, state, exportOpts, filenameBase, seriesArr, sdName };
+      return { v, baseLabel, vi, pts, state, exportOpts, filenameBase, seriesArr, sdName };
     }
     const csvBtn = $('#runExportCsv');
     if (csvBtn) csvBtn.addEventListener('click', () => {
       const ctx = currentRunExport();
       if (ctx.error) { runExportFail(ctx.error); return; }
       const sdIdx = ctx.sdName ? ctx.state.columns.indexOf(ctx.sdName) : -1;
-      const lines = ['time_h,' + csvEscape(ctx.v) + (sdIdx !== -1 ? ',' + csvEscape(ctx.sdName) : '')];
+      const lines = ['time_h,' + csvEscape(ctx.baseLabel) + (sdIdx !== -1 ? ',' + csvEscape(ctx.baseLabel + ' (SD)') : '')];
       ctx.state.rows.forEach(r => {
         const t = r[ctx.state.timeIdx];
         const val = r[ctx.vi];
@@ -7322,7 +7383,7 @@ async function renderCompare(app, query) {
     '</section>' +
     '<section class="card">' +
       '<div class="toolbar cmp-controls">' +
-        '<label class="field" for="cmpVar"><span class="lbl">Variable</span><select id="cmpVar"></select></label>' +
+        '<label class="field" for="cmpVar"><span class="lbl">Variable</span><input type="text" id="cmpVar" list="cmpVarOptions" autocomplete="off" spellcheck="false" placeholder="Type to search, e.g. RelA" aria-label="Variable (autocomplete)" style="min-width:260px"><datalist id="cmpVarOptions"></datalist></label>' +
         '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpLog"> Log scale (y)</label>' +
         '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpNorm"> Per 100 founders</label>' +
         '<label class="field hidden-section" id="cmpErrWrap" title="Choose replicate SD bands or individual-cell SD bands where available"><span class="lbl">Error region</span><select id="cmpErrMode"><option value="replicate">Replicates</option><option value="cell">Cells</option></select></label>' +
@@ -7394,6 +7455,7 @@ async function renderCompare(app, query) {
   const readoutEl = $('#cmpReadout');
   const canvasEl = $('#cmpChart');
   const varSel = $('#cmpVar');
+  const cmpVarOptionsEl = $('#cmpVarOptions');
   const logEl = $('#cmpLog');
   const normEl = $('#cmpNorm');
   const cmpTreatLineEl = $('#cmpTreatLine');
@@ -7518,6 +7580,42 @@ async function renderCompare(app, query) {
   let fetchSeq = 0;
   let varTimer = null;
   let hoverPoints = [];
+  let cmpVarVars = [];
+
+  function cmpVarHasSd(v) {
+    const m = /^mean_(.+)$/.exec(String(v || ''));
+    const candidates = [];
+    if (m) candidates.push('sd_' + m[1]);
+    candidates.push('sd_' + String(v || ''), 'rep_sd_' + String(v || ''));
+    return activeSlugs.some(slug => {
+      const meta = resultsBySlug.get(slug);
+      const sv = meta && Array.isArray(meta.series_vars) ? meta.series_vars.map(String) : [];
+      return candidates.some(c => c && sv.indexOf(c) !== -1);
+    });
+  }
+  function cmpVarFriendly(v) { return seriesFriendlyLabel(v, cmpVarHasSd(v)); }
+  function cmpCurrentVar() {
+    const text = varSel ? String(varSel.value || '') : '';
+    const r = resolveSeriesVarName(text, cmpVarVars, null);
+    return r || text.trim() || urlVar || 'n_tumour';
+  }
+  function syncCmpVarInput(canonical) {
+    if (!varSel) return;
+    const rawText = String(varSel.value || '').trim();
+    const r = resolveSeriesVarName(rawText, cmpVarVars, null);
+    if (!r) {
+      if (canonical && statusEl) setStatus(statusEl, 'Variable “' + rawText + '” is not available for the selected runs.', 'error');
+      return;
+    }
+    if (canonical) varSel.value = cmpVarFriendly(r);
+    updateTitle();
+    updateHash();
+    if (varTimer) clearTimeout(varTimer);
+    varTimer = setTimeout(() => {
+      varTimer = null;
+      if (activeSlugs.length) fetchAndDraw({ resetHidden: false });
+    }, 200);
+  }
 
   function getActiveSet() { return activeSetId ? (setsById.get(activeSetId) || null) : null; }
   function sameSlugSet(a, b) {
@@ -7537,7 +7635,7 @@ async function renderCompare(app, query) {
   }
   function updateTitle() {
     if (!titleEl) return;
-    const v = (varSel && varSel.value) || urlVar || 'n_tumour';
+    const v = cmpCurrentVar();
     const set = getActiveSet();
     const n = activeSlugs.length;
     let title = '';
@@ -7558,12 +7656,12 @@ async function renderCompare(app, query) {
         title = 'Cell number — selected runs (' + n + ')';
       }
     } else {
-      title = v + ' — ' + (set ? (set.label || set.titleLabel || (n + ' runs')) : (n + ' runs'));
+      title = seriesFriendlyLabel(v, cmpVarHasSd(v)) + ' — ' + (set ? (set.label || set.titleLabel || (n + ' runs')) : (n + ' runs'));
     }
     titleEl.textContent = title;
   }
   function updateHash() {
-    const v = varSel ? varSel.value : '';
+    const v = cmpCurrentVar();
     const parts = [];
     if (activeSlugs.length && activeSlugs.length <= 120) parts.push('runs=' + activeSlugs.map(enc).join(','));
     if (activeSetId) parts.push('set=' + enc(activeSetId).replace(/%3A/g, ':'));
@@ -7649,7 +7747,7 @@ async function renderCompare(app, query) {
     rebuildMatchList(new Set(set.slugs));
   }
   function rebuildVarOptions(preferred, preserveIfMissing) {
-    let pref = preferred || (varSel && varSel.value) || urlVar || 'n_tumour';
+    let pref = preferred || cmpCurrentVar() || urlVar || 'n_tumour';
     const union = [];
     const pushVar = v => {
       const value = String(v === null || v === undefined ? '' : v);
@@ -7671,7 +7769,9 @@ async function renderCompare(app, query) {
     const paired = seriesVarPairs(union);
     union.length = 0;
     paired.forEach(v => union.push(v));
-    if (/^sd_/.test(pref) && union.indexOf('mean_' + pref.slice(3)) !== -1) pref = 'mean_' + pref.slice(3);
+    const prefResolved = resolveSeriesVarName(pref, union, null);
+    if (prefResolved) pref = prefResolved;
+    else if (/^sd_/.test(pref) && union.indexOf('mean_' + pref.slice(3)) !== -1) pref = 'mean_' + pref.slice(3);
     let common = [];
     if (activeSlugs.length) {
       const metas = activeSlugs.map(slug => resultsBySlug.get(slug)).filter(Boolean);
@@ -7689,19 +7789,9 @@ async function renderCompare(app, query) {
     else chosen = pref || 'n_tumour';
     if (union.indexOf(chosen) === -1) union.push(chosen);
     if (!union.length) union.push(chosen);
-    const hasSdFor = v => {
-      const m = /^mean_(.+)$/.exec(String(v || ''));
-      const candidates = [];
-      if (m) candidates.push('sd_' + m[1]);
-      candidates.push('sd_' + String(v || ''), 'rep_sd_' + String(v || ''));
-      return activeSlugs.some(slug => {
-        const meta = resultsBySlug.get(slug);
-        const sv = meta && Array.isArray(meta.series_vars) ? meta.series_vars.map(String) : [];
-        return candidates.some(c => c && sv.indexOf(c) !== -1);
-      });
-    };
-    varSel.innerHTML = union.map(v => '<option value="' + esc(v) + '">' + esc(v) + (hasSdFor(v) ? ' (mean ± SD)' : '') + '</option>').join('');
-    varSel.value = chosen;
+    cmpVarVars = union.slice();
+    if (cmpVarOptionsEl) cmpVarOptionsEl.innerHTML = union.map(v => '<option value="' + esc(cmpVarFriendly(v)) + '"></option>').join('');
+    varSel.value = cmpVarFriendly(chosen);
     updateTitle();
   }
   function renderLegend() {
@@ -7744,7 +7834,7 @@ async function renderCompare(app, query) {
     return null;
   }
   function updateCompareErrorControls() {
-    const v = (varSel && varSel.value) || urlVar || 'n_tumour';
+    const v = cmpCurrentVar();
     const repAvail = seriesRaw.some(s => replicateCount(s) > 1 && Array.isArray(s.rep_sd_points) && s.rep_sd_points.length);
     const cellAvail = seriesRaw.some(s => Array.isArray(s.sd_points) && s.sd_points.length);
     const show = repAvail && cellAvail;
@@ -7757,7 +7847,7 @@ async function renderCompare(app, query) {
   }
   function drawCompare(hoverX) {
     const errCtx = updateCompareErrorControls();
-    const v = (varSel && varSel.value) || urlVar || 'n_tumour';
+    const v = cmpCurrentVar();
     const normalize = normEl.checked;
     const chartSeries = seriesRaw.map(s => {
       const factor = normalize && Number(s.n_founders) > 0 ? 100 / Number(s.n_founders) : 1;
@@ -7785,7 +7875,7 @@ async function renderCompare(app, query) {
     }
     drawChart(canvasEl, genOverlays.concat(chartSeries), {
       xLabel: 'time_h',
-      yLabel: v + (normalize ? ' (per 100 founders)' : ''),
+      yLabel: seriesDisplayBase(v) + (normalize ? ' (per 100 founders)' : ''),
       hoverX: (hoverX === undefined ? null : hoverX),
       logY: logEl.checked,
       vlines: compareTreatmentVlines()
@@ -7803,7 +7893,8 @@ async function renderCompare(app, query) {
     });
   }
   function compareExportContext() {
-    const v = (varSel && varSel.value) || urlVar || 'n_tumour';
+    const v = cmpCurrentVar();
+    const baseLabel = seriesDisplayBase(v);
     const normalize = normEl.checked;
     const vis = visibleCompareSeries();
     const showGen = genShowSel ? genShowSel.value : 'off';
@@ -7822,14 +7913,14 @@ async function renderCompare(app, query) {
     const exportOpts = {
       title: titleEl ? titleEl.textContent : '',
       xLabel: 'time_h',
-      yLabel: v + (normalize ? ' (per 100 founders)' : ''),
+      yLabel: baseLabel + (normalize ? ' (per 100 founders)' : ''),
       logY: logEl.checked,
       width: 1100, height: 520,
       pixelWidth: Math.round(pw), pixelHeight: Math.round(ph),
       legend: (genOverlays.length + vis.length) > 1,
       vlines: compareTreatmentVlines()
     };
-    const filenameBase = sanitizeExportBase('compare-' + v + (normalize ? '-per100' : ''));
+    const filenameBase = sanitizeExportBase('compare-' + baseLabel + (normalize ? '-per100' : ''));
     const errModeNow = (cmpErrModeEl && cmpErrModeEl.value === 'cell') ? 'cell' : 'replicate';
     const visEntries = vis.map(s => {
       const factor = normalize && Number(s.n_founders) > 0 ? 100 / Number(s.n_founders) : 1;
@@ -7842,7 +7933,7 @@ async function renderCompare(app, query) {
     const exportArr = genOverlays.map(o => ({ label: o.label, color: o.color, points: o.points, visible: true }))
       .concat(visEntries);
     return {
-      v, normalize, vis, exportOpts, filenameBase,
+      v, baseLabel, normalize, vis, exportOpts, filenameBase,
       seriesArr: exportArr
     };
   }
@@ -7857,10 +7948,10 @@ async function renderCompare(app, query) {
       return;
     }
     if (opts.resetHidden) hiddenSlugs.clear();
-    const v = (varSel && varSel.value) || 'n_tumour';
+    const v = cmpCurrentVar() || 'n_tumour';
     const cacheKey = activeSlugs.slice().sort().join(',') + '|' + v;
     const seq = ++fetchSeq;
-    setStatus(statusEl, 'Loading ' + v + ' for ' + activeSlugs.length + ' runs…', 'info');
+    setStatus(statusEl, 'Loading ' + seriesFriendlyLabel(v, cmpVarHasSd(v)) + ' for ' + activeSlugs.length + ' runs…', 'info');
     let data = null;
     if (compareCache.has(cacheKey)) {
       data = compareCache.get(cacheKey);
@@ -7986,15 +8077,18 @@ async function renderCompare(app, query) {
     syncCompareLineage();
     syncCompareCellCycle();
   });
-  varSel.addEventListener('change', () => {
-    updateTitle();
-    updateHash();
-    if (varTimer) clearTimeout(varTimer);
-    varTimer = setTimeout(() => {
-      varTimer = null;
-      if (activeSlugs.length) fetchAndDraw({ resetHidden: false });
-    }, 200);
-  });
+  if (varSel) {
+    varSel.addEventListener('change', () => syncCmpVarInput(true));
+    varSel.addEventListener('blur', () => syncCmpVarInput(true));
+    varSel.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); syncCmpVarInput(true); varSel.blur(); }
+    });
+    varSel.addEventListener('input', () => {
+      const txt = String(varSel.value || '').trim();
+      const r = resolveSeriesVarName(txt, cmpVarVars, null);
+      if (r && (txt === r || txt === cmpVarFriendly(r) || txt === seriesDisplayBase(r))) syncCmpVarInput(false);
+    });
+  }
   const redrawOnly = () => { updateHash(); drawCompare(null); };
   logEl.addEventListener('change', redrawOnly);
   normEl.addEventListener('change', redrawOnly);
@@ -8040,7 +8134,7 @@ async function renderCompare(app, query) {
     const cellSdName = /^mean_(.+)$/.test(ctx.v) ? ('sd_' + ctx.v.slice(5)) : ('sd_' + ctx.v);
     const sdName = useRepSd ? ('rep_sd_' + ctx.v) : (useCellSd ? cellSdName : '');
     const useSd = !!sdName;
-    const lines = ['series_slug,series_label,time_h,' + csvEscape(ctx.v) + (useSd ? ',' + csvEscape(sdName) : '')];
+    const lines = ['series_slug,series_label,time_h,' + csvEscape(ctx.baseLabel) + (useSd ? ',' + csvEscape(ctx.baseLabel + ' (SD)') : '')];
     ctx.vis.forEach(s => {
       const srcSd = useRepSd ? s.rep_sd_points : s.sd_points;
       s.points.forEach((p, i) => {
@@ -8053,7 +8147,7 @@ async function renderCompare(app, query) {
         lines.push(line);
       });
     });
-    const filename = 'compare-' + sanitizeExportBase(ctx.v) + (ctx.normalize ? '-per100' : '') + '.csv';
+    const filename = 'compare-' + sanitizeExportBase(ctx.baseLabel) + (ctx.normalize ? '-per100' : '') + '.csv';
     downloadBlob(new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' }), filename);
     setStatus(statusEl, 'Exported CSV: ' + filename, 'success');
   });
