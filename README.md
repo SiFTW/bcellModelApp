@@ -60,6 +60,13 @@ package (TLR + BCR + NFκB-new + cellCycle + apoptosis-new + differentiation
 unstimulated lineage shows sustained proliferation — ≥4 divisions or
 generation ≥4 within 144 h — not for a single division).
 
+## Analysis and model-diagram features
+
+- **Cell-cycle analysis (spatial/agent-based results):** new spatial runs automatically record the cell-cycle markers `Cdh1, cycA, cycB, cycE, Mass` in every snapshot. The run detail page derives individual cell-cycle phase timings using the `Get_CC_transitions` switching-point logic (G1/S, S/G2, G2/M, M) and shows box plots, violin plots, stacked phase bars, a virtual-PI histogram with time slider, and a cell-by-time phase heat map, with population/founder/single-cell filtering and CSV/PNG/TIFF/SVG/Julia-notebook exports. Backend: `cellcycle.py`, `GET /api/runs/<slug>/cellcycle`. Existing older spatial results without those snapshot columns show a clear unavailable notice; rerun to analyse them.
+- **Notebook-detected predefined analyses:** importing a notebook also detects the plots/graphs produced in the sheet (cell counts, plotted species mean ± SD, lineage, custom plots) via `notebook_analyses.py`. The imported model/manifest and submitted job spec carry these definitions; required species are automatically added to stored species; the same analyses are rendered on the result page, and can be exported as CSV/PNG/TIFF/SVG or a Julia notebook. Reproduction packages include a self-contained `analysis.ipynb`.
+- **Interactive SBGN model diagram/editor:** `GET /api/models/<id>/graph` and `/graph/module/<module>` expose connected-module overviews (arrows, input-curve entries, fate/checkpoint species) and per-module SBGN-style reaction maps. Click any species node, reaction square or arrow to inspect the reaction CSV row, kinetic-law definition and parameter rows; in Edit mode these can be changed, new reactions/parameters added with text autocomplete inputs, callbacks viewed/edited, and the adjusted model saved as a new named model using draft endpoints (`/api/models/<id>/drafts`, `/api/drafts/<id>/edit`, `/api/drafts/<id>/save`). The same diagram appears on result pages; clicking a species node plots its mean ± SD time course from the result series.
+- **Julia notebook export:** `GET /api/runs/<slug>/analysis_notebook.ipynb` returns a self-contained Julia notebook (embedded data under `data/`) recreating the run overview, detected analyses and cell-cycle plots.
+
 ## Run it
 
 ```bash
@@ -93,7 +100,10 @@ Julia jobs need the project in `julia/` (Julia 1.13.5):
 | Path | What |
 |---|---|
 | `server.py` | stdlib HTTP server + JSON API + job queue/progress/guardrails |
-| `app/static/` | frontend (`index.html`, `style.css`, `app.js`; vanilla JS/canvas, works offline) |
+| `cellcycle.py` | spatial snapshot cell-cycle phase analysis (Get_CC_transitions logic) |
+| `notebook_analyses.py` | notebook plotting/analysis detection + Julia analysis notebook export |
+| `model_graph.py` | SBGN model graph builder + reaction/rate-law/parameter/callback editing helpers |
+| `app/static/` | frontend (`index.html`, `style.css`, `app.js`, `analysis_ui.js`, `model_graph_ui.js`, `overnight.css`; vanilla JS/canvas, works offline) |
 | `importer.py` | imports bulk-sheet and spatial outputs into `data/results/<slug>/` |
 | `tools/import_results.py` | CLI wrapper for the importer |
 | `tools/supervise_reruns.sh` | resume-aware supervisor: screened sheet reruns (divCV 0.072 + 0, all conditions) then screened spatial reruns; logs to `logs/STATUS.txt` |

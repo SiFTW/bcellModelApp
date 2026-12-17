@@ -2836,7 +2836,7 @@ async function renderHome(app, query) {
   if (addMutationBtn) addMutationBtn.addEventListener('click', () => addMutationRow('', 1));
 
   /* --- notebook-sheet model import --- */
-  const importState = { analysis: null, content: '', notebookName: '', resolvedModelId: null, applied: false, busy: false, autoJobName: '', uncombined: null, fileMode: 'modules' };
+  const importState = { analysis: null, content: '', notebookName: '', resolvedModelId: null, applied: false, busy: false, autoJobName: '', uncombined: null, fileMode: 'modules', analyses: [] };
   const importPanel = $('#importModelPanel');
   const importToggle = $('#importModelToggle');
   if (importToggle && importPanel) {
@@ -2899,6 +2899,11 @@ async function renderHome(app, query) {
     (cbs.extra_deaths || []).forEach(d => cbBits.push('Additional cell death ' + d.name + ' (condition' + d.name + ' → affect' + d.name + '!)'));
     html += '<p style="font-size:13px;margin:4px 0"><strong>Callbacks:</strong> ' + (cbBits.length ? esc(cbBits.join('; ')) + ' — imported and linked to cell division / cell death' : 'none detected') + '</p>' +
       '<p style="font-size:13px;margin:4px 0"><strong>Conditions:</strong> ' + (conds.length ? conds.length + ' active condition' + (conds.length === 1 ? '' : 's') + ' detected' : 'none active') + '</p>';
+    const anList = Array.isArray(a.analyses) ? a.analyses : [];
+    if (anList.length) {
+      const anTitles = anList.map(x => x.title || x.display_name || x.species || x.type || 'analysis');
+      html += '<p style="font-size:13px;margin:4px 0"><strong>Detected analyses (' + anList.length + '):</strong> ' + esc(anTitles.join('; ')) + ' — these plots will be generated automatically and shown with results.</p>';
+    }
     if (conds.length) {
       html += '<label class="field" style="max-width:560px;margin-top:8px"><span class="lbl">Condition to load into the run builder</span><select id="importConditionSelect">' +
         conds.map((c, i) => '<option value="' + i + '">' + esc(c.name) + ' (' + ((c.mutations || []).length) + ' mutation' + (((c.mutations || []).length) === 1 ? '' : 's') + ')</option>').join('') +
@@ -3021,6 +3026,9 @@ async function renderHome(app, query) {
     $('#importNameWrap').classList.add('hidden-section');
     await refreshModelSelector(modelId, modelName, manifest || {});
     importState.resolvedModelId = String(modelId || '');
+    importState.analyses = (manifest && Array.isArray(manifest.sheet_analyses) && manifest.sheet_analyses.length)
+      ? manifest.sheet_analyses.slice()
+      : (importState.analysis && Array.isArray(importState.analysis.analyses) ? importState.analysis.analyses.slice() : []);
     const condSel = $('#importConditionSelect');
     const idx = condSel ? parseInt(condSel.value, 10) : 0;
     applyImportedSheet(Number.isFinite(idx) ? idx : 0);
@@ -3763,6 +3771,9 @@ async function renderHome(app, query) {
         treatment: { name: $('#treatName').value.trim(), start_h: num($('#treatStart').value, 0), targets },
         arrangement
       };
+      if (importState.analyses && importState.analyses.length && importState.resolvedModelId === modelId) {
+        payload.sheet_analyses = importState.analyses;
+      }
       if ($('#storeAllSpecies') && $('#storeAllSpecies').checked) payload.store_all_species = true;
       else payload.store_species = allSpecies.length ? allSpecies.filter(n => selectedSpecies.has(n)) : Array.from(selectedSpecies);
       btn.disabled = true;
@@ -4087,6 +4098,51 @@ async function renderRun(app, slug) {
       '<div id="runExportStatus" class="status-box" style="display:none"></div>' +
       '<canvas id="seriesChart" class="main-chart" width="980" height="360"></canvas>' +
       '<div id="seriesNote" class="chart-note"></div></section>' +
+    '<section class="card hidden-section" id="autoAnalysesCard"><h2>Predefined analyses <span id="aaNote" class="muted" style="font-size:13px;font-weight:400"></span></h2>' +
+      '<div id="aaStatus" class="status-box" style="display:none"></div>' +
+      '<div id="aaBody" class="hidden-section"><div id="aaList" class="aa-list"></div>' +
+      '<div class="btn-row"><a class="btn" id="aaNotebookLink" href="/api/runs/' + enc(slug) + '/analysis_notebook.ipynb?include=analyses" download>Export analysis notebook (.ipynb)</a></div></div></section>' +
+    '<section class="card hidden-section" id="cellCycleCard"><h2>Cell cycle analysis <span class="muted" style="font-size:13px;font-weight:400">phases by Get_CC_transitions switching points</span></h2>' +
+      '<div id="ccStatus" class="status-box" style="display:none"></div>' +
+      '<div id="ccBody" class="hidden-section">' +
+        '<div class="toolbar cc-controls">' +
+          '<label class="field"><span class="lbl">Population filter</span><select id="ccFounder"><option value="all">All founders</option></select></label>' +
+          '<label class="field"><span class="lbl">Individual cell</span><select id="ccCell"><option value="all">All cells</option></select></label>' +
+          '<span id="ccSubsetInfo" class="muted"></span>' +
+          '<div class="btn-row" style="margin:0"><button type="button" class="small" data-cc-export="csv" data-fmt="csv">Export data (CSV)</button>' +
+            '<a class="btn small" href="/api/runs/' + enc(slug) + '/analysis_notebook.ipynb?include=cellcycle" download>Export Julia notebook</a></div>' +
+        '</div>' +
+        '<div id="ccSummaryTiles" class="cc-tiles"></div>' +
+        '<div class="cc-grid">' +
+          '<div class="card cc-chart-card"><div class="aa-head"><h3>Phase timings — box plots</h3><div class="aa-actions">' +
+            '<button type="button" class="small" data-cc-export="box" data-fmt="png">PNG</button>' +
+            '<button type="button" class="small" data-cc-export="box" data-fmt="tiff">TIFF</button>' +
+            '<button type="button" class="small" data-cc-export="box" data-fmt="svg">SVG</button></div></div>' +
+            '<canvas id="ccBoxCanvas" class="main-chart" style="width:100%;height:390px"></canvas></div>' +
+          '<div class="card cc-chart-card"><div class="aa-head"><h3>Phase timings — violin plots</h3><div class="aa-actions">' +
+            '<button type="button" class="small" data-cc-export="violin" data-fmt="png">PNG</button>' +
+            '<button type="button" class="small" data-cc-export="violin" data-fmt="tiff">TIFF</button>' +
+            '<button type="button" class="small" data-cc-export="violin" data-fmt="svg">SVG</button></div></div>' +
+            '<canvas id="ccViolinCanvas" class="main-chart" style="width:100%;height:390px"></canvas></div>' +
+          '<div class="card cc-chart-card"><div class="aa-head"><h3>Total cycle time split by phase</h3><div class="aa-actions">' +
+            '<button type="button" class="small" data-cc-export="stack" data-fmt="png">PNG</button>' +
+            '<button type="button" class="small" data-cc-export="stack" data-fmt="tiff">TIFF</button>' +
+            '<button type="button" class="small" data-cc-export="stack" data-fmt="svg">SVG</button></div></div>' +
+            '<canvas id="ccStackCanvas" class="main-chart" style="width:100%;height:360px"></canvas></div>' +
+          '<div class="card cc-chart-card"><div class="aa-head"><h3>Virtual PI staining — cells per phase</h3><div class="aa-actions">' +
+            '<button type="button" class="small" data-cc-export="hist" data-fmt="png">PNG</button>' +
+            '<button type="button" class="small" data-cc-export="hist" data-fmt="tiff">TIFF</button>' +
+            '<button type="button" class="small" data-cc-export="hist" data-fmt="svg">SVG</button></div></div>' +
+            '<div class="cc-slider-row"><label for="ccTimeSlider">Sample time</label><input type="range" id="ccTimeSlider" min="0" max="0" value="0" step="1"><span id="ccTimeLabel" class="frame-display">—</span></div>' +
+            '<canvas id="ccHistCanvas" class="main-chart" style="width:100%;height:300px"></canvas></div>' +
+        '</div>' +
+        '<div class="card cc-chart-card cc-heat-card"><div class="aa-head"><h3>Phase time-course heat map (rows = individual cells)</h3><div class="aa-actions">' +
+          '<button type="button" class="small" data-cc-export="heat" data-fmt="png">PNG</button>' +
+          '<button type="button" class="small" data-cc-export="heat" data-fmt="tiff">TIFF</button>' +
+          '<button type="button" class="small" data-cc-export="heat" data-fmt="svg">SVG</button></div></div>' +
+          '<canvas id="ccHeatCanvas" class="main-chart" style="width:100%;height:420px"></canvas><div id="ccHeatTip" class="cc-heat-tip" style="display:none"></div></div>' +
+        '<p class="muted" style="font-size:12.5px">Phase colours: M (black), G1 (red), S (green), G2 (light green). Switching points are determined per cell from Cdh1/cycA/cycB/cycE/Mass trajectories following the Get_CC_transitions logic; virtual PI samples show cells in each phase over time.</p>' +
+      '</div></section>' +
     '<section class="card" id="lineageCard"><h2>Lineage tree</h2>' +
       '<div class="toolbar"><label class="field"><span class="lbl">Founder lineage</span><select id="lineageFounder"><option value="all">All founders</option></select></label>' +
       '<label class="field lineno-height-field" title="Plot height in pixels (or drag the handle in the bottom-right corner of the tree)"><span class="lbl">Tree height (px)</span><input type="number" id="lineageHeight" min="200" max="1600" step="20" value="460"></label>' +
@@ -4172,6 +4228,8 @@ async function renderRun(app, slug) {
       '<canvas id="regionChart" class="main-chart region-chart" width="1000" height="460"></canvas>' +
       '<div id="regionStats" class="region-stats"></div>' +
     '</section>' +
+    '<section class="card" id="runModelCard"><h2>Model diagram <span class="muted" style="font-size:13px;font-weight:400">click a module then a species node to plot mean ± SD concentration</span></h2>' +
+      '<div id="runModelGraphHost"><p class="muted">Loading model diagram…</p></div></section>' +
     '<section class="card"><h2>Downloads</h2><div id="downloadsWrap"><p class="muted">Loading…</p></div></section>';
 
   $('#runSlug').textContent = slug;
@@ -4199,10 +4257,18 @@ async function renderRun(app, slug) {
     ['Has snapshots', esc(boolText(meta.has_snapshots))],
     ['Series variables', esc(Array.isArray(meta.series_vars) ? meta.series_vars.join(', ') : '')]
   ]);
+  if (window.initResultsModelGraph) { try { window.initResultsModelGraph($('#runModelGraphHost'), slug, {}); } catch (e) { /* ignore */ } }
+  if (window.initAutoAnalysesSection) { try { window.initAutoAnalysesSection(slug, meta); } catch (e) { /* ignore */ } }
+  if ((String(meta.kind || '').toLowerCase() === 'spatial' || meta.has_snapshots) && window.initCellCycleSection) {
+    const _ccCard = $('#cellCycleCard');
+    if (_ccCard) _ccCard.classList.remove('hidden-section');
+    try { window.initCellCycleSection(slug, meta); } catch (e) { /* ignore */ }
+  }
   /* downloads */
   const files = Array.isArray(meta.files) ? meta.files : [];
   const reproBlock = '<div class="repro-download" style="margin-bottom:12px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)">' +
-    '<a class="btn primary" href="/api/results/' + enc(slug) + '/repro.zip" download="reproduce_' + esc(slug) + '.zip">Download reproduction package (.zip)</a>' +
+    '<div class="btn-row" style="margin-top:0"><a class="btn primary" href="/api/results/' + enc(slug) + '/repro.zip" download="reproduce_' + esc(slug) + '.zip">Download reproduction package (.zip)</a>' +
+    '<a class="btn" href="/api/runs/' + enc(slug) + '/analysis_notebook.ipynb" download="analysis_' + esc(slug) + '.ipynb" title="Self-contained Julia notebook with run overview, cell-cycle analysis (where available) and notebook-detected analyses">Download Julia analysis notebook (.ipynb)</a></div>' +
     '<p class="muted" style="font-size:12.5px;margin:8px 0 0">Self-contained JupyterHub package: Julia notebook in the sheet format (parameters, conditions, mutations, SS/TC input curves) plus the model definition files, initial conditions, solver helpers, Project.toml and Manifest.toml' +
     (String(meta.kind || '').toLowerCase() === 'spatial' ? ', template arrangement and the spatial engine.' : '.') + '</p></div>';
   $('#downloadsWrap').innerHTML = reproBlock + (files.length
@@ -6804,7 +6870,16 @@ async function renderCompare(app, query) {
 /* ---------- 5. Model ---------- */
 async function renderModel(app) {
   app.innerHTML =
-    '<div class="page-head"><h1>Model</h1><p class="subtitle">Default model description, simulation parameters and editable module files.</p></div>' +
+    '<div class="page-head"><h1>Model</h1><p class="subtitle">Interactive SBGN-style model viewer/editor, default model description, parameters and module files.</p></div>' +
+    '<section class="card" id="modelDiagramCard"><h2>Interactive model diagram</h2>' +
+      '<div class="toolbar" id="modelDiagramToolbar">' +
+        '<label class="field" style="min-width:260px"><span class="lbl">Model</span><select id="modelDiagramSelect"><option value="tf7-combined">TF7 combined model (default)</option></select></label>' +
+        '<div class="btn-row" style="margin:0"><button type="button" id="modelDiagramViewBtn" class="small">View diagram</button>' +
+        '<button type="button" id="modelDiagramEditBtn" class="small primary">Edit / save as new model…</button>' +
+        '<span id="modelDiagramModeNote" class="muted"></span></div>' +
+      '</div>' +
+      '<p class="muted" style="font-size:12.5px">Overview shows connected modules, input-curve entry points and fate species. Click a module to open its SBGN reaction map; click any species, reaction square or arrow to inspect the reaction, kinetic law and parameter CSV rows. In edit mode, changes are saved as a new named model.</p>' +
+      '<div id="modelDiagramHost"><p class="muted">Loading diagram…</p></div></section>' +
     '<section class="card"><h2>About the default model</h2>' +
       '<p>This portal is a general multiscale modelling tool for running modular models in bulk or spatial (2D/3D) mode. The default model is the TF7 combined B-cell lymphoma model; additional models can be defined as modular reaction, rate-law and parameter files. For the default model, signalling through TLR, BCR and NIK pathways is driven by user-specified time curves (SS/TC), founder cells divide with a configurable division coefficient of variation, optional treatments or mutations scale selected parameters from a chosen start time, and spatial runs place tumour founders and stromal cells (for example Tfh, FDC, macrophages, fibroblasts and endothelium) in a tissue domain.</p>' +
       '<p class="muted">Parameters and module files below are served by the simulation server — editing a module file affects subsequent runs. Use search to find a parameter by name.</p></section>' +
@@ -6827,6 +6902,39 @@ async function renderModel(app) {
       '<pre id="fileViewer" class="code-view">Select a module file to view it.</pre></section>';
 
   let allParams = [];
+  function populateDiagramModelSelect(preferredId) {
+    const sel = $('#modelDiagramSelect');
+    if (!sel) return;
+    const data = cacheModelsData || { predefined: [], custom: [] };
+    const models = allModelsList(data);
+    const prev = preferredId ? String(preferredId) : sel.value;
+    sel.innerHTML = models.map(m => '<option value="' + esc(modelOptionId(m)) + '">' + esc(m.name || modelOptionId(m)) + '</option>').join('') || '<option value="tf7-combined">TF7 combined model (default)</option>';
+    if (prev && models.some(m => modelOptionId(m) === String(prev))) sel.value = String(prev);
+    else if (models.some(m => modelOptionId(m) === 'tf7-combined')) sel.value = 'tf7-combined';
+  }
+  function loadModelDiagram(mode) {
+    const sel = $('#modelDiagramSelect');
+    const host = $('#modelDiagramHost');
+    if (!sel || !host || !window.initModelDiagram) return;
+    const mid = sel.value || 'tf7-combined';
+    const note = $('#modelDiagramModeNote');
+    if (note) note.textContent = mode === 'edit' ? 'Editing a draft — saving creates a new model' : 'View mode';
+    window.initModelDiagram(host, {
+      modelId: mid, mode: mode === 'edit' ? 'edit' : 'view',
+      onSaved: async manifest => {
+        try { await loadCustomModels(); } catch (e) { /* ignore */ }
+        populateDiagramModelSelect(manifest && manifest.id ? manifest.id : undefined);
+        const noteEl = $('#modelDiagramModeNote'); if (noteEl) noteEl.textContent = 'Saved new model "' + ((manifest && manifest.name) || '') + '"';
+      }
+    });
+  }
+  const _diagViewBtn = $('#modelDiagramViewBtn');
+  if (_diagViewBtn) _diagViewBtn.addEventListener('click', () => loadModelDiagram('view'));
+  const _diagEditBtn = $('#modelDiagramEditBtn');
+  if (_diagEditBtn) _diagEditBtn.addEventListener('click', () => loadModelDiagram('edit'));
+  const _diagSel = $('#modelDiagramSelect');
+  if (_diagSel) _diagSel.addEventListener('change', () => loadModelDiagram('view'));
+
   function renderParams() {
     const q = ($('#paramSearch').value || '').toLowerCase();
     const matches = allParams.filter(p => !q || String(p.name || '').toLowerCase().indexOf(q) !== -1);
@@ -6965,6 +7073,8 @@ async function renderModel(app) {
   }
   if (settled[2] && settled[2].status === 'fulfilled') {
     renderCustomModelsList(settled[2].value);
+    populateDiagramModelSelect();
+    loadModelDiagram('view');
   } else if (settled[2]) {
     setStatus($('#customModelsStatus'), 'Could not load models: ' + settled[2].reason.message, 'error');
     const host = $('#customModelsList');

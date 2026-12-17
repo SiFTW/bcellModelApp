@@ -143,7 +143,16 @@ const IDX_SMAC = findfirst(==("cSmac"), syms)
 const _storeAllSp = Bool(getc("store_all_species", false))
 const _storeListSp = getc("store_species", nothing)
 const KEY_SPECIES = _storeAllSp ? String.(collect(syms)) : (_storeListSp === nothing ? ["cMyc", "Bcl2c", "BclxL", "Mcl1", "RelAnp50n", "cRelnp50n", "RelBnp52n", "CPARP"] : [String(s) for s in _storeListSp])
-const CONC_COLS_SP = ("cCytoC" in KEY_SPECIES) ? KEY_SPECIES : vcat(KEY_SPECIES, ["cCytoC"])
+# Cell-cycle marker columns are ALWAYS stored in spatial snapshots (required by the
+# Python cell-cycle analysis backend: Get_CC_transitions uses Cdh1/cycA/cycB/cycE/Mass).
+# Preserve the user-selected species columns first (and legacy cCytoC placement), then append
+# any missing markers, removing duplicates so header order stays consistent with each row.
+const CC_MARKER_SPECIES_SP = ("Cdh1", "cycA", "cycB", "cycE", "Mass")
+const AVAILABLE_CC_MARKERS_SP = String[s for s in CC_MARKER_SPECIES_SP if findfirst(==(s), syms) !== nothing]
+if length(AVAILABLE_CC_MARKERS_SP) < length(CC_MARKER_SPECIES_SP)
+    @warn "spatial snapshots: cell-cycle marker species missing from model syms; only storing available markers" missing=setdiff(collect(CC_MARKER_SPECIES_SP), AVAILABLE_CC_MARKERS_SP)
+end
+const CONC_COLS_SP = unique(vcat(KEY_SPECIES, ["cCytoC"], AVAILABLE_CC_MARKERS_SP))
 const KEY_IDX = Dict(s => findfirst(==(s), syms) for s in CONC_COLS_SP)
 
 # ---------------- spatial agents ----------------

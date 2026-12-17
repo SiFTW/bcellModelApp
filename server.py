@@ -32,6 +32,19 @@ import threading
 import time
 import urllib.parse
 import zipfile
+
+try:
+    import cellcycle as cellcycle_mod
+except Exception:
+    cellcycle_mod = None
+try:
+    import notebook_analyses as notebook_analyses_mod
+except Exception:
+    notebook_analyses_mod = None
+try:
+    import model_graph as model_graph_mod
+except Exception:
+    model_graph_mod = None
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -119,6 +132,8 @@ def slug_ok(s):
 # ---------------------------------------------------------------- frames cache
 _frames_cache = {}
 _frames_lock = threading.Lock()
+_cellcycle_cache = {}
+_cellcycle_lock = threading.Lock()
 
 
 def load_frames(slug):
@@ -659,6 +674,48 @@ class Handler(BaseHTTPRequestHandler):
                 if err or data is None:
                     return self._err(404, err or "could not build reproduction package")
                 return self._send(200, data, "application/zip", filename=f"reproduce_{slug}.zip")
+            m = re.match(r"^/api/runs/([^/]+)/cellcycle$", path)
+            if m:
+                slug = urllib.parse.unquote(m.group(1))
+                rdir = os.path.join(RESULTS_DIR, slug)
+                sp = os.path.join(rdir, "snapshots.csv")
+                if not slug_ok(slug) or not os.path.isfile(os.path.join(rdir, "metadata.json")):
+                    return self._err(404, "unknown run")
+                if cellcycle_mod is None:
+                    return self._err(500, "cellcycle module unavailable")
+                try:
+                    key = (slug, os.path.getmtime(sp) if os.path.isfile(sp) else 0, os.path.getsize(sp) if os.path.isfile(sp) else 0)
+                except OSError:
+                    key = (slug, 0, 0)
+                with _cellcycle_lock:
+                    cached = _cellcycle_cache.get(key)
+                if cached is None:
+                    try:
+                        cached = cellcycle_mod.analyze_spatial_result(rdir, slug=slug)
+                    except Exception as e:  # noqa: BLE001
+                        return self._err(500, "cell-cycle analysis failed: " + str(e))
+                    with _cellcycle_lock:
+                        # cap cache size
+                        if len(_cellcycle_cache) > 24:
+                            _cellcycle_cache.clear()
+                        _cellcycle_cache[key] = cached
+                return self._json(cached)
+            m = re.match(r"^/api/runs/([^/]+)/analysis_notebook\.ipynb$", path)
+            if m:
+                slug = urllib.parse.unquote(m.group(1))
+                qs = urllib.parse.parse_qs(u.query)
+                inc = qs.get("include", [None])[0]
+                data, err = generate_run_analysis_notebook(slug, include=inc)
+                if err or data is None:
+                    return self._err(404, err or "could not build analysis notebook")
+                return self._send(200, data, "application/x-ipynb+json", filename="analysis_" + slug + ".ipynb")
+            m = re.match(r"^/api/runs/([^/]+)/analyses$", path)
+            if m:
+                slug = urllib.parse.unquote(m.group(1))
+                payload, err = run_sheet_analyses_payload(slug)
+                if err or payload is None:
+                    return self._err(404, err or "unknown run")
+                return self._json(payload)
             m = re.match(r"^/api/runs/([^/]+)/series$", path)
             if m:
                 slug = m.group(1)
@@ -718,6 +775,98 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, data, "text/plain; charset=utf-8")
             if path == "/api/models":
                 return self._json({"predefined": PREDEFINED_MODELS, "custom": list_custom_models()})
+            m = re.match(r"^/api/models/([^/]+)/graph/module/(.+)$", path)
+            if m:
+                if model_graph_mod is None:
+                    return self._err(500, "model_graph module unavailable")
+                mid = urllib.parse.unquote(m.group(1))
+                module = urllib.parse.unquote(m.group(2))
+                man = _model_for_id_or_none(mid)
+                if not man:
+                    return self._err(404, "unknown model")
+                try:
+                    return self._json(model_graph_mod.build_module_graph(man, module))
+                except Exception as e:  # noqa: BLE001
+                    return self._err(400, str(e))
+            m = re.match(r"^/api/models/([^/]+)/graph$", path)
+            if m:
+                if model_graph_mod is None:
+                    return self._err(500, "model_graph module unavailable")
+                mid = urllib.parse.unquote(m.group(1))
+                man = _model_for_id_or_none(mid)
+                if not man:
+                    return self._err(404, "unknown model")
+                try:
+                    return self._json(_trimmed_model_graph(model_graph_mod.build_model_graph(man)))
+                except Exception as e:  # noqa: BLE001
+                    return self._err(400, str(e))
+            m = re.match(r"^/api/drafts/([^/]+)/graph/module/(.+)$", path)
+            if m:
+                d = _draft_get(m.group(1))
+                if not d:
+                    return self._err(404, "unknown draft")
+                try:
+                    return self._json(_draft_module_graph(d["files"], urllib.parse.unquote(m.group(2))))
+                except Exception as e:  # noqa: BLE001
+                    return self._err(400, str(e))
+            m = re.match(r"^/api/drafts/([^/]+)/graph$", path)
+            if m:
+                d = _draft_get(m.group(1))
+                if not d:
+                    return self._err(404, "unknown draft")
+                return self._json(_draft_graph_overview(d["files"]))
+            m = re.match(r"^/api/runs/([^/]+)/modelgraph/module/(.+)$", path)
+            if m:
+                if model_graph_mod is None:
+                    return self._err(500, "model_graph module unavailable")
+                slug = urllib.parse.unquote(m.group(1))
+                module = urllib.parse.unquote(m.group(2))
+                spec, _jid = _load_job_spec(slug)
+                mid = (spec or {}).get("model_id") or "tf7-combined"
+                try:
+                    mp = os.path.join(RESULTS_DIR, slug, "metadata.json")
+                    if os.path.isfile(mp):
+                        mm = json.load(open(mp))
+                        mid = (spec or {}).get("model_id") or mm.get("model_id") or mid
+                except Exception:
+                    pass
+                man = _model_for_id_or_none(mid) or _model_for_id_or_none("tf7-combined")
+                if not man:
+                    return self._err(404, "model not found")
+                try:
+                    return self._json(model_graph_mod.build_module_graph(man, module))
+                except Exception as e:  # noqa: BLE001
+                    return self._err(400, str(e))
+            m = re.match(r"^/api/runs/([^/]+)/modelgraph$", path)
+            if m:
+                if model_graph_mod is None:
+                    return self._err(500, "model_graph module unavailable")
+                slug = urllib.parse.unquote(m.group(1))
+                spec, _jid = _load_job_spec(slug)
+                mid = (spec or {}).get("model_id") or "tf7-combined"
+                try:
+                    mp = os.path.join(RESULTS_DIR, slug, "metadata.json")
+                    if os.path.isfile(mp):
+                        mm = json.load(open(mp))
+                        mid = (spec or {}).get("model_id") or mm.get("model_id") or mid
+                except Exception:
+                    pass
+                man = _model_for_id_or_none(mid)
+                used_default = False
+                if not man:
+                    man = _model_for_id_or_none("tf7-combined")
+                    used_default = True
+                if not man:
+                    return self._err(404, "model not found")
+                try:
+                    g = _trimmed_model_graph(model_graph_mod.build_model_graph(man))
+                    if isinstance(g, dict):
+                        g["model_id"] = man.get("id")
+                        g["model_name"] = man.get("name")
+                        g["fallback_default"] = bool(used_default)
+                    return self._json(g)
+                except Exception as e:  # noqa: BLE001
+                    return self._err(400, str(e))
             m = re.match(r"^/api/models/([^/]+)$", path)
             if m:
                 man = get_model(m.group(1))
@@ -853,6 +1002,111 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         path = u.path
         try:
+            if model_graph_mod is not None:
+                m = re.match(r"^/api/models/([^/]+)/drafts$", path)
+                if m and path.endswith("/drafts"):
+                    mid = urllib.parse.unquote(m.group(1))
+                    man = _model_for_id_or_none(mid)
+                    if not man:
+                        return self._err(404, "unknown model")
+                    try:
+                        files = model_graph_mod.load_model_files(man)
+                    except Exception as e:  # noqa: BLE001
+                        return self._err(400, str(e))
+                    draft_id = "draft-" + os.urandom(8).hex()
+                    with _model_drafts_lock:
+                        if len(_model_drafts) > 20:
+                            # drop oldest
+                            for k in list(_model_drafts.keys())[:5]:
+                                _model_drafts.pop(k, None)
+                        _model_drafts[draft_id] = {"files": files, "base_id": mid, "base_manifest": dict(man), "edits": 0}
+                    return self._json({"ok": True, "draft_id": draft_id, "base_id": mid, "overview": _draft_graph_overview(files)})
+                m = re.match(r"^/api/drafts/([^/]+)/edit$", path)
+                if m:
+                    d = _draft_get(m.group(1))
+                    if not d:
+                        return self._err(404, "unknown draft")
+                    body = self._read_json(cap=5 * 1024 * 1024)
+                    res = _draft_apply_edit(d["files"], body)
+                    if res.get("error"):
+                        return self._err(400, res["error"])
+                    d["edits"] = int(d.get("edits", 0)) + 1
+                    mod = res.get("module") or body.get("module") or ""
+                    out = {"ok": True, "draft_id": m.group(1), "edit": res}
+                    if mod:
+                        try:
+                            out["module_graph"] = _draft_module_graph(d["files"], mod)
+                        except Exception:
+                            pass
+                    else:
+                        try:
+                            out["overview"] = _draft_graph_overview(d["files"])
+                        except Exception:
+                            pass
+                    try:
+                        out["validation"] = model_graph_mod.validate_model_files(d["files"], include_warnings=True)
+                    except Exception:
+                        out["validation"] = []
+                    return self._json(out)
+                m = re.match(r"^/api/drafts/([^/]+)/save$", path)
+                if m:
+                    d = _draft_get(m.group(1))
+                    if not d:
+                        return self._err(404, "unknown draft")
+                    body = self._read_json(cap=5 * 1024 * 1024)
+                    name = str(body.get("name") or "").strip()
+                    if not name:
+                        return self._err(400, "model name is required")
+                    files = d["files"]
+                    errs = model_graph_mod.validate_model_files(files)
+                    if errs:
+                        return self._json({"error": "Validation errors must be fixed before saving", "validation": errs}, 400)
+                    rendered = model_graph_mod.render_model_files_to_dict(files)
+                    mid = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "model"
+                    base_id, suffix = mid, 2
+                    while os.path.isdir(os.path.join(MODELS_DIR, mid)):
+                        mid = f"{base_id}-{suffix}"; suffix += 1
+                    mdir = os.path.join(MODELS_DIR, mid)
+                    os.makedirs(mdir, exist_ok=True)
+                    for mod in rendered.get("modules") or []:
+                        md = os.path.join(mdir, mod["name"]); os.makedirs(md, exist_ok=True)
+                        with open(os.path.join(md, "reactions.csv"), "w") as f: f.write(mod.get("reactions") or "")
+                        with open(os.path.join(md, "rateLaws.csv"), "w") as f: f.write(mod.get("rate_laws") or "")
+                        with open(os.path.join(md, "parameters.csv"), "w") as f: f.write(mod.get("parameters") or "")
+                    lk = rendered.get("linking") or {}
+                    if lk.get("name"):
+                        md = os.path.join(mdir, lk["name"]); os.makedirs(md, exist_ok=True)
+                        with open(os.path.join(md, "reactions.csv"), "w") as f: f.write(lk.get("reactions") or "")
+                        with open(os.path.join(md, "rateLaws.csv"), "w") as f: f.write(lk.get("rate_laws") or "")
+                        with open(os.path.join(md, "parameters.csv"), "w") as f: f.write(lk.get("parameters") or "")
+                    base_man = d.get("base_manifest") or {}
+                    manifest = {"id": mid, "name": name, "predefined": False,
+                                "modules": [m0["name"] for m0 in rendered.get("modules") or []],
+                                "linking": lk.get("name", base_man.get("linking", "linking2023")),
+                                "created": time.strftime("%Y-%m-%dT%H:%M:%S")}
+                    cb = rendered.get("callbacks") or (files.get("manifest") or {}).get("callbacks")
+                    if cb:
+                        manifest["callbacks"] = cb
+                    spm = rendered.get("signal_parameters") or base_man.get("signal_parameters")
+                    if spm:
+                        manifest["signal_parameters"] = spm
+                    if base_man.get("sheet_analyses"):
+                        manifest["sheet_analyses"] = base_man.get("sheet_analyses")
+                    if base_man.get("sheet_import"):
+                        manifest["sheet_import"] = base_man.get("sheet_import")
+                    src_nb = os.path.join(MODELS_DIR, str(base_man.get("id", "")), str(base_man.get("source_notebook") or "source_notebook.ipynb"))
+                    if base_man.get("source_notebook") and os.path.isfile(src_nb):
+                        try:
+                            shutil.copyfile(src_nb, os.path.join(mdir, "source_notebook.ipynb"))
+                            manifest["source_notebook"] = "source_notebook.ipynb"
+                        except Exception:
+                            pass
+                    manifest["edited_from"] = base_man.get("id")
+                    with open(os.path.join(mdir, "manifest.json"), "w") as f:
+                        json.dump(manifest, f, indent=1)
+                    with _model_drafts_lock:
+                        _model_drafts.pop(m.group(1), None)
+                    return self._json(manifest)
             if path == "/api/models/import/analyze":
                 body = self._read_json(cap=20 * 1024 * 1024)
                 content = body.get("content")
@@ -1027,6 +1281,30 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(out)
             if path == "/api/jobs":
                 body = self._read_json()
+                try:
+                    _mid = str(body.get("model_id") or "tf7-combined")
+                    _man = get_model(_mid) if _mid else None
+                    _analyses = body.get("sheet_analyses") if isinstance(body.get("sheet_analyses"), list) else None
+                    if _analyses is None and _man and isinstance(_man.get("sheet_analyses"), list):
+                        _analyses = _man.get("sheet_analyses")
+                    if _analyses:
+                        body["sheet_analyses"] = _analyses
+                        if notebook_analyses_mod is not None and not body.get("store_all_species"):
+                            try:
+                                _req_species = notebook_analyses_mod.analysis_required_species(_analyses)
+                            except Exception:
+                                _req_species = []
+                            if _req_species:
+                                _defaults = ["cMyc", "Bcl2c", "BclxL", "Mcl1", "RelAnp50n", "cRelnp50n", "RelBnp52n", "CPARP"]
+                                _cur = list(body.get("store_species") or [])
+                                if not _cur:
+                                    _cur = list(_defaults)
+                                for _sp in _req_species:
+                                    if _sp and _sp not in _cur:
+                                        _cur.append(_sp)
+                                body["store_species"] = _cur
+                except Exception:
+                    pass
                 # disk guard: total jobs area cap
                 try:
                     total_gb = dir_size_bytes(JOBS_DIR) / 1024 ** 3 if os.path.isdir(JOBS_DIR) else 0
@@ -1063,6 +1341,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         u = urllib.parse.urlparse(self.path)
+        m = re.match(r"^/api/drafts/([^/]+)$", u.path)
+        if m:
+            with _model_drafts_lock:
+                existed = _model_drafts.pop(m.group(1), None) is not None
+            if not existed:
+                return self._err(404, "unknown draft")
+            return self._json({"ok": True})
         m = re.match(r"^/api/models/([^/]+)$", u.path)
         if m:
             mid = m.group(1)
@@ -2196,6 +2481,12 @@ def generate_repro_zip(slug):
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("reproduce.ipynb", nb_bytes)
             zf.writestr("README.txt", _repro_readme(slug, meta, "spatial"))
+            try:
+                _anb, _aerr = generate_run_analysis_notebook(slug, include="all")
+                if _anb and not _aerr:
+                    zf.writestr("analysis.ipynb", _anb)
+            except Exception:
+                pass
             _bundle_model_into_zip(zf, manifest)
             for fn, arc in [("src/spatial.jl", "src/spatial.jl"), ("core_setup.jl", "core_setup.jl")]:
                 srcp = os.path.join(JULIA_DIR, fn)
@@ -2254,6 +2545,12 @@ def generate_repro_zip(slug):
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("reproduce.ipynb", nb_bytes)
         zf.writestr("README.txt", _repro_readme(slug, meta, "bulk"))
+        try:
+            _anb, _aerr = generate_run_analysis_notebook(slug, include="all")
+            if _anb and not _aerr:
+                zf.writestr("analysis.ipynb", _anb)
+        except Exception:
+            pass
         _bundle_model_into_zip(zf, manifest)
         if use_driver_notebook:
             for fn, arc in [("core_setup.jl", "core_setup.jl"), ("tools/run_bulk.jl", "tools/run_bulk.jl")]:
@@ -2283,12 +2580,618 @@ def _repro_readme(slug, meta, kind):
         "3. Run the cells in order. Outputs are written under outputs/ (spatial) or the run's SSDoutputs folder (bulk sheet).",
         "",
         "The notebook follows the multiscale sheet format for simulation parameters, conditions, mutations and SS/TC input curves.",
+        "analysis.ipynb is a self-contained Julia analysis notebook (cell-cycle analysis where available, notebook-detected predefined analyses, and run overview plots).",
     ]
     if kind == "spatial":
         lines.append("The spatial notebook's final cell runs the spatial engine (src/spatial.jl) with this run's exact configuration (template.csv included if used).")
     else:
         lines.append("The bulk sheet bundles multiscaleModel_TF7_fast (module definitions, initial conditions, csv2Julia, utilityFunctions) and defines this run's condition(s), mutations and input curves in the conditions cell.")
     return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------- model SBGN graph + draft editing
+_model_drafts = {}
+_model_drafts_lock = threading.Lock()
+
+
+def _trimmed_model_graph(graph):
+    if not isinstance(graph, dict):
+        return graph
+    try:
+        ov = graph.get("overview", graph)
+        for c in ov.get("connections") or []:
+            ev = c.get("evidence") or []
+            c["evidence_count"] = len(ev)
+            c["evidence"] = ev[:2]
+        ov["module_edges"] = ov.get("connections") or []
+        for m in ov.get("modules") or []:
+            lo = m.get("linking_overrides") or []
+            m["linking_overrides_count"] = len(lo)
+            m["linking_overrides"] = lo[:2]
+        if isinstance(ov.get("linking"), dict):
+            lo = ov["linking"].get("overrides") or []
+            ov["linking"]["overrides_count"] = len(lo)
+            ov["linking"]["overrides"] = lo[:3]
+        for ie in ov.get("input_entries") or []:
+            rs = ie.get("reactions") or []
+            ie["reaction_count"] = len(rs)
+            ie["reactions"] = rs[:6]
+        for k in list(graph.keys()):
+            if k != "overview" and k != "module_graphs":
+                pass
+        if "overview" in graph:
+            graph["overview"] = ov
+        return graph
+    except Exception:
+        return graph
+
+
+def _model_for_id_or_none(model_id):
+    mid = str(model_id or "").strip()
+    if not mid:
+        return None
+    try:
+        return get_model(mid)
+    except Exception:
+        return None
+
+
+def _draft_with(files, **extra):
+    return {"files": files, **extra}
+
+
+def _draft_get(draft_id):
+    with _model_drafts_lock:
+        d = _model_drafts.get(str(draft_id or ""))
+    return d
+
+
+def _draft_graph_overview(files):
+    if model_graph_mod is None:
+        return None
+    g = model_graph_mod.build_model_graph_from_files(files)
+    return _trimmed_model_graph(g)
+
+
+def _draft_module_graph(files, module_name):
+    if model_graph_mod is None:
+        return None
+    g = model_graph_mod.build_module_graph_from_files(files, module_name)
+    return g
+
+
+def _draft_apply_edit(files, body):
+    action = str(body.get("action") or "").strip()
+    module = str(body.get("module") or "").strip()
+    if not action:
+        return {"error": "action is required"}
+    try:
+        if action == "update_reaction":
+            mod = module or str(body.get("module_name") or "")
+            row_index = body.get("row_index")
+            fields = body.get("fields") or {}
+            if row_index is None or not isinstance(fields, dict):
+                return {"error": "row_index and fields are required"}
+            row = model_graph_mod.update_reaction_row(files, mod, int(row_index), fields)
+            return {"ok": True, "row": row, "module": mod}
+        if action == "add_reaction":
+            mod = module or str(body.get("module_name") or "")
+            reaction = body.get("reaction") or body.get("fields") or {}
+            if not isinstance(reaction, dict):
+                return {"error": "reaction fields are required"}
+            row = model_graph_mod.add_reaction(files, mod, reaction)
+            return {"ok": True, "row": row, "module": mod}
+        if action == "delete_reaction":
+            mod = module or str(body.get("module_name") or "")
+            row = model_graph_mod.delete_reaction(files, mod, int(body.get("row_index")))
+            return {"ok": True, "row": row, "module": mod}
+        if action == "update_parameter":
+            mod = module or str(body.get("module_name") or "")
+            key = body.get("name") if body.get("name") is not None else body.get("param_name", body.get("row_index"))
+            val = body.get("value")
+            dist = body.get("distribute")
+            row = model_graph_mod.update_parameter(files, mod, key, val, dist)
+            return {"ok": True, "row": row, "module": mod}
+        if action == "update_rate_law":
+            mod = module or str(body.get("module_name") or "")
+            key = body.get("name") if body.get("name") is not None else body.get("rate_law", body.get("row_index"))
+            df = body.get("definition")
+            new_name = body.get("new_name")
+            row = model_graph_mod.update_rate_law(files, mod, key, df, new_name=new_name)
+            return {"ok": True, "row": row, "module": mod}
+        if action == "add_parameter":
+            mod = module or str(body.get("module_name") or "")
+            name = str(body.get("name") or body.get("parameter") or "").strip()
+            val = str(body.get("value") if body.get("value") is not None else "1")
+            dist = str(body.get("distribute") if body.get("distribute") is not None else "0")
+            if not name:
+                return {"error": "parameter name is required"}
+            target = files.get("linking") if mod in ("linking", files.get("manifest", {}).get("linking")) else (files.get("modules") or {}).get(mod)
+            if not target:
+                return {"error": "unknown module: " + mod}
+            rows = target.setdefault("parameters", [])
+            for r in rows:
+                if str(r.get("parameter") or r.get("name") or "").strip() == name:
+                    row = model_graph_mod.update_parameter(files, mod, name, val, dist)
+                    return {"ok": True, "row": row, "module": mod}
+            idx = len(rows)
+            row = {"row_index": idx, "line_number": idx + 2, "parameter": name, "name": name, "value": val, "distribute": dist, "raw": ""}
+            try:
+                model_graph_mod._refresh_parameter_row(row)
+            except Exception:
+                row["raw"] = name + "," + val + "," + dist
+            rows.append(row)
+            return {"ok": True, "row": row, "module": mod}
+        if action == "update_callbacks":
+            cb = body.get("callbacks")
+            clean = model_graph_mod.update_callbacks(files, cb)
+            return {"ok": True, "callbacks": clean, "module": ""}
+        return {"error": "unknown action: " + action}
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)}
+
+
+# ---------------------------------------------------------------- notebook-detected analyses
+def _series_table(slug):
+    p = os.path.join(RESULTS_DIR, slug, "series.csv")
+    if not os.path.isfile(p):
+        return [], []
+    with open(p, newline="") as f:
+        r = list(csv.reader(f))
+    if not r:
+        return [], []
+    cols = r[0]
+    rows = []
+    for row in r[1:]:
+        vals = []
+        for v in row:
+            try:
+                x = float(v)
+                vals.append(None if (x != x or x in (float("inf"), float("-inf"))) else x)
+            except (TypeError, ValueError):
+                vals.append(None)
+        rows.append(vals)
+    return cols, rows
+
+
+def run_sheet_analyses_payload(slug):
+    rdir = os.path.join(RESULTS_DIR, slug)
+    if not (slug_ok(slug) and os.path.isfile(os.path.join(rdir, "metadata.json"))):
+        return None, "unknown run"
+    meta = json.load(open(os.path.join(rdir, "metadata.json")))
+    spec, jid = _load_job_spec(slug)
+    analyses_specs = None
+    source_label = ""
+    if spec:
+        if isinstance(spec.get("sheet_analyses"), list) and spec.get("sheet_analyses"):
+            analyses_specs = spec.get("sheet_analyses")
+            mid = spec.get("model_id") or "tf7-combined"
+            m = get_model(mid)
+            source_label = (m or {}).get("name") or mid
+    if not analyses_specs:
+        model_id = None
+        if spec:
+            model_id = spec.get("model_id")
+        if not model_id:
+            model_id = meta.get("model_id")
+        if model_id:
+            m = get_model(model_id)
+            if m and isinstance(m.get("sheet_analyses"), list) and m.get("sheet_analyses"):
+                analyses_specs = m.get("sheet_analyses")
+                source_label = m.get("name") or model_id
+    if not analyses_specs:
+        return {"ok": True, "slug": slug, "source": "", "analyses": []}, None
+    cols, rows = _series_table(slug)
+    lower_cols = {str(c).strip().lower(): i for i, c in enumerate(cols)}
+    time_idx = 0
+    for tname in ("time_h", "time", "t"):
+        if tname in lower_cols:
+            time_idx = lower_cols[tname]
+            break
+    time_label = cols[time_idx] if cols else "time_h"
+    events_path = os.path.join(rdir, "events.csv")
+    lineage_path = os.path.join(rdir, "lineage.csv")
+    out = []
+    for idx, sp in enumerate(analyses_specs):
+        if not isinstance(sp, dict):
+            continue
+        kind = str(sp.get("type") or "")
+        base_id = "%s_%d" % (re.sub(r"[^A-Za-z0-9_]+", "_", kind or "analysis"), idx)
+        spec_small = dict(sp)
+        if kind == "cell_counts":
+            cidx = None
+            for cname in ("n_tumour", "n_cells", "total_cells", "cell_count", "cells", "totalcellcounts"):
+                if cname in lower_cols:
+                    cidx = lower_cols[cname]; break
+            if cidx is None:
+                for lc, ci in lower_cols.items():
+                    if lc.startswith("n_") or "count" in lc:
+                        cidx = ci; break
+            if cidx is None:
+                out.append({"id": base_id, "type": kind, "title": "Cell numbers over time", "available": False,
+                            "reason": "No cell-count column was found in this result's series.csv.", "spec": spec_small})
+                continue
+            pts = []
+            for row in rows:
+                if len(row) > max(time_idx, cidx) and row[time_idx] is not None and row[cidx] is not None:
+                    pts.append([row[time_idx], row[cidx]])
+            col_name = cols[cidx]
+            title = "Cell numbers over time" + (" (" + sp.get("scope") + ")" if sp.get("scope") == "conditions" else "")
+            out.append({"id": base_id, "type": kind, "title": title,
+                        "available": bool(pts), "reason": None if pts else "No rows in series.csv.",
+                        "x_label": time_label, "y_label": "cells",
+                        "series": [{"label": col_name, "points": pts}],
+                        "spec": spec_small})
+        elif kind in ("species_timecourse", "custom_plot"):
+            species = str(sp.get("species") or sp.get("display_name") or "").strip()
+            display = str(sp.get("display_name") or species).strip()
+            candidates = []
+            for cand in [species, display] + list(sp.get("aliases") or []):
+                c = str(cand or "").strip()
+                if c and c not in candidates:
+                    candidates.append(c)
+            midx = sdidx = None
+            used_species = species
+            for cand in candidates:
+                for prefix in ("mean_", ""):
+                    key = (prefix + cand).lower()
+                    if key in lower_cols:
+                        midx = lower_cols[key]
+                        used_species = cand
+                        break
+                if midx is not None:
+                    break
+            if midx is None:
+                # try normalized spaces/underscores variants
+                for cand in candidates:
+                    norm = re.sub(r"[^a-z0-9]+", "", cand.lower())
+                    for lc, ci in lower_cols.items():
+                        if lc.startswith("mean_") and re.sub(r"[^a-z0-9]+", "", lc[5:]) == norm:
+                            midx = ci; used_species = cand; break
+                    if midx is not None:
+                        break
+            if midx is not None:
+                sd_key = ("sd_" + used_species).lower()
+                sdidx = lower_cols.get(sd_key)
+                if sdidx is None:
+                    sd_key2 = ("sd_" + str(cols[midx])[5:]).lower() if str(cols[midx]).lower().startswith("mean_") else None
+                    if sd_key2:
+                        sdidx = lower_cols.get(sd_key2)
+            if midx is None:
+                avail_mean = [cols[i] for i in sorted(lower_cols.values()) if str(cols[i]).lower().startswith("mean_")]
+                reason = "Species %s was not stored in this run." % (display or species or "(unknown)")
+                if avail_mean:
+                    reason += " Stored mean columns: " + ", ".join(avail_mean[:12]) + ("…" if len(avail_mean) > 12 else "")
+                out.append({"id": base_id, "type": kind, "title": (display or species or "Species") + " over time",
+                            "available": False, "reason": reason, "spec": spec_small})
+                continue
+            pts, sd_points = [], []
+            for row in rows:
+                if len(row) > max(time_idx, midx) and row[time_idx] is not None and row[midx] is not None:
+                    t = row[time_idx]; pts.append([t, row[midx]])
+                    sdv = row[sdidx] if (sdidx is not None and len(row) > sdidx) else None
+                    sd_points.append([t, sdv if sdv is not None else None])
+            has_sd = sdidx is not None and any(p[1] is not None for p in sd_points)
+            title = (display or used_species) + " over time" + (" (mean ± SD)" if has_sd else " (mean)")
+            out.append({"id": base_id, "type": "species_timecourse" if kind == "species_timecourse" else kind,
+                        "title": title, "available": bool(pts),
+                        "reason": None if pts else "No time points in series.csv.",
+                        "species": used_species, "series_label": display or used_species,
+                        "x_label": time_label, "y_label": display or used_species,
+                        "points": pts, "sd_points": sd_points if has_sd else None,
+                        "column": cols[midx], "spec": spec_small})
+        elif kind == "lineage":
+            ok = os.path.isfile(events_path) or os.path.isfile(lineage_path)
+            out.append({"id": base_id, "type": "lineage", "title": "Lineage tree",
+                        "available": ok, "reason": None if ok else "No lineage/event data available for this result.",
+                        "spec": spec_small})
+        else:
+            out.append({"id": base_id, "type": kind or "analysis", "title": str(sp.get("title") or kind or "Analysis"),
+                        "available": False, "reason": "Custom plot analysis: " + str(sp.get("expression") or "see detected notebook code."),
+                        "spec": spec_small})
+    return {"ok": True, "slug": slug, "source": source_label, "analyses": out,
+            "notebook_url": "/api/runs/" + urllib.parse.quote(slug) + "/analysis_notebook.ipynb"}, None
+
+
+def _notebook_code_cell(text, idx=0):
+    return {"cell_type": "code", "execution_count": None, "id": f"cell-{idx}", "metadata": {}, "outputs": [],
+            "source": (text.splitlines(keepends=True) if text else [])}
+
+
+def _notebook_md_cell(text, idx=0):
+    return {"cell_type": "markdown", "id": f"md-{idx}", "metadata": {},
+            "source": (text.splitlines(keepends=True) if text else [])}
+
+
+def _jl_raw_literal(text):
+    t = str(text or "")
+    if '"""' not in t:
+        return 'raw"""' + t + '"""'
+    if "'''" not in t:
+        return "raw'''" + t + "'''"
+    return json.dumps(t)
+
+
+def _cellcycle_csv_blocks(cc):
+    if not cc or not cc.get("available"):
+        return None
+    lines = ["cell_id,founder,gen,parent,birth_h,end_h,complete,estimated,death_cause,cycle_h,G1,S,G2,M,G1S_t,SG2_t,G2M_t,M_t"]
+    for c in cc.get("cells") or []:
+        ph = c.get("phases") or {}
+        tr = c.get("transitions") or {}
+        vals = [c.get("id"), c.get("founder"), c.get("gen"), c.get("parent"), c.get("birth_h"), c.get("end_h"),
+                c.get("complete"), c.get("estimated"), c.get("death_cause") or "", c.get("cycle_h"),
+                ph.get("G1"), ph.get("S"), ph.get("G2"), ph.get("M"),
+                tr.get("G1S_t"), tr.get("SG2_t"), tr.get("G2M_t"), tr.get("M_t")]
+        lines.append(",".join("" if v is None else (str(v).replace(",", ";")) for v in vals))
+    cells_csv = "\n".join(lines) + "\n"
+    fl = ["time_h,n_estimated,G1,S,G2,M,G1_fraction,S_fraction,G2_fraction,M_fraction"]
+    for fr in cc.get("frames") or []:
+        cn = fr.get("counts") or {}
+        fc_ = fr.get("fractions") or {}
+        fl.append(",".join(str(v) for v in [fr.get("time_h"), fr.get("n_estimated", 0), cn.get("G1", 0), cn.get("S", 0), cn.get("G2", 0), cn.get("M", 0),
+                                           fc_.get("G1", 0), fc_.get("S", 0), fc_.get("G2", 0), fc_.get("M", 0)]))
+    frames_csv = "\n".join(fl) + "\n"
+    sl = ["cell_id,founder,gen,row_index,phase,start_h,end_h"]
+    for ri, hc in enumerate(cc.get("heatmap_cells") or []):
+        for sg in hc.get("segments") or []:
+            sl.append(",".join([str(hc.get("id")), str(hc.get("founder")), str(hc.get("gen")), str(ri), str(sg.get("phase")),
+                                str(sg.get("start_h")), str(sg.get("end_h"))]))
+    segments_csv = "\n".join(sl) + "\n"
+    return cells_csv, frames_csv, segments_csv
+
+
+_CELLCYCLE_JULIA_CODE = r'''using CSV, DataFrames, Statistics, Plots
+gr()
+const PHASE_ORDER = ["G1", "S", "G2", "M"]
+const PHASE_COLORS = Dict("G1" => "#d64545", "S" => "#2f9e5f", "G2" => "#a7d98b", "M" => "#111827")
+
+cells_df = CSV.read(joinpath("data", "cellcycle_cells.csv"), DataFrame)
+frames_df = CSV.read(joinpath("data", "cellcycle_frames.csv"), DataFrame)
+segments_df = CSV.read(joinpath("data", "cellcycle_segments.csv"), DataFrame)
+timings_df = nrow(cells_df) > 0 ? cells_df[cells_df.complete .== true, :] : cells_df
+if nrow(timings_df) == 0
+    timings_df = cells_df
+end
+println("Cells with phase timings: ", nrow(timings_df))
+
+function _phase_values(df, ph)
+    return Float64.(collect(skipmissing(df[!, Symbol(ph)])))
+end
+
+function draw_phase_box(df)
+    p = plot(title="Phase durations — box plots (h)", xlabel="Phase", ylabel="Duration (h)", legend=false,
+             xticks=(1:4, PHASE_ORDER), size=(700, 420))
+    for (i, ph) in enumerate(PHASE_ORDER)
+        vals = _phase_values(df, ph)
+        isempty(vals) && continue
+        col = PHASE_COLORS[ph]
+        xs = fill(Float64(i), length(vals)) .+ 0.08 .* (rand(length(vals)) .- 0.5)
+        scatter!(p, xs, vals, markersize=2.4, marker_color=col, marker_alpha=0.45, label="")
+        q = quantile(vals, [0.25, 0.5, 0.75])
+        plot!(p, [i - 0.25, i + 0.25, i + 0.25, i - 0.25, i - 0.25], [q[1], q[1], q[3], q[3], q[1]],
+              color=col, linewidth=1.6, label="")
+        plot!(p, [i - 0.2, i + 0.2], [q[2], q[2]], color=:black, linewidth=2.2, label="")
+    end
+    p
+end
+
+function _kde_curve(vals; npts=60)
+    n = length(vals)
+    (n == 0) && return Float64[], Float64[]
+    h = 1.06 * std(vals) * n^(-0.2)
+    if !isfinite(h) || h <= 0
+        h = 0.2
+    end
+    lo = minimum(vals) - 3h
+    hi = maximum(vals) + 3h
+    ys = collect(range(lo, hi, length=npts))
+    dens = [sum(exp(-0.5 * ((y - v) / h)^2) for v in vals) / (n * h * sqrt(2pi)) for y in ys]
+    dmax = maximum(dens)
+    dmax <= 0 && (dmax = 1.0)
+    return dens ./ dmax, ys
+end
+
+function draw_phase_violin(df)
+    p = plot(title="Phase durations — violin plots (h)", xlabel="Phase", ylabel="Duration (h)", legend=false,
+             xticks=(1:4, PHASE_ORDER), size=(700, 420))
+    for (i, ph) in enumerate(PHASE_ORDER)
+        vals = _phase_values(df, ph)
+        isempty(vals) && continue
+        dens, ys = _kde_curve(vals)
+        xs_poly = vcat(Float64(i) .+ dens .* 0.35, reverse(Float64(i) .- dens .* 0.35))
+        ys_poly = vcat(ys, reverse(ys))
+        plot!(p, Shape(xs_poly, ys_poly), color=PHASE_COLORS[ph], alpha=0.35, linecolor=PHASE_COLORS[ph], label="")
+        scatter!(p, fill(Float64(i), length(vals)) .+ 0.05 .* (rand(length(vals)) .- 0.5), vals,
+                 markersize=2.0, marker_color=PHASE_COLORS[ph], marker_alpha=0.5, label="")
+    end
+    p
+end
+
+box_p = draw_phase_box(timings_df)
+display(box_p)
+savefig(box_p, "cellcycle_boxplots.pdf")
+savefig(box_p, "cellcycle_boxplots.png")
+violin_p = draw_phase_violin(timings_df)
+display(violin_p)
+savefig(violin_p, "cellcycle_violinplots.pdf")
+savefig(violin_p, "cellcycle_violinplots.png")
+
+bars_df = timings_df[1:min(nrow(timings_df), 40), :]
+pstack = plot(title="Total cell-cycle time split by phase", xlabel="Sample", ylabel="Duration (h)",
+              legend=:topright, size=(800, 420))
+if nrow(bars_df) > 0
+    bottoms = zeros(nrow(bars_df))
+    labels = [string(get(bars_df.cell_id, i, i)) for i in 1:nrow(bars_df)]
+    for ph in PHASE_ORDER
+        vals = _phase_values(bars_df, ph)
+        bar!(pstack, 1:length(vals), vals; bottom=bottoms, label=ph, color=PHASE_COLORS[ph], bar_width=0.8)
+        bottoms .+= vals
+    end
+    plot!(pstack, xticks=(1:length(labels), labels), xrotation=45)
+end
+display(pstack)
+savefig(pstack, "cellcycle_stacked.pdf")
+savefig(pstack, "cellcycle_stacked.png")
+
+if nrow(frames_df) > 0
+    lastf = frames_df[end, :]
+    counts = [Float64(lastf[Symbol(ph)]) for ph in PHASE_ORDER]
+    p_pi = bar(PHASE_ORDER, counts; color=[PHASE_COLORS[ph] for ph in PHASE_ORDER], legend=false,
+               title="Virtual PI staining — cells in each phase (t = $(lastf.time_h) h)", ylabel="Cells", size=(700, 420))
+    display(p_pi)
+    savefig(p_pi, "cellcycle_virtualPI.pdf")
+    savefig(p_pi, "cellcycle_virtualPI.png")
+end
+
+if nrow(segments_df) > 0
+    cell_ids = unique(segments_df.cell_id)
+    max_t = maximum(Float64.(segments_df.end_h))
+    max_t = max(max_t, 1.0)
+    ts = collect(range(0, max_t, length=160))
+    codes = zeros(length(cell_ids), length(ts))
+    for (ri, cid) in enumerate(cell_ids)
+        sub = segments_df[segments_df.cell_id .== cid, :]
+        for r in eachrow(sub)
+            ci = findfirst(==(string(r.phase)), PHASE_ORDER)
+            ci === nothing && continue
+            for (j, t) in enumerate(ts)
+                if t >= r.start_h && t <= r.end_h
+                    codes[ri, j] = ci
+                end
+            end
+        end
+    end
+    cols = cgrad(["#ffffff", PHASE_COLORS["G1"], PHASE_COLORS["S"], PHASE_COLORS["G2"], PHASE_COLORS["M"]])
+    p_heat = heatmap(ts, 1:length(cell_ids), codes; color=cols, clim=(0, 4), colorbar=false,
+                     title="Cell-cycle phase time course (rows = cells)", xlabel="Time (h)", ylabel="Cell",
+                     size=(900, 520))
+    display(p_heat)
+    savefig(p_heat, "cellcycle_heatmap.pdf")
+    savefig(p_heat, "cellcycle_heatmap.png")
+end
+'''
+
+
+def generate_run_analysis_notebook(slug, include=None):
+    rdir = os.path.join(RESULTS_DIR, slug)
+    if not (slug_ok(slug) and os.path.isfile(os.path.join(rdir, "metadata.json"))):
+        return None, "unknown run"
+    meta = json.load(open(os.path.join(rdir, "metadata.json")))
+    inc = set([x.strip().lower() for x in str(include or "").split(",") if x.strip()])
+    if not inc:
+        inc = {"overview", "cellcycle", "analyses"}
+    if "all" in inc:
+        inc |= {"overview", "cellcycle", "analyses"}
+    cells = []
+    body_cells = []
+    cells.append(_notebook_md_cell(
+        "# Analysis notebook: %s\n\n"
+        "Result slug: `%s` (%s)\n\n"
+        "Generated by the Multiscale Modelling Tool. This notebook is self-contained: the first code cell embeds this result's data files under `data/`, and the following cells recreate the cell-cycle analysis and/or notebook-detected predefined analyses with Julia (CSV, DataFrames, Statistics, Plots).\n" % (meta.get("title") or slug, slug, meta.get("kind") or "")
+    ))
+    data_files = {}
+    analyses_specs = []
+    if "overview" in inc:
+        fp = os.path.join(rdir, "series.csv")
+        if os.path.isfile(fp):
+            try:
+                data_files["series.csv"] = open(fp, errors="replace").read()
+            except Exception:
+                pass
+        body_cells.append(_notebook_md_cell("## Run overview: cell numbers and stored species mean ± SD\n\nRecreates the standard result time-course plots from the run's series.csv.\n"))
+        body_cells.append(_notebook_code_cell('''using CSV, DataFrames, Plots, Statistics
+gr()
+series_df = CSV.read(joinpath("data", "series.csv"), DataFrame)
+t = Float64.(series_df[!, :time_h])
+count_col = nothing
+for c in (:n_tumour, :n_cells, :total_cells, :cell_count, :cells)
+    if c in propertynames(series_df)
+        global count_col = c
+        break
+    end
+end
+if count_col !== nothing
+    p1 = plot(t, Float64.(series_df[!, count_col]); label="cells", xlabel="Time (h)", ylabel="Cells",
+              title="Cell numbers over time", linewidth=2, legend=false, size=(800, 380))
+    display(p1)
+    savefig(p1, "cell_numbers.pdf")
+    savefig(p1, "cell_numbers.png")
+end
+mean_cols = [c for c in propertynames(series_df) if startswith(string(c), "mean_")]
+if !isempty(mean_cols)
+    p2 = plot(; xlabel="Time (h)", ylabel="Mean concentration", title="Stored species mean ± SD",
+              legend=:topright, size=(900, 460))
+    for c in mean_cols
+        y = Float64.(series_df[!, c])
+        label = replace(string(c), "mean_" => "")
+        sdcol = Symbol("sd_" * string(label))
+        if sdcol in propertynames(series_df)
+            sd = Float64.(series_df[!, sdcol])
+            plot!(p2, t, y; ribbon=sd, fillalpha=0.18, label=label, linewidth=1.5)
+        else
+            plot!(p2, t, y; label=label, linewidth=1.5)
+        end
+    end
+    display(p2)
+    savefig(p2, "stored_species_mean_sd.pdf")
+    savefig(p2, "stored_species_mean_sd.png")
+end
+''', len(body_cells)))
+    if "analyses" in inc:
+        payload, _err = run_sheet_analyses_payload(slug)
+        if payload:
+            analyses_specs = [x.get("spec") for x in payload.get("analyses") or [] if isinstance(x.get("spec"), dict)]
+        if not analyses_specs:
+            spec, _jid = _load_job_spec(slug)
+            if spec and isinstance(spec.get("sheet_analyses"), list):
+                analyses_specs = spec["sheet_analyses"]
+        if analyses_specs and notebook_analyses_mod is not None:
+            for fn in ("series.csv", "events.csv", "lineage.csv"):
+                fp = os.path.join(rdir, fn)
+                if os.path.isfile(fp):
+                    try:
+                        data_files[fn] = open(fp, errors="replace").read()
+                    except Exception:
+                        pass
+    if "cellcycle" in inc and cellcycle_mod is not None:
+        try:
+            cc = cellcycle_mod.analyze_spatial_result(rdir, slug=slug)
+        except Exception:
+            cc = None
+        blocks = _cellcycle_csv_blocks(cc)
+        if blocks:
+            data_files["cellcycle_cells.csv"], data_files["cellcycle_frames.csv"], data_files["cellcycle_segments.csv"] = blocks
+            body_cells.append(_notebook_md_cell("## Cell cycle analysis\n\nPhases are inferred from each cell's Cdh1/cycA/cycB/cycE/Mass trajectory using the Get_CC_transitions switching-point logic (G1/S, S/G2, G2/M, M).\n"))
+            body_cells.append(_notebook_code_cell(_CELLCYCLE_JULIA_CODE, len(body_cells)))
+        elif "analyses" not in inc or not analyses_specs:
+            body_cells.append(_notebook_md_cell("## Cell cycle analysis\n\nNo cell-cycle phase data is available for this result (spatial snapshots must include Cdh1, cycA, cycB, cycE and Mass; new spatial runs record these automatically).\n"))
+    if data_files:
+        wl = ["# Write the embedded result data next to this notebook", "mkpath(\"data\")"]
+        for fn, txt in data_files.items():
+            wl.append("open(joinpath(\"data\", %s), \"w\") do io" % json.dumps(fn))
+            wl.append("    write(io, " + _jl_raw_literal(txt) + ")")
+            wl.append("end")
+        cells.append(_notebook_code_cell("\n".join(wl), len(cells)))
+    if analyses_specs and notebook_analyses_mod is not None:
+        try:
+            an_nb = notebook_analyses_mod.build_analysis_notebook(slug, analyses_specs, result_dir="data", title="Predefined analyses from imported notebook")
+            body_cells.append(_notebook_md_cell("## Predefined analyses detected from the imported notebook\n\nThese plots mirror the analysis code detected in the model-import notebook.\n"))
+            for c in an_nb.get("cells", []):
+                if c.get("cell_type") == "code":
+                    body_cells.append(_notebook_code_cell("".join(c.get("source", [])), len(body_cells)))
+        except Exception:
+            pass
+    cells.extend(body_cells)
+    if len(cells) <= 1:
+        cells.append(_notebook_code_cell("# No cell-cycle data or detected analyses were available for this result.\nprintln(\"Nothing to analyse\")", 1))
+    nb = {
+        "cells": cells,
+        "metadata": {"kernelspec": {"display_name": "Julia 1.13", "language": "julia", "name": "julia-1.13"},
+                     "language_info": {"name": "julia", "version": "1.13"}},
+        "nbformat": 4, "nbformat_minor": 5,
+    }
+    return json.dumps(nb, indent=1).encode(), None
 
 
 # ---------------------------------------------------------------- lineage trees
@@ -3436,6 +4339,12 @@ def analyze_sheet(notebook_content, filename=""):
     td_params = _extract_julia_string_dict(clean, "tdParamDict")
     signal_parameters = dict(_DEFAULT_SIGNAL_PARAMETERS)
     signal_parameters.update({str(k): str(v) for k, v in td_params.items() if str(k).strip() and str(v).strip()})
+    analyses = []
+    if notebook_analyses_mod is not None:
+        try:
+            analyses = notebook_analyses_mod.detect_sheet_analyses(nb) or []
+        except Exception:
+            analyses = []
 
     # sheet_parameters convenience
     def _minutes_to_h(v):
@@ -3467,6 +4376,9 @@ def analyze_sheet(notebook_content, filename=""):
         "callback_summary": _callback_summary(callbacks),
         "has_callbacks": bool(callbacks),
         "signal_parameters": signal_parameters,
+        "analyses": analyses,
+        "analysis_titles": [str(a.get("title") or a.get("type") or "") for a in analyses],
+        "analysis_required_species": (notebook_analyses_mod.analysis_required_species(analyses) if (notebook_analyses_mod is not None and analyses) else []),
     }
 
 
@@ -3962,8 +4874,10 @@ def resolve_imported_model(modules_payload, linking_payload, name=None, notebook
             except Exception:
                 ok = False
         if ok:
-            matched = {k: cand.get(k) for k in ("id", "name", "modules", "linking", "predefined", "callbacks", "signal_parameters")}
-            return {"matched": matched, "matched_id": cand.get("id")}
+            matched = {k: cand.get(k) for k in ("id", "name", "modules", "linking", "predefined", "callbacks", "signal_parameters", "sheet_analyses")}
+            if isinstance(analysis, dict) and analysis.get("analyses"):
+                matched["sheet_analyses"] = analysis.get("analyses")
+            return {"matched": matched, "matched_id": cand.get("id"), "sheet_analyses": (analysis.get("analyses") if isinstance(analysis, dict) else None) or []}
     if not name or not str(name).strip():
         return {"needs_name": True}
     name = str(name).strip()
@@ -3986,12 +4900,15 @@ def resolve_imported_model(modules_payload, linking_payload, name=None, notebook
         manifest["callbacks"] = cbks
     if sig_params:
         manifest["signal_parameters"] = sig_params
+    if analysis and analysis.get("analyses"):
+        manifest["sheet_analyses"] = analysis.get("analyses")
     if analysis:
         summary = {
             "parameters": analysis.get("parameters"),
             "signals": {k: {ph: v.get("function") for ph, v in (d or {}).items()} for k, d in (analysis.get("signals") or {}).items()},
             "conditions": analysis.get("conditions"),
             "callbacks": _callback_summary(cbks or {}),
+            "analyses": analysis.get("analysis_titles") or [],
         }
         manifest["sheet_import"] = summary
     if notebook_content:
