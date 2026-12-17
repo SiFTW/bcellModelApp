@@ -1666,31 +1666,50 @@
           return;
         }
         const times = res.time || [], means = res.mean || [], sds = res.sd || null;
-        const pts = [], bands = [];
+        const repSds = res.rep_sd || null;
+        const pts = [];
         for (let i = 0; i < times.length; i++) {
           const t = Number(times[i]), v = Number(means[i]);
           if (!Number.isFinite(t) || !Number.isFinite(v)) continue;
           pts.push([t, v]);
-          if (sds && sds[i] !== null && sds[i] !== undefined && Number.isFinite(Number(sds[i]))) {
-            const sdv = Number(sds[i]);
-            bands.push([v - sdv, v + sdv]);
-          } else bands.push(null);
         }
         if (!pts.length) {
           wrap.innerHTML = '<h4>Concentration over time</h4><p class="muted" style="font-size:12.5px">No finite concentration points were stored for ' + xesc(spName) + '.</p>';
           return;
         }
-        const hasSd = bands.some(Boolean);
-        const heading = 'Concentration over time — ' + (hasSd ? 'mean ± SD' : 'mean');
-        wrap.innerHTML = '<h4>' + heading + '</h4>' +
-          '<canvas id="sbgnRunSpeciesCanvas" style="width:100%;height:220px" class="main-chart"></canvas>' +
-          '<p class="muted sbgn-plot-note">' + xesc(res.note || '') + '</p>';
-        const canvas = $('#sbgnRunSpeciesCanvas', wrap);
-        if (canvas && typeof drawChart === 'function') {
-          const series = { label: spName, color: PALETTE[0], points: pts, visible: true };
-          if (hasSd) series.band = bands;
-          drawChart(canvas, [series], { xLabel: res.time_label || 'time_h', yLabel: spName, width: 300, height: 220, small: true });
+        const repsN = Math.max(1, Number(res.replicates || 1) || 1);
+        const hasCellSd = !!(sds && sds.some(x => x !== null && x !== undefined && Number.isFinite(Number(x))));
+        const hasRepSd = !!(repSds && repSds.some(x => x !== null && x !== undefined && Number.isFinite(Number(x))));
+        const canChoose = repsN > 1 && hasCellSd && hasRepSd;
+        let errMode = (repsN > 1 && hasRepSd) ? 'replicate' : 'cell';
+        function bandsFor(mode) {
+          const src = (mode === 'replicate' && hasRepSd) ? repSds : (hasCellSd ? sds : null);
+          if (!src) return null;
+          const out = [];
+          for (let i = 0; i < times.length; i++) {
+            const v = Number(means[i]), sd = (src[i] === null || src[i] === undefined) ? NaN : Number(src[i]);
+            out.push(Number.isFinite(v) && Number.isFinite(sd) && sd >= 0 ? [v - sd, v + sd] : null);
+          }
+          return out.some(Boolean) ? out : null;
         }
+        function renderSpeciesPlot() {
+          const bands = bandsFor(errMode);
+          const hasBand = !!bands;
+          const which = errMode === 'replicate' ? ('across ' + repsN + ' replicates') : 'across cells';
+          wrap.innerHTML = '<h4>Concentration over time — ' + (hasBand ? 'mean ± SD ' + which : 'mean') + '</h4>' +
+            (canChoose ? '<label class="field" style="max-width:180px;margin:4px 0"><span class="lbl">Error region</span><select id="sbgnSpeciesErrMode"><option value="replicate">Replicates</option><option value="cell">Cells</option></select></label>' : '') +
+            '<canvas id="sbgnRunSpeciesCanvas" style="width:100%;height:220px" class="main-chart"></canvas>' +
+            '<p class="muted sbgn-plot-note">' + xesc(res.note || '') + '</p>';
+          const sel = $('#sbgnSpeciesErrMode', wrap);
+          if (sel) { sel.value = errMode; sel.addEventListener('change', () => { errMode = sel.value === 'cell' ? 'cell' : 'replicate'; renderSpeciesPlot(); }); }
+          const canvas = $('#sbgnRunSpeciesCanvas', wrap);
+          if (canvas && typeof drawChart === 'function') {
+            const series = { label: spName, color: PALETTE[0], points: pts, visible: true };
+            if (bands) series.band = bands;
+            drawChart(canvas, [series], { xLabel: res.time_label || 'time_h', yLabel: spName, width: 300, height: 220, small: true });
+          }
+        }
+        renderSpeciesPlot();
         if (state.opts && typeof state.opts.onSpeciesClick === 'function') {
           try { state.opts.onSpeciesClick(spName, moduleName, pts); } catch (e) { /* ignore */ }
         }

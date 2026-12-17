@@ -161,8 +161,19 @@ def species_payload(rdir, slug, species):
         mi, sdi = _find_species_columns(header, species)
         if mi is None:
             continue
+        mcol = str(header[mi] or "").strip()
+        rep_candidates = []
+        if mcol.lower().startswith("mean_"):
+            rep_candidates.append("rep_sd_" + mcol)
+        rep_candidates.extend(["rep_sd_" + species, "rep_sd_mean_" + species])
+        rdi = None
+        for cand in rep_candidates:
+            idx = _find_col(header, [cand])
+            if idx is not None:
+                rdi = idx
+                break
         ti, tlabel = _find_time_col(header)
-        times, means, sds = [], [], []
+        times, means, sds, rep_sds = [], [], [], []
         for row in rows:
             if len(row) <= max(ti, mi):
                 continue
@@ -171,12 +182,25 @@ def species_payload(rdir, slug, species):
             if t is None or v is None:
                 continue
             sdv = _finite(row[sdi]) if (sdi is not None and len(row) > sdi) else None
+            rsv = _finite(row[rdi]) if (rdi is not None and len(row) > rdi) else None
             times.append(t)
             means.append(v)
             sds.append(sdv)
+            rep_sds.append(rsv)
         if not times:
             continue
         has_sd = any(x is not None for x in sds)
+        has_rep_sd = any(x is not None for x in rep_sds)
+        reps = 1
+        try:
+            reps = max(1, int(json.load(open(os.path.join(rdir, "metadata.json"))).get("replicates") or 1))
+        except Exception:
+            reps = 1
+        note_parts = ["from " + source_name]
+        if has_rep_sd and reps > 1:
+            note_parts.append(str(reps) + " replicates (SD across replicate means)")
+        if has_sd:
+            note_parts.append("cell-level SD")
         return {
             "available": True,
             "slug": slug,
@@ -186,10 +210,12 @@ def species_payload(rdir, slug, species):
             "time": times,
             "mean": means,
             "sd": sds if has_sd else None,
+            "rep_sd": rep_sds if has_rep_sd else None,
             "has_sd": has_sd,
+            "has_rep_sd": has_rep_sd,
+            "replicates": reps,
             "n_points": len(times),
-            "note": ("Mean ± SD from " + source_name + ".") if has_sd else (
-                "This run recorded mean concentrations only; standard deviation was not stored."),
+            "note": "Mean ± " + (", ".join(note_parts)) + ".",
         }
 
     # 2) Fallback: compute population mean ± SD from per-cell spatial snapshots.

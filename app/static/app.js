@@ -501,6 +501,7 @@ function seriesVarPairs(vars) {
   const set = new Set(arr);
   const dropped = new Set();
   arr.forEach(v => {
+    if (/^rep_sd_/.test(v)) { dropped.add(v); return; }
     const m = /^sd_(.+)$/.exec(v);
     if (m && set.has('mean_' + m[1])) dropped.add(v);
   });
@@ -511,6 +512,20 @@ function sdColumnFor(varName, columns) {
   if (!m) return null;
   const cand = 'sd_' + m[1];
   return Array.isArray(columns) && columns.indexOf(cand) !== -1 ? cand : null;
+}
+function repSdColumnFor(varName, columns) {
+  const cand = 'rep_sd_' + String(varName || '');
+  return Array.isArray(columns) && columns.indexOf(cand) !== -1 ? cand : null;
+}
+function chosenErrorColumn(varName, columns, mode, replicates) {
+  const cell = sdColumnFor(varName, columns);
+  const rep = repSdColumnFor(varName, columns);
+  const n = Number(replicates) || 1;
+  if (cell && rep && n > 1) return mode === 'cell' ? cell : rep;
+  if (rep && n > 1) return rep;
+  if (cell) return cell;
+  if (rep) return rep;
+  return null;
 }
 function bandFillColor(col) {
   const rgb = (typeof hexToRgbColor === 'function' && hexToRgbColor(col)) || [31, 119, 180];
@@ -2546,6 +2561,7 @@ async function renderHome(app, query) {
         '<span id="divCVCustWrap" class="hidden-section"><input type="number" id="divCVCustom" value="0.072" step="any" min="0" style="margin-top:6px"></span></div>' +
       '<label class="field"><span class="lbl">Duration (duration_h, hours)</span><input type="number" id="durationH" value="72" min="0" step="any"></label>' +
       '<label class="field"><span class="lbl">Seed</span><input type="number" id="seed" value="123" step="1"></label>' +
+      '<label class="field" title="Run the whole simulation this many times with consecutive seeds (seed, seed+1, …). Replicates are combined into one result with replicate ± SD error regions instead of appearing as separate runs."><span class="lbl">Replicates</span><input type="number" id="replicates" value="1" min="1" max="50" step="1"><span class="field-hint">Runs the full simulation N times with consecutive seeds (seed, seed+1, …); combines them into one result with replicate error regions.</span></label>' +
       '<label class="field"><span class="lbl">CPU cores</span>' +
         '<input type="number" id="cores" value="8" min="1" max="16" step="1">' +
         '<span class="field-hint">Server enforces a hard cap and leaves cores free for other users.</span></label>' +
@@ -4616,6 +4632,7 @@ async function renderHome(app, query) {
         divCV,
         duration_h: durationH,
         seed: parseInt($('#seed').value, 10) || 0,
+        replicates: Math.max(1, parseInt($('#replicates') ? $('#replicates').value : '1', 10) || 1),
         cores,
         screen: $('#screenFounders') ? !!$('#screenFounders').checked : (mode === 'spatial'),
         curves,
@@ -4661,6 +4678,8 @@ async function renderHome(app, query) {
       $('#nFounders').value = Number.isFinite(Number(cfg.n_founders)) ? Number(cfg.n_founders) : 100;
       $('#durationH').value = Number.isFinite(Number(cfg.duration_h)) ? Number(cfg.duration_h) : 72;
       $('#seed').value = Number.isFinite(Number(cfg.seed)) ? Number(cfg.seed) : 123;
+      const repEl = $('#replicates');
+      if (repEl) repEl.value = Math.max(1, parseInt(cfg.replicates, 10) || 1);
       const screenCb = $('#screenFounders');
       if (screenCb) { screenCb.checked = (cfg.screen === undefined || cfg.screen === null) ? (mode === 'spatial') : !!cfg.screen; screenCb.dataset.auto = '0'; }
       if (cfg.cores !== undefined && cfg.cores !== null && Number.isFinite(Number(cfg.cores))) {
@@ -4900,14 +4919,14 @@ async function renderResults(app) {
     displayedSlugs = filtered.map(r => String(r.slug || '')).filter(Boolean);
     const wrap = $('#resTableWrap');
     if (!filtered.length) { wrap.innerHTML = '<p class="muted">No results match the current filters.</p>'; return; }
-    wrap.innerHTML = '<table class="data"><thead><tr><th>Compare</th><th>Run</th><th>Kind</th><th>Condition</th><th>Treatment</th><th class="num">Founders</th><th class="num">divCV</th><th class="num">Duration (h)</th><th>Snapshots</th><th>Repro</th><th>New run</th></tr></thead><tbody>' +
+    wrap.innerHTML = '<table class="data"><thead><tr><th>Compare</th><th>Run</th><th>Kind</th><th>Condition</th><th>Treatment</th><th class="num">Founders</th><th>Replicates</th><th class="num">divCV</th><th class="num">Duration (h)</th><th>Snapshots</th><th>Repro</th><th>New run</th></tr></thead><tbody>' +
       filtered.map(r => {
         const slug = String(r.slug || '');
         return '<tr><td><input type="checkbox" class="cmp-check" data-slug="' + esc(slug) + '"' + (compareSet.has(slug) ? ' checked' : '') + ' aria-label="Select ' + esc(slug) + ' for compare"></td>' +
           '<td><a class="results-table-title" href="#/run/' + enc(slug) + '">' + esc(r.title || slug) + '</a>' + (r.title && slug !== r.title ? '<br><small class="muted">' + esc(slug) + '</small>' : '') + '</td>' +
           '<td>' + (r.kind ? '<span class="badge ' + esc(r.kind) + '">' + esc(r.kind) + '</span>' : '—') + '</td>' +
           '<td>' + esc(r.condition || '—') + '</td><td>' + esc(r.treatment || '—') + '</td>' +
-          '<td class="num">' + esc(fmt(r.n_founders)) + '</td><td class="num">' + esc(fmt(r.divCV)) + '</td><td class="num">' + esc(fmt(r.duration_h)) + '</td>' +
+          '<td class="num">' + esc(fmt(r.n_founders)) + '</td><td>' + esc(replicateText(r, true)) + '</td><td class="num">' + esc(fmt(r.divCV)) + '</td><td class="num">' + esc(fmt(r.duration_h)) + '</td>' +
           '<td>' + (r.has_snapshots ? 'yes' : 'no') + '</td>' +
           '<td>' + (slug ? '<a href="/api/results/' + enc(slug) + '/repro.zip" download="reproduce_' + esc(slug) + '.zip" title="Download self-contained JupyterHub reproduction package (.zip)">Repro .zip</a>' : '—') + '</td>' +
           '<td>' + (slug ? '<a href="#/?recreate=' + enc(slug) + '" title="Start a new simulation populated from this result">Recreate</a>' : '—') + '</td></tr>';
@@ -4946,6 +4965,7 @@ async function renderRun(app, slug) {
     '<section class="card"><h2>Time series</h2>' +
       '<div class="toolbar"><label class="field"><span class="lbl">Variable</span><select id="varSelect"></select></label>' +
       '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="logToggle"> Log scale (y)</label>' +
+      '<label class="field hidden-section" id="runErrWrap" title="Choose whether shaded error bands show SD across replicate runs or SD across individual cells (when available)."><span class="lbl">Error region</span><select id="runErrMode"><option value="replicate">Replicates</option><option value="cell">Cells</option></select></label>' +
       '<label class="inline-check hidden-section" id="runTreatLineWrap" title="Overlay the treatment start time as a dashed vertical line on the plot"><input type="checkbox" id="runTreatLine"> Treatment start</label>' +
       '<label class="field run-gen-show" title="Overlay per-generation counts on the cell-number curve (generation 1 = line colour, each generation lighter towards white, semi-transparent)"><span class="lbl">Show generation</span><select id="runGenShow" disabled><option value="off">Off</option></select></label>' +
       '<button type="button" id="runExportCsv">Export data (CSV)</button>' +
@@ -5159,7 +5179,7 @@ async function renderRun(app, slug) {
     ['Kind', meta.kind ? '<span class="badge ' + esc(meta.kind) + '">' + esc(meta.kind) + '</span>' : '—'],
     ['Condition', esc(meta.condition || '—')], ['Treatment', esc(meta.treatment || '—')],
     ['Treatment start (h)', esc(fmt(meta.treatment_start_h))], ['divCV', esc(fmt(meta.divCV))],
-    ['Founders', esc(fmt(meta.n_founders))], ['Duration (h)', esc(fmt(meta.duration_h))],
+    ['Founders', esc(fmt(meta.n_founders))], ['Replicates', esc(replicateText(meta))], ['Duration (h)', esc(fmt(meta.duration_h))],
     ['Dimensions', esc(meta.dim !== undefined ? meta.dim : (meta.dimension !== undefined ? meta.dimension : ''))],
     ['Domain (µm)', esc(fmt(meta.domain_um))],
     ['Source', esc(meta.source || '—')], ['Screened', esc(boolText(meta.screened))],
@@ -5219,23 +5239,35 @@ async function renderRun(app, slug) {
     seriesData = await fetchJSON('/api/runs/' + enc(slug) + '/series');
     const columns = Array.isArray(seriesData.columns) ? seriesData.columns : [];
     const rows = Array.isArray(seriesData.rows) ? seriesData.rows : [];
+    const runReplicates = Math.max(1, Number(seriesData.replicates || meta.replicates || 1) || 1);
     let vars = [];
     if (Array.isArray(meta.series_vars) && meta.series_vars.length && columns.length) vars = meta.series_vars.filter(v => columns.indexOf(v) !== -1);
     if (!vars.length && Array.isArray(meta.series_vars) && meta.series_vars.length) vars = meta.series_vars.slice();
     if (!vars.length) vars = columns.filter(c => c !== 'time_h' && c !== 'time');
     vars = seriesVarPairs(vars);
     const sel = $('#varSelect');
-    sel.innerHTML = vars.map(v => '<option value="' + esc(v) + '">' + esc(v) + (sdColumnFor(v, columns) ? ' (mean ± SD)' : '') + '</option>').join('');
+    sel.innerHTML = vars.map(v => '<option value="' + esc(v) + '">' + esc(v) + ((sdColumnFor(v, columns) || repSdColumnFor(v, columns)) ? ' (mean ± SD)' : '') + '</option>').join('');
     if (vars.indexOf('n_tumour') !== -1) sel.value = 'n_tumour';
     const timeIdx = columns.indexOf('time_h') !== -1 ? columns.indexOf('time_h') : 0;
-    runExportState = { columns, rows, timeIdx };
+    runExportState = { columns, rows, timeIdx, replicates: runReplicates };
+    const errWrap = $('#runErrWrap');
+    const errModeEl = $('#runErrMode');
     function drawSeries(hoverX) {
       const v = sel.value;
       const vi = columns.indexOf(v);
-      const sdName = sdColumnFor(v, columns);
+      const cellSdName = sdColumnFor(v, columns);
+      const repSdName = repSdColumnFor(v, columns);
+      const hasChoice = runReplicates > 1 && !!cellSdName && !!repSdName;
+      if (errWrap) errWrap.classList.toggle('hidden-section', !hasChoice);
+      if (hasChoice && errModeEl && errModeEl.value !== 'cell') errModeEl.value = 'replicate';
+      const mode = (errModeEl && errModeEl.value === 'cell') ? 'cell' : 'replicate';
+      const sdName = chosenErrorColumn(v, columns, mode, runReplicates);
       const sdi = sdName ? columns.indexOf(sdName) : -1;
+      const sdKind = (sdName && sdName === repSdName && runReplicates > 1) ? 'replicate' : 'cell';
       $('#seriesNote').textContent = vi === -1 ? 'Variable “' + v + '” is not present in this series.' :
-        (rows.length + ' time points · variable ' + v + (sdi !== -1 ? ' · shaded band = mean ± SD (' + sdName + ')' : ''));
+        (rows.length + ' time points · variable ' + v +
+          (sdi !== -1 ? ' · shaded band = ± SD ' + (sdKind === 'replicate' ? 'across ' + runReplicates + ' replicates' : 'across cells') + ' (' + sdName + ')' : '') +
+          ' · ' + (runReplicates > 1 ? runReplicates + ' replicates' : 'single replicate'));
       const pts = [], bands = [];
       if (vi !== -1) {
         rows.forEach(r => {
@@ -5263,6 +5295,7 @@ async function renderRun(app, slug) {
     runSeriesDraw = drawSeries;
     sel.addEventListener('change', () => drawSeries(runHoverT));
     $('#logToggle').addEventListener('change', () => drawSeries(runHoverT));
+    if (errModeEl) errModeEl.addEventListener('change', () => drawSeries(runHoverT));
     if (runGenShowSel) runGenShowSel.addEventListener('change', () => drawSeries(runHoverT));
     if (runTreatLineEl) runTreatLineEl.addEventListener('change', () => {
       drawSeries(runHoverT);
@@ -5367,7 +5400,8 @@ async function renderRun(app, slug) {
       if (!state) return { error: 'No series data to export' };
       const vi = state.columns.indexOf(v);
       if (vi === -1) return { error: 'Variable “' + v + '” is not present in this series.' };
-      const sdName = sdColumnFor(v, state.columns);
+      const errModeEl = $('#runErrMode');
+      const sdName = chosenErrorColumn(v, state.columns, errModeEl ? errModeEl.value : 'replicate', state.replicates || 1);
       const sdi = sdName ? state.columns.indexOf(sdName) : -1;
       const pts = [], bands = [];
       state.rows.forEach(r => {
@@ -7020,6 +7054,20 @@ async function loadCompareResultsOnce() {
   }
   return cmpResultsPromise;
 }
+function replicateCount(m) {
+  const n = Number(m && m.replicates);
+  return Number.isFinite(n) && n >= 1 ? Math.round(n) : 1;
+}
+function replicateText(m, short) {
+  const n = replicateCount(m);
+  if (n <= 1) return short ? '1 (single)' : '1 (single replicate)';
+  const seeds = Array.isArray(m && m.replicate_seeds) ? m.replicate_seeds.filter(x => x !== null && x !== undefined && x !== '') : [];
+  if (!short && seeds.length) {
+    const ss = seeds.map(String);
+    return n + ' replicates (seeds ' + ss[0] + (ss.length > 1 ? '–' + ss[ss.length - 1] : '') + ')';
+  }
+  return n + (short ? ' reps' : ' replicates');
+}
 function cmpRunLabel(m) {
   if (!m) return '';
   return String(m.condition || m.treatment || m.title || m.slug || '');
@@ -7218,6 +7266,7 @@ async function renderCompare(app, query) {
         '<label class="field" for="cmpVar"><span class="lbl">Variable</span><select id="cmpVar"></select></label>' +
         '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpLog"> Log scale (y)</label>' +
         '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpNorm"> Per 100 founders</label>' +
+        '<label class="field hidden-section" id="cmpErrWrap" title="Choose replicate SD bands or individual-cell SD bands where available"><span class="lbl">Error region</span><select id="cmpErrMode"><option value="replicate">Replicates</option><option value="cell">Cells</option></select></label>' +
         '<label class="inline-check" style="padding-bottom:8px" title="Overlay treatment start times as dashed vertical lines"><input type="checkbox" id="cmpTreatLine"> Treatment start</label>' +
         '<button type="button" id="cmpJumpCC">Cell-cycle phase line graphs</button>' +
         '<button type="button" id="cmpShare">Copy share link</button>' +
@@ -7290,6 +7339,9 @@ async function renderCompare(app, query) {
   const normEl = $('#cmpNorm');
   const cmpTreatLineEl = $('#cmpTreatLine');
   if (cmpTreatLineEl) cmpTreatLineEl.checked = wantTreat;
+  const cmpErrModeEl = $('#cmpErrMode');
+  const cmpErrWrap = $('#cmpErrWrap');
+  if (cmpErrModeEl) cmpErrModeEl.addEventListener('change', () => drawCompare(null));
   const setSel = $('#cmpSet');
   const kindEl = $('#cmpKind');
   const divCVEl = $('#cmpDivCV');
@@ -7508,7 +7560,7 @@ async function renderCompare(app, query) {
         const checked = (checkedOverride === null || checkedOverride === undefined) ? true : checkedOverride.has(slug);
         const kind = String(m.kind || '');
         const hint = 'divCV ' + ((m.divCV === null || m.divCV === undefined || m.divCV === '') ? '—' : fmt(m.divCV)) +
-          ' · ' + (cmpIsScreened(m) ? 'screened' : 'unscreened');
+          ' · ' + (cmpIsScreened(m) ? 'screened' : 'unscreened') + ' · ' + replicateText(m, true);
         return '<label class="cmp-match-item"><input type="checkbox" class="cmp-match-check" data-slug="' + esc(slug) + '"' + (checked ? ' checked' : '') + ' aria-label="Plot ' + esc(label) + '">' +
           '<span class="cmp-match-label">' + esc(label) + '</span>' +
           (kind ? '<span class="badge ' + esc(kind.toLowerCase()) + '">' + esc(kind) + '</span>' : '') +
@@ -7580,11 +7632,13 @@ async function renderCompare(app, query) {
     if (!union.length) union.push(chosen);
     const hasSdFor = v => {
       const m = /^mean_(.+)$/.exec(String(v || ''));
-      if (!m) return false;
-      const sdv = 'sd_' + m[1];
+      const candidates = [];
+      if (m) candidates.push('sd_' + m[1]);
+      candidates.push('sd_' + String(v || ''), 'rep_sd_' + String(v || ''));
       return activeSlugs.some(slug => {
         const meta = resultsBySlug.get(slug);
-        return meta && Array.isArray(meta.series_vars) && meta.series_vars.map(String).indexOf(sdv) !== -1;
+        const sv = meta && Array.isArray(meta.series_vars) ? meta.series_vars.map(String) : [];
+        return candidates.some(c => c && sv.indexOf(c) !== -1);
       });
     };
     varSel.innerHTML = union.map(v => '<option value="' + esc(v) + '">' + esc(v) + (hasSdFor(v) ? ' (mean ± SD)' : '') + '</option>').join('');
@@ -7609,7 +7663,7 @@ async function renderCompare(app, query) {
       return;
     }
     legendEntriesEl.innerHTML = seriesRaw.map(s =>
-      '<button type="button" class="legend-chip cmp-legend-entry' + (hiddenSlugs.has(s.slug) ? ' off' : '') + '" data-slug="' + esc(s.slug) + '" title="' + esc(s.slug) + '"><span class="swatch" style="background:' + esc(s.color) + '"></span><span class="cmp-legend-label">' + esc(s.label || s.slug) + '</span></button>'
+      '<button type="button" class="legend-chip cmp-legend-entry' + (hiddenSlugs.has(s.slug) ? ' off' : '') + '" data-slug="' + esc(s.slug) + '" title="' + esc(s.slug + (replicateCount(s) > 1 ? ' · ' + replicateCount(s) + ' replicates' : ' · 1 replicate (single)')) + '"><span class="swatch" style="background:' + esc(s.color) + '"></span><span class="cmp-legend-label">' + esc(s.label || s.slug) + '</span></button>'
     ).join('');
   }
   function compareTreatmentVlines() {
@@ -7624,13 +7678,33 @@ async function renderCompare(app, query) {
       x: t, label: 'Treatment start (' + fmt(t) + ' h)', color: '#b45309'
     }));
   }
+  function cmpSdPointsFor(s, mode) {
+    if (!s) return null;
+    if (mode === 'cell') return (Array.isArray(s.sd_points) && s.sd_points.length) ? s.sd_points : null;
+    if (replicateCount(s) > 1 && Array.isArray(s.rep_sd_points) && s.rep_sd_points.length) return s.rep_sd_points;
+    return null;
+  }
+  function updateCompareErrorControls() {
+    const v = (varSel && varSel.value) || urlVar || 'n_tumour';
+    const repAvail = seriesRaw.some(s => replicateCount(s) > 1 && Array.isArray(s.rep_sd_points) && s.rep_sd_points.length);
+    const cellAvail = seriesRaw.some(s => Array.isArray(s.sd_points) && s.sd_points.length);
+    const show = repAvail && cellAvail;
+    if (cmpErrWrap) cmpErrWrap.classList.toggle('hidden-section', !show);
+    if (cmpErrModeEl) {
+      if (show && cmpErrModeEl.value !== 'cell') cmpErrModeEl.value = 'replicate';
+      if (!show) cmpErrModeEl.value = repAvail ? 'replicate' : 'cell';
+    }
+    return { v, repAvail, cellAvail, mode: (cmpErrModeEl && cmpErrModeEl.value === 'cell') ? 'cell' : 'replicate' };
+  }
   function drawCompare(hoverX) {
+    const errCtx = updateCompareErrorControls();
     const v = (varSel && varSel.value) || urlVar || 'n_tumour';
     const normalize = normEl.checked;
     const chartSeries = seriesRaw.map(s => {
       const factor = normalize && Number(s.n_founders) > 0 ? 100 / Number(s.n_founders) : 1;
       const pts = factor === 1 ? s.points : s.points.map(p => [p[0], p[1] * factor]);
-      const band = s.sd_points ? bandFromSdPoints(pts, s.sd_points, factor) : null;
+      const sdPts = cmpSdPointsFor(s, errCtx.mode);
+      const band = sdPts ? bandFromSdPoints(pts, sdPts, factor) : null;
       const o = { label: s.label || s.slug, color: s.color, visible: !hiddenSlugs.has(s.slug), points: pts, slug: s.slug, condition: s.condition };
       if (band) o.band = band;
       return o;
@@ -7666,7 +7740,7 @@ async function renderCompare(app, query) {
     return seriesRaw.filter(s => !hiddenSlugs.has(s.slug)).map(s => {
       const factor = normalize && Number(s.n_founders) > 0 ? 100 / Number(s.n_founders) : 1;
       const pts = factor === 1 ? s.points.map(p => [p[0], p[1]]) : s.points.map(p => [p[0], p[1] * factor]);
-      return { slug: s.slug, label: s.label || s.slug, color: s.color, points: pts, visible: true, condition: s.condition, n_founders: s.n_founders, sd_points: s.sd_points || null };
+      return { slug: s.slug, label: s.label || s.slug, color: s.color, points: pts, visible: true, condition: s.condition, n_founders: s.n_founders, sd_points: s.sd_points || null, rep_sd_points: s.rep_sd_points || null, replicates: replicateCount(s) };
     });
   }
   function compareExportContext() {
@@ -7697,9 +7771,11 @@ async function renderCompare(app, query) {
       vlines: compareTreatmentVlines()
     };
     const filenameBase = sanitizeExportBase('compare-' + v + (normalize ? '-per100' : ''));
+    const errModeNow = (cmpErrModeEl && cmpErrModeEl.value === 'cell') ? 'cell' : 'replicate';
     const visEntries = vis.map(s => {
       const factor = normalize && Number(s.n_founders) > 0 ? 100 / Number(s.n_founders) : 1;
-      const band = s.sd_points ? bandFromSdPoints(s.points, s.sd_points, factor) : null;
+      const sdPts = cmpSdPointsFor(s, errModeNow);
+      const band = sdPts ? bandFromSdPoints(s.points, sdPts, factor) : null;
       const o = { label: s.label, color: s.color, points: s.points, visible: true };
       if (band) o.band = band;
       return o;
@@ -7753,7 +7829,10 @@ async function renderCompare(app, query) {
       n_founders: s ? s.n_founders : undefined,
       color: CMP_PALETTE[i % CMP_PALETTE.length],
       points: cleanPoints(s && s.points),
-      sd_points: (s && Array.isArray(s.sd_points) && s.sd_points.length) ? s.sd_points : null
+      sd_points: (s && Array.isArray(s.sd_points) && s.sd_points.length) ? s.sd_points : null,
+      rep_sd_points: (s && Array.isArray(s.rep_sd_points) && s.rep_sd_points.length) ? s.rep_sd_points : null,
+      replicates: Math.max(1, Number(s && s.replicates) || 1),
+      replicate_seeds: (s && Array.isArray(s.replicate_seeds)) ? s.replicate_seeds : []
     }));
     if (errors.length) {
       setStatus(statusEl, 'Some runs could not be plotted:\n' + errors.map(e => String(e && e.slug ? e.slug : 'run') + ': ' + String(e && e.error ? e.error : 'unknown error')).join('\n'), 'error');
@@ -7896,14 +7975,19 @@ async function renderCompare(app, query) {
   if (cmpExportCsvBtn) cmpExportCsvBtn.addEventListener('click', () => {
     const ctx = compareExportContext();
     if (!ctx.vis.length) { setStatus(statusEl, 'No visible series to export', 'error'); return; }
-    const sdName = /^mean_(.+)$/.test(ctx.v) ? ('sd_' + ctx.v.slice(5)) : '';
-    const useSd = !!sdName && ctx.vis.some(s => Array.isArray(s.sd_points) && s.sd_points.length);
+    const errModeNow = (cmpErrModeEl && cmpErrModeEl.value === 'cell') ? 'cell' : 'replicate';
+    const useRepSd = errModeNow === 'replicate' && ctx.vis.some(s => replicateCount(s) > 1 && Array.isArray(s.rep_sd_points) && s.rep_sd_points.length);
+    const useCellSd = !useRepSd && ctx.vis.some(s => Array.isArray(s.sd_points) && s.sd_points.length);
+    const cellSdName = /^mean_(.+)$/.test(ctx.v) ? ('sd_' + ctx.v.slice(5)) : ('sd_' + ctx.v);
+    const sdName = useRepSd ? ('rep_sd_' + ctx.v) : (useCellSd ? cellSdName : '');
+    const useSd = !!sdName;
     const lines = ['series_slug,series_label,time_h,' + csvEscape(ctx.v) + (useSd ? ',' + csvEscape(sdName) : '')];
     ctx.vis.forEach(s => {
+      const srcSd = useRepSd ? s.rep_sd_points : s.sd_points;
       s.points.forEach((p, i) => {
         let line = csvEscape(s.slug) + ',' + csvEscape(s.label) + ',' + csvEscape(p[0]) + ',' + csvEscape(p[1]);
         if (useSd) {
-          const sp = Array.isArray(s.sd_points) ? s.sd_points[i] : null;
+          const sp = Array.isArray(srcSd) ? srcSd[i] : null;
           const sdv = sp === null || sp === undefined ? '' : (Array.isArray(sp) ? sp[1] : sp);
           line += ',' + csvEscape(sdv === null || sdv === undefined ? '' : sdv);
         }

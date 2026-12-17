@@ -7,6 +7,7 @@ a web-submitted job finishes.
 """
 import csv
 import json
+import math
 import os
 import re
 import shutil
@@ -30,7 +31,13 @@ def _write_metadata(slug, meta):
     d = os.path.join(RESULTS_ROOT, slug)
     os.makedirs(d, exist_ok=True)
     meta["slug"] = slug
-    meta["files"] = sorted(os.listdir(d))
+    if "replicates" not in meta or meta.get("replicates") in (None, ""):
+        meta["replicates"] = 1
+    try:
+        meta["replicates"] = max(1, int(meta.get("replicates") or 1))
+    except (TypeError, ValueError):
+        meta["replicates"] = 1
+    meta["files"] = sorted(x for x in os.listdir(d) if os.path.isfile(os.path.join(d, x)))
     with open(os.path.join(d, "metadata.json"), "w") as f:
         json.dump(meta, f, indent=1)
     return d
@@ -116,7 +123,7 @@ def import_bulk_condition(run_dir, cond, label, divcv, screened):
         "divCV": divcv, "n_founders": int(m.group(1)) if m else 100,
         "duration_h": tmax, "source": run_dir, "screened": bool(screened),
         "has_snapshots": False, "series_vars": ["time_h", "n_tumour"],
-        "created": _mtime_iso(run_dir),
+        "created": _mtime_iso(run_dir), "replicates": 1, "replicate_seeds": [],
     }
     _write_metadata(slug, meta)
     return slug
@@ -214,9 +221,391 @@ def import_spatial_run_dir(run_dir, screened, slug_override=None, title=None, me
         "has_snapshots": has_snap, "snapshot_stride": snap_stride,
         "series_vars": _series_vars(summary),
         "created": _mtime_iso(run_dir),
+        "replicates": 1,
     }
+    try:
+        if cfg.get("seed") is not None:
+            meta["seed"] = int(float(cfg.get("seed")))
+            meta["replicate_seeds"] = [meta["seed"]]
+    except (TypeError, ValueError):
+        pass
     if meta_extra:
         meta.update(meta_extra)
+    _write_metadata(base, meta)
+    return base
+
+
+
+# ---------------------------------------------------------------- replicate aggregation helpers
+def _fnum(v):
+    if v is None:
+        return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _fmt_num(v):
+    if v is None:
+        return "NaN"
+    if not math.isfinite(v):
+        return "NaN"
+    return repr(float(v))
+
+
+def _read_table(path):
+    if not os.path.isfile(path):
+        return [], []
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        rows = list(csv.reader(f))
+    if not rows:
+        return [], []
+    return [str(c or "").strip() for c in rows[0]], rows[1:]
+
+
+def _time_col_index(header):
+    for nm in ("time_h", "time", "t_h", "t"):
+        if nm in header:
+            return header.index(nm)
+    return 0
+
+
+def _table_by_time(header, rows):
+    ti = _time_col_index(header)
+    out = {}
+    order = []
+    for row in rows:
+        if len(row) <= ti:
+            continue
+        tv = _fnum(row[ti])
+        if tv is None:
+            continue
+        key = round(tv, 8)
+        if key not in out:
+            order.append(key)
+        out[key] = row
+    return out, order, ti
+
+
+def _sample_sd(vals):
+    v = [x for x in vals if x is not None and math.isfinite(x)]
+    if len(v) < 2:
+        return None
+    m = sum(v) / len(v)
+    return math.sqrt(sum((x - m) ** 2 for x in v) / (len(v) - 1))
+
+
+def _copy_bulk_core_files(src, dest):
+    os.makedirs(dest, exist_ok=True)
+    for name in ("series.csv", "species_series.csv", "events.csv", "config.json", "timing.txt", "cell_markers.csv"):
+        sp = os.path.join(src, name)
+        if os.path.isfile(sp):
+            shutil.copy(sp, os.path.join(dest, name))
+
+
+def _aggregate_named_csv(rep_dirs, filename, out_path, count_source="series.csv", count_col="n_tumour"):
+    """Aggregate a wide time-series CSV across replicate dirs.
+
+    Population columns become the mean across replicates and gain a companion
+    ``rep_sd_<column>`` column (sample SD across replicate values, n-1).
+    Existing per-cell ``sd_<X>`` columns paired with ``mean_X`` are pooled within
+    replicates (weighted by cell counts when n_tumour is available), while the
+    spread of replicate means is written as ``rep_sd_mean_<X>``.
+    """
+    tables = []
+    for rd in rep_dirs:
+        h, rows = _read_table(os.path.join(rd, filename))
+        if not h:
+            continue
+        by_time, order, ti = _table_by_time(h, rows)
+        counts = {}
+        if count_source and count_source != filename or count_col in h:
+            ch, crows = _read_table(os.path.join(rd, count_source if count_source else filename))
+            if ch and count_col in ch:
+                cby, _order, cti = _table_by_time(ch, crows)
+                ci = ch.index(count_col)
+                for k, row in cby.items():
+                    if ci < len(row):
+                        nv = _fnum(row[ci])
+                        if nv is not None:
+                            counts[k] = nv
+        tables.append({"header": h, "by_time": by_time, "order": order, "counts": counts, "ti": ti})
+    if not tables:
+        return False
+    R = len(tables)
+    base_header = tables[0]["header"]
+    ti = tables[0]["ti"]
+    all_times = []
+    seen = set()
+    for t in tables:
+        for k in t["order"]:
+            if k not in seen:
+                seen.add(k)
+                all_times.append(k)
+    all_times.sort()
+    # Which columns occur in at least one replicate header, in stable order.
+    cols = []
+    for t in tables:
+        for c in t["header"]:
+            if c not in cols:
+                cols.append(c)
+    time_name = base_header[ti] if ti < len(base_header) else "time_h"
+    regular_cols = [c for c in cols if c != time_name]
+    out_cols = [time_name]
+    for c in regular_cols:
+        if c.startswith("sd_"):
+            continue
+        out_cols.append(c)
+        if R > 1:
+            out_cols.append("rep_sd_" + c)
+    for c in regular_cols:
+        if c.startswith("sd_"):
+            out_cols.append(c)
+
+    def col_idx_map(t):
+        return {c: i for i, c in enumerate(t["header"])}
+
+    maps = [col_idx_map(t) for t in tables]
+    out_rows = []
+    for key in all_times:
+        row_out = []
+        # values for regular columns
+        row_vals = {}
+        for c in regular_cols:
+            if c.startswith("sd_"):
+                continue
+            vals = []
+            for t, m in zip(tables, maps):
+                row = t["by_time"].get(key)
+                if row is None or c not in m:
+                    continue
+                idx = m[c]
+                if idx < len(row):
+                    vals.append(_fnum(row[idx]))
+            finite = [v for v in vals if v is not None]
+            mean_v = (sum(finite) / len(finite)) if finite else None
+            row_vals[c] = mean_v
+            row_out.append(_fmt_num(mean_v))
+            if R > 1:
+                vals_all = [row_vals.get(c)] if False else None
+                # all replicate finite values for this column at this time
+                rep_vals = []
+                for t, m in zip(tables, maps):
+                    row = t["by_time"].get(key)
+                    if row is None or c not in m:
+                        continue
+                    idx = m[c]
+                    if idx < len(row):
+                        v = _fnum(row[idx])
+                        if v is not None:
+                            rep_vals.append(v)
+                row_out.append(_fmt_num(_sample_sd(rep_vals)))
+        for c in regular_cols:
+            if not c.startswith("sd_"):
+                continue
+            base = c[3:]
+            mean_col = "mean_" + base
+            # pooled within-replicate cell SD
+            var_sum = 0.0
+            df_sum = 0.0
+            for t, m in zip(tables, maps):
+                row = t["by_time"].get(key)
+                if row is None or c not in m:
+                    continue
+                idx = m[c]
+                sdv = _fnum(row[idx]) if idx < len(row) else None
+                if sdv is None:
+                    continue
+                nv = t["counts"].get(key)
+                if nv is not None and nv > 1:
+                    df = nv - 1.0
+                else:
+                    df = 1.0
+                var_sum += df * (sdv * sdv)
+                df_sum += df
+            pooled_sd = math.sqrt(var_sum / df_sum) if df_sum > 0 else None
+            # if paired mean is missing, fall back to pooled SD still meaningful
+            _ = mean_col
+            row_out.append(_fmt_num(pooled_sd))
+        out_rows.append([_fmt_num(key)] + row_out)
+    with open(out_path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(out_cols)
+        w.writerows(out_rows)
+    return True
+
+
+def _replicates_from_meta(meta_extra, outdir=None, rep_outdirs=None):
+    reps = 1
+    try:
+        reps = max(1, int((meta_extra or {}).get("replicates", 1) or 1))
+    except (TypeError, ValueError):
+        reps = 1
+    seeds = []
+    if meta_extra and isinstance(meta_extra.get("replicate_seeds"), list):
+        for x in meta_extra["replicate_seeds"]:
+            try:
+                seeds.append(int(x))
+            except (TypeError, ValueError):
+                pass
+    if not seeds:
+        s0 = (meta_extra or {}).get("seed")
+        if s0 is not None:
+            try:
+                seeds = [int(s0) + i for i in range(reps)]
+            except (TypeError, ValueError):
+                seeds = []
+    if not seeds and outdir and os.path.isfile(os.path.join(outdir, "config.json")):
+        try:
+            cfg = json.load(open(os.path.join(outdir, "config.json")))
+            if cfg.get("seed") is not None:
+                s0 = int(cfg.get("seed"))
+                seeds = [s0 + i for i in range(reps)]
+        except Exception:
+            seeds = []
+    return reps, seeds
+
+
+def _bulk_meta(meta_extra, slug, source, series_path, reps, seeds):
+    series_vars = _series_vars(series_path)
+    meta = {
+        "title": meta_extra.get("title", slug), "kind": "bulk",
+        "condition": meta_extra.get("condition", ""), "treatment": meta_extra.get("treatment", "none"),
+        "treatment_start_h": meta_extra.get("treatment_start_h", 0.0),
+        "divCV": meta_extra.get("divCV"), "n_founders": meta_extra.get("n_founders"),
+        "duration_h": meta_extra.get("duration_h"), "source": source,
+        "screened": meta_extra.get("screened", True), "has_snapshots": False,
+        "series_vars": series_vars, "created": _mtime_iso(source) if source and os.path.exists(source) else time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "replicates": int(reps or 1),
+    }
+    if seeds:
+        meta["seed"] = int(seeds[0])
+        meta["replicate_seeds"] = [int(x) for x in seeds]
+    if meta_extra:
+        meta.update({k: v for k, v in meta_extra.items() if k not in ("kind", "source", "created", "series_vars", "has_snapshots", "screened", "replicates", "seed", "replicate_seeds")})
+        meta["kind"] = "bulk"
+        meta["source"] = source
+        meta["screened"] = meta_extra.get("screened", True)
+        meta["replicates"] = int(reps or 1)
+    return meta
+
+
+def import_bulk_replicate_outdirs(rep_outdirs, meta_extra, slug):
+    """Import R bulk-job replicate output dirs into ONE result with nested replicates."""
+    rep_outdirs = [p for p in rep_outdirs if os.path.isfile(os.path.join(p, "series.csv"))]
+    if not rep_outdirs:
+        return None
+    reps, seeds = _replicates_from_meta(meta_extra, rep_outdirs=rep_outdirs)
+    reps = max(reps, len(rep_outdirs))
+    d = os.path.join(RESULTS_ROOT, slug)
+    if os.path.isdir(d):
+        shutil.rmtree(d)
+    os.makedirs(os.path.join(d, "replicates"), exist_ok=True)
+    rep_dirs = []
+    for idx, src in enumerate(rep_outdirs):
+        dest = os.path.join(d, "replicates", "rep-%d" % (idx + 1))
+        _copy_bulk_core_files(src, dest)
+        rep_dirs.append(dest)
+    # primary (replicate 1) non-timeseries files at top level for lineage/cell markers/etc.
+    for name in ("events.csv", "config.json", "timing.txt", "cell_markers.csv"):
+        sp = os.path.join(rep_dirs[0], name)
+        if os.path.isfile(sp):
+            shutil.copy(sp, os.path.join(d, name))
+    _aggregate_named_csv(rep_dirs, "series.csv", os.path.join(d, "series.csv"), count_source="series.csv", count_col="n_tumour")
+    if any(os.path.isfile(os.path.join(rd, "species_series.csv")) for rd in rep_dirs):
+        _aggregate_named_csv(rep_dirs, "species_series.csv", os.path.join(d, "species_series.csv"),
+                             count_source="series.csv", count_col="n_tumour")
+    source = os.path.dirname(rep_outdirs[0]) if len(rep_outdirs) > 1 else rep_outdirs[0]
+    meta = _bulk_meta(meta_extra or {}, slug, source, os.path.join(d, "series.csv"), reps, seeds)
+    meta["replicate_dirs"] = ["replicates/rep-%d" % (i + 1) for i in range(len(rep_outdirs))]
+    meta["replicate_seeds"] = [int(x) for x in seeds] if seeds else []
+    if seeds:
+        meta["seed"] = int(seeds[0])
+    _write_metadata(slug, meta)
+    return slug
+
+
+def _copy_spatial_core_files(src, dest):
+    os.makedirs(dest, exist_ok=True)
+    summary = os.path.join(src, "summary.csv")
+    if not os.path.isfile(summary):
+        summary = os.path.join(src, "series.csv")
+    if os.path.isfile(summary):
+        shutil.copy(summary, os.path.join(dest, "summary.csv"))
+        shutil.copy(summary, os.path.join(dest, "series.csv"))
+    for name in ("species_series.csv", "events.csv", "config.txt", "timing.txt", "signals.csv", "template.csv"):
+        sp = os.path.join(src, name)
+        if os.path.isfile(sp):
+            shutil.copy(sp, os.path.join(dest, name))
+
+
+def import_spatial_replicate_dirs(run_dirs, screened, slug_override=None, title=None, meta_extra=None):
+    """Import R spatial replicate run dirs into ONE result with nested replicates."""
+    run_dirs = [rd for rd in run_dirs if rd and os.path.isfile(os.path.join(rd, "summary.csv"))]
+    if not run_dirs:
+        return None
+    meta_extra = meta_extra or {}
+    reps, seeds = _replicates_from_meta(meta_extra, rep_outdirs=run_dirs)
+    reps = max(reps, len(run_dirs))
+    base = slug_override or slugify("spatial-" + os.path.basename(run_dirs[0].rstrip("/")))
+    d = os.path.join(RESULTS_ROOT, base)
+    if os.path.isdir(d):
+        shutil.rmtree(d)
+    os.makedirs(os.path.join(d, "replicates"), exist_ok=True)
+    rep_dirs = []
+    for idx, src in enumerate(run_dirs):
+        dest = os.path.join(d, "replicates", "rep-%d" % (idx + 1))
+        _copy_spatial_core_files(src, dest)
+        rep_dirs.append(dest)
+    first = run_dirs[0]
+    for name in ("events.csv", "config.txt", "timing.txt", "signals.csv", "template.csv"):
+        sp = os.path.join(first, name)
+        if os.path.isfile(sp):
+            shutil.copy(sp, os.path.join(d, name))
+    has_snap = os.path.isfile(os.path.join(first, "snapshots.csv"))
+    snap_stride = 1
+    if has_snap:
+        snap_stride = _stride_copy_snapshots(os.path.join(first, "snapshots.csv"), os.path.join(d, "snapshots.csv"))
+    _aggregate_named_csv(rep_dirs, "summary.csv", os.path.join(d, "series.csv"), count_source="summary.csv", count_col="n_tumour")
+    shutil.copy(os.path.join(d, "series.csv"), os.path.join(d, "summary.csv"))
+    if any(os.path.isfile(os.path.join(rd, "species_series.csv")) for rd in rep_dirs):
+        _aggregate_named_csv(rep_dirs, "species_series.csv", os.path.join(d, "species_series.csv"),
+                             count_source="summary.csv", count_col="n_tumour")
+    tim = _parse_kv(os.path.join(first, "timing.txt"))
+    cfg = _parse_config_txt(os.path.join(first, "config.txt"))
+    runname = cfg.get("runname") or tim.get("runname") or os.path.basename(first.rstrip("/"))
+    tmax = 0.0
+    with open(os.path.join(d, "series.csv"), newline="") as f:
+        for row in csv.DictReader(f):
+            try:
+                tmax = max(tmax, float(row.get("time_h") or 0))
+            except (TypeError, ValueError):
+                pass
+    meta = {
+        "title": title or meta_extra.get("title") or f"{runname} — spatial{' (screened)' if screened else ''}",
+        "kind": "spatial",
+        "condition": cfg.get("tlr_curve", ""),
+        "treatment": tim.get("treatment") or cfg.get("treatment") or "none",
+        "treatment_start_h": float(tim.get("treatment_start_h", cfg.get("treatment_start_h", 0) or 0)),
+        "divCV": float(cfg.get("divCV", 0.072)),
+        "n_founders": int(float(cfg.get("n_tumour", 0) or 0)) or None,
+        "duration_h": float(cfg.get("duration_h", tmax)),
+        "source": os.path.dirname(first) if len(run_dirs) > 1 else first,
+        "screened": bool(screened),
+        "has_snapshots": has_snap, "snapshot_stride": snap_stride,
+        "series_vars": _series_vars(os.path.join(d, "series.csv")),
+        "created": _mtime_iso(first),
+        "replicates": int(reps),
+        "replicate_dirs": ["replicates/rep-%d" % (i + 1) for i in range(len(run_dirs))],
+    }
+    if seeds:
+        meta["seed"] = int(seeds[0])
+        meta["replicate_seeds"] = [int(x) for x in seeds]
+    for k, v in meta_extra.items():
+        if k not in ("kind", "source", "created", "series_vars", "has_snapshots", "screened", "replicates", "seed", "replicate_seeds"):
+            meta[k] = v
     _write_metadata(base, meta)
     return base
 
@@ -228,29 +617,12 @@ def import_bulk_outdir(outdir, meta_extra, slug):
         return None
     d = os.path.join(RESULTS_ROOT, slug)
     os.makedirs(d, exist_ok=True)
-    shutil.copy(series, os.path.join(d, "series.csv"))
-    species_series = os.path.join(outdir, "species_series.csv")
-    if os.path.isfile(species_series):
-        shutil.copy(species_series, os.path.join(d, "species_series.csv"))
-    for name in ["events.csv", "config.json", "timing.txt", "cell_markers.csv"]:
-        src = os.path.join(outdir, name)
-        if os.path.isfile(src):
-            shutil.copy(src, os.path.join(d, name))
-    meta = {
-        "title": meta_extra.get("title", slug), "kind": "bulk",
-        "condition": meta_extra.get("condition", ""), "treatment": meta_extra.get("treatment", "none"),
-        "treatment_start_h": meta_extra.get("treatment_start_h", 0.0),
-        "divCV": meta_extra.get("divCV"), "n_founders": meta_extra.get("n_founders"),
-        "duration_h": meta_extra.get("duration_h"), "source": outdir,
-        "screened": meta_extra.get("screened", True), "has_snapshots": False,
-        "series_vars": _series_vars(series), "created": _mtime_iso(outdir),
-    }
-    if meta_extra:
-        meta.update({k: v for k, v in meta_extra.items() if k not in ("kind", "source", "created", "series_vars", "has_snapshots", "screened")})
-        meta["kind"] = "bulk"
-        meta["source"] = outdir
+    _copy_bulk_core_files(outdir, d)
+    reps, seeds = _replicates_from_meta(meta_extra or {}, outdir=outdir)
+    meta = _bulk_meta(meta_extra or {}, slug, outdir, series, reps, seeds)
     _write_metadata(slug, meta)
     return slug
+
 
 
 def build_index():
@@ -260,7 +632,10 @@ def build_index():
             mp = os.path.join(RESULTS_ROOT, slug, "metadata.json")
             if os.path.isfile(mp):
                 try:
-                    entries.append(json.load(open(mp)))
+                    ent = json.load(open(mp))
+                    if "replicates" not in ent or ent.get("replicates") in (None, ""):
+                        ent["replicates"] = 1
+                    entries.append(ent)
                 except Exception:
                     pass
     entries.sort(key=lambda e: e.get("created", ""), reverse=True)

@@ -159,6 +159,92 @@ _cellcycle_lock = threading.Lock()
 
 _CYCLE_MARKER_NAMES = ("Cdh1", "cycA", "cycB", "cycE", "Mass")
 
+def _meta_replicates(meta):
+    try:
+        return max(1, int((meta or {}).get("replicates") or 1))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _read_csv_numeric_table(path):
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        r = list(csv.reader(f))
+    if not r:
+        return [], []
+    cols = [str(c or "").strip() for c in r[0]]
+    rows = []
+    for row in r[1:]:
+        vals = []
+        for v in row:
+            if v in ("", None):
+                vals.append(None)
+            else:
+                try:
+                    x = float(v)
+                except (TypeError, ValueError):
+                    vals.append(None)
+                    continue
+                vals.append(None if (x != x or x in (float("inf"), float("-inf"))) else x)
+        rows.append(vals)
+    return cols, rows
+
+
+def _series_table_with_errors(rdir):
+    """Load series.csv and merge cell-SD/replicate-SD columns from species_series.csv."""
+    p = os.path.join(rdir, "series.csv")
+    cols, rows = _read_csv_numeric_table(p) if os.path.isfile(p) else ([], [])
+    if not cols:
+        return cols, rows
+    sp = os.path.join(rdir, "species_series.csv")
+    if not os.path.isfile(sp):
+        return cols, rows
+    scols, srows = _read_csv_numeric_table(sp)
+    if not scols:
+        return cols, rows
+    ti = 0
+    for nm in ("time_h", "time", "t_h", "t"):
+        if nm in cols:
+            ti = cols.index(nm)
+            break
+    sti = 0
+    for nm in ("time_h", "time", "t_h", "t"):
+        if nm in scols:
+            sti = scols.index(nm)
+            break
+    def tkey(v):
+        try:
+            return round(float(v), 8)
+        except (TypeError, ValueError):
+            return None
+    smap = {}
+    for sr in srows:
+        if len(sr) > sti and sr[sti] is not None:
+            smap[tkey(sr[sti])] = sr
+    existing = set(cols)
+    add_cols = []
+    for c in scols:
+        if c in existing:
+            continue
+        if c.startswith("sd_") and ("mean_" + c[3:]) in existing:
+            add_cols.append(c)
+        elif c.startswith("rep_sd_") and c[7:] in existing and c not in existing:
+            add_cols.append(c)
+    if not add_cols:
+        return cols, rows
+    col_src_idx = {c: scols.index(c) for c in add_cols}
+    new_cols = cols + add_cols
+    new_rows = []
+    for row in rows:
+        key = tkey(row[ti]) if ti < len(row) else None
+        sr = smap.get(key)
+        nr = list(row)
+        for c in add_cols:
+            idx = col_src_idx[c]
+            nr.append(sr[idx] if sr is not None and idx < len(sr) else None)
+        new_rows.append(nr)
+    return new_cols, new_rows
+
+
 
 def _csv_header(path):
     try:
@@ -579,6 +665,16 @@ def run_job(job_id):
 
     imported_slugs = []
     base_name = str(spec.get("name") or "").strip() or (("Multi-condition run") if multi else job_id)
+    try:
+        n_rep = max(1, int(spec.get("replicates", 1) or 1))
+    except (TypeError, ValueError):
+        n_rep = 1
+    n_rep = min(n_rep, 50)
+    try:
+        base_seed = int(spec.get("seed", 123))
+    except (TypeError, ValueError):
+        base_seed = 123
+    total_units = max(1, n_conditions * n_rep)
     for ci, cond in enumerate(conditions):
         cond_name = cond["name"]
         cond_spec = _single_condition_spec(dict(spec, conditions=conditions), ci) if multi else dict(spec)
@@ -594,147 +690,184 @@ def run_job(job_id):
             status["condition_results"][ci]["status"] = "running"
             status["progress"] = {
                 "stage": "setup",
-                "fraction": float(ci) / n_conditions,
+                "fraction": float(ci * n_rep) / total_units,
                 "eta_seconds": None,
                 "elapsed_seconds": int(time.time() - t_start),
                 "detail": "condition %d/%d: %s — starting…" % (ci + 1, n_conditions, cond_name),
             }
             write_status(job_id, status)
-        if spec.get("mode") == "spatial":
-            cfg_path = build_spatial_config(cond_spec, jobdir, job_id, cond_outdir, signal_parameters=_signal_parameters)
-            cmd = [JULIA_BIN, f"--project={JULIA_DIR}", os.path.join(JULIA_DIR, "src", "spatial.jl"), cfg_path]
-            expected_steps = float(cond_spec.get("duration_h", 72))
-        else:
-            bulk_cfg = {
-                "name": (base_name + (" — " + cond_name if multi else "")),
-                "n_founders": int(cond_spec.get("n_founders", 100)),
-                "divCV": float(cond_spec.get("divCV", 0.072)),
-                "duration_h": float(cond_spec.get("duration_h", 144)),
-                "seed": int(cond_spec.get("seed", 123)),
-                "screen": _spec_bool(cond_spec.get("screen"), False), "max_gens": 12,
-                "curves": _normalize_curves_map(cond_spec.get("curves", {})),
-                "treatment": cond_spec.get("treatment", {}),
-            }
-            if cond_spec.get("store_all_species"):
-                bulk_cfg["store_all_species"] = True
-            elif cond_spec.get("store_species"):
-                bulk_cfg["store_species"] = [str(x) for x in cond_spec["store_species"]]
-            if cond_spec.get("mutations"):
-                bulk_cfg["mutations"] = [[str(p), float(m)] for p, m in cond_spec["mutations"]]
-            if _model_manifest:
-                bulk_cfg["model_modules_dir"] = _model_dir
-                bulk_cfg["model_modules"] = list(_model_manifest.get("modules", []))
-                bulk_cfg["model_linking"] = _model_manifest.get("linking", "linking2023")
-                if _signal_parameters:
-                    bulk_cfg["signal_parameters"] = _signal_parameters
-            cfg_path = os.path.join(jobdir, "bulk_config.json")
-            with open(cfg_path, "w") as f:
-                json.dump(bulk_cfg, f, indent=1)
-            cmd = [JULIA_BIN, f"--project={JULIA_DIR}", os.path.join(JULIA_DIR, "tools", "run_bulk.jl"), cfg_path, cond_outdir]
-            expected_steps = float(cond_spec.get("duration_h", 144))
-        log_tail = ""
-        with open(cond_logpath, "w") as logf:
-            if spec.get("parameter_aliases"):
-                logf.write("parameter aliases resolved: " + "; ".join(
-                    "%s -> %s" % (a[0], a[1]) for a in spec["parameter_aliases"]
-                    if isinstance(a, (list, tuple)) and len(a) >= 2) + "\n")
+        rep_outdirs = []
+        spatial_rundirs = []
+        for rk in range(n_rep):
+            rep_seed = base_seed + rk
+            rep_spec = dict(cond_spec)
+            rep_spec["seed"] = rep_seed
+            rep_outdir = os.path.join(cond_outdir, "rep-%d" % (rk + 1)) if n_rep > 1 else cond_outdir
+            os.makedirs(rep_outdir, exist_ok=True)
+            if n_rep == 1:
+                rep_logpath = cond_logpath
+            elif multi:
+                rep_logpath = os.path.join(jobdir, "job-condition-%d-rep-%d.log" % (ci + 1, rk + 1))
+            else:
+                rep_logpath = os.path.join(jobdir, "job-rep-%d.log" % (rk + 1))
+            if spec.get("mode") == "spatial":
+                cfg_path = build_spatial_config(rep_spec, jobdir, job_id, rep_outdir, signal_parameters=_signal_parameters)
+                cmd = [JULIA_BIN, f"--project={JULIA_DIR}", os.path.join(JULIA_DIR, "src", "spatial.jl"), cfg_path]
+                expected_steps = float(cond_spec.get("duration_h", 72))
+            else:
+                bulk_cfg = {
+                    "name": (base_name + (" — " + cond_name if multi else "")),
+                    "n_founders": int(cond_spec.get("n_founders", 100)),
+                    "divCV": float(cond_spec.get("divCV", 0.072)),
+                    "duration_h": float(cond_spec.get("duration_h", 144)),
+                    "seed": rep_seed,
+                    "screen": _spec_bool(cond_spec.get("screen"), False), "max_gens": 12,
+                    "curves": _normalize_curves_map(cond_spec.get("curves", {})),
+                    "treatment": cond_spec.get("treatment", {}),
+                }
+                if cond_spec.get("store_all_species"):
+                    bulk_cfg["store_all_species"] = True
+                elif cond_spec.get("store_species"):
+                    bulk_cfg["store_species"] = [str(x) for x in cond_spec["store_species"]]
+                if cond_spec.get("mutations"):
+                    bulk_cfg["mutations"] = [[str(p), float(m)] for p, m in cond_spec["mutations"]]
+                if _model_manifest:
+                    bulk_cfg["model_modules_dir"] = _model_dir
+                    bulk_cfg["model_modules"] = list(_model_manifest.get("modules", []))
+                    bulk_cfg["model_linking"] = _model_manifest.get("linking", "linking2023")
+                    if _signal_parameters:
+                        bulk_cfg["signal_parameters"] = _signal_parameters
+                cfg_path = os.path.join(jobdir, "bulk_config.json" if n_rep == 1 else "bulk_config-rep-%d.json" % (rk + 1))
+                with open(cfg_path, "w") as f:
+                    json.dump(bulk_cfg, f, indent=1)
+                cmd = [JULIA_BIN, f"--project={JULIA_DIR}", os.path.join(JULIA_DIR, "tools", "run_bulk.jl"), cfg_path, rep_outdir]
+                expected_steps = float(cond_spec.get("duration_h", 144))
+            log_tail = ""
+            with open(rep_logpath, "w") as logf:
+                if rk == 0 and spec.get("parameter_aliases"):
+                    logf.write("parameter aliases resolved: " + "; ".join(
+                        "%s -> %s" % (a[0], a[1]) for a in spec["parameter_aliases"]
+                        if isinstance(a, (list, tuple)) and len(a) >= 2) + "\n")
+                if n_rep > 1:
+                    logf.write("replicate %d/%d seed=%d\n" % (rk + 1, n_rep, rep_seed))
                 logf.flush()
-            proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=JULIA_DIR,
-                                    env=env, start_new_session=True)
-            last_disk_check = 0.0
-            total_hint = None
-            while True:
-                rc = proc.poll()
-                now = time.time()
-                elapsed = int(now - t_start)
-                status["progress"]["elapsed_seconds"] = elapsed
-                done_steps = None
-                stage = status["progress"]["stage"]
-                log_tail = tail_file(cond_logpath)
-                if spec.get("mode") == "spatial":
-                    rundirs = sorted(glob.glob(os.path.join(cond_outdir, "job-%s_*" % job_id)))
-                    summ = None
-                    for rd in rundirs:
-                        sp = os.path.join(rd, "summary.csv")
-                        if os.path.isfile(sp):
-                            summ = sp
-                    if summ:
+                proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=JULIA_DIR,
+                                        env=env, start_new_session=True)
+                last_disk_check = 0.0
+                total_hint = None
+                while True:
+                    rc = proc.poll()
+                    now = time.time()
+                    elapsed = int(now - t_start)
+                    status["progress"]["elapsed_seconds"] = elapsed
+                    done_steps = None
+                    stage = status["progress"]["stage"]
+                    log_tail = tail_file(rep_logpath)
+                    if spec.get("mode") == "spatial":
+                        rundirs = sorted(glob.glob(os.path.join(rep_outdir, "job-%s_*" % job_id)))
+                        summ = None
+                        for rd_probe in rundirs:
+                            sp = os.path.join(rd_probe, "summary.csv")
+                            if os.path.isfile(sp):
+                                summ = sp
+                        if summ:
+                            try:
+                                with open(summ) as fh:
+                                    done_steps = max(0, sum(1 for _ in fh) - 1)
+                            except OSError:
+                                pass
+                            stage = "running"
+                        elif "screen:" in log_tail or "SCREEN" in log_tail:
+                            stage = "screening"
+                        elif "seeded tumour" in log_tail:
+                            stage = "running"
+                    else:
+                        mm = re.findall(r"(?i)step\s+(\d+)\s*/\s*(\d+)", log_tail)
+                        if mm:
+                            done_steps = int(mm[-1][0]); total_hint = int(mm[-1][1]); stage = "running"
+                        elif "SCREEN" in log_tail:
+                            stage = "screening"
+                        if total_hint:
+                            expected_steps = total_hint
+                    local_frac = 0.0
+                    if done_steps is not None and expected_steps:
+                        local_frac = min(done_steps / expected_steps, 0.99 if rc is None else 1.0)
+                        overall_frac = ((ci * n_rep + rk) + local_frac) / total_units
+                        status["progress"]["fraction"] = overall_frac
+                        if overall_frac > 0.02:
+                            status["progress"]["eta_seconds"] = int(max(0, elapsed * (1.0 - overall_frac) / overall_frac))
+                        status["progress"]["stage"] = stage
+                    detail = ""
+                    if multi:
+                        detail = "condition %d/%d: %s" % (ci + 1, n_conditions, cond_name)
+                        if n_rep > 1:
+                            detail += " — replicate %d/%d" % (rk + 1, n_rep)
+                    elif n_rep > 1:
+                        detail = "replicate %d/%d" % (rk + 1, n_rep)
+                    if detail:
+                        status["progress"]["detail"] = detail + ((" — " + stage) if stage else "")
+                    rss = process_rss_gb(proc.pid) if rc is None else None
+                    if rss is not None:
+                        status["resources"]["rss_gb"] = round(rss, 3)
+                    if now - last_disk_check > 15:
+                        last_disk_check = now
                         try:
-                            with open(summ) as fh:
-                                done_steps = max(0, sum(1 for _ in fh) - 1)
+                            dgb = dir_size_bytes(jobdir) / 1024 ** 3
+                            status["resources"]["disk_gb"] = round(dgb, 3)
+                            if dgb > JOB_DISK_LIMIT_GB and rc is None:
+                                status["error"] = "disk limit exceeded (%.1f GiB > %s GiB); job terminated" % (dgb, JOB_DISK_LIMIT_GB)
+                                _terminate(proc)
+                                rc = proc.wait()
+                                break
                         except OSError:
                             pass
-                        stage = "running"
-                    elif "screen:" in log_tail or "SCREEN" in log_tail:
-                        stage = "screening"
-                    elif "seeded tumour" in log_tail:
-                        stage = "running"
-                else:
-                    mm = re.findall(r"(?i)step\s+(\d+)\s*/\s*(\d+)", log_tail)
-                    if mm:
-                        done_steps = int(mm[-1][0]); total_hint = int(mm[-1][1]); stage = "running"
-                    elif "SCREEN" in log_tail:
-                        stage = "screening"
-                    if total_hint:
-                        expected_steps = total_hint
-                local_frac = 0.0
-                if done_steps is not None and expected_steps:
-                    local_frac = min(done_steps / expected_steps, 0.99 if rc is None else 1.0)
-                    overall_frac = (ci + local_frac) / n_conditions if multi else local_frac
-                    status["progress"]["fraction"] = overall_frac
-                    if overall_frac > 0.02:
-                        status["progress"]["eta_seconds"] = int(max(0, elapsed * (1.0 - overall_frac) / overall_frac))
-                    status["progress"]["stage"] = stage
-                if multi:
-                    status["progress"]["detail"] = "condition %d/%d: %s%s" % (
-                        ci + 1, n_conditions, cond_name,
-                        (" — " + stage) if stage else "")
-                rss = process_rss_gb(proc.pid) if rc is None else None
-                if rss is not None:
-                    status["resources"]["rss_gb"] = round(rss, 3)
-                if now - last_disk_check > 15:
-                    last_disk_check = now
-                    try:
-                        dgb = dir_size_bytes(jobdir) / 1024 ** 3
-                        status["resources"]["disk_gb"] = round(dgb, 3)
-                        if dgb > JOB_DISK_LIMIT_GB and rc is None:
-                            status["error"] = "disk limit exceeded (%.1f GiB > %s GiB); job terminated" % (dgb, JOB_DISK_LIMIT_GB)
-                            _terminate(proc)
-                            rc = proc.wait()
-                            break
-                    except OSError:
-                        pass
-                if rss is not None and rss > MEM_LIMIT_GB and rc is None:
-                    status["error"] = "memory limit exceeded (%.1f GiB > %s GiB); job terminated" % (rss, MEM_LIMIT_GB)
-                    _terminate(proc)
-                    rc = proc.wait()
-                    break
+                    if rss is not None and rss > MEM_LIMIT_GB and rc is None:
+                        status["error"] = "memory limit exceeded (%.1f GiB > %s GiB); job terminated" % (rss, MEM_LIMIT_GB)
+                        _terminate(proc)
+                        rc = proc.wait()
+                        break
+                    write_status(job_id, status)
+                    if rc is not None:
+                        break
+                    time.sleep(5)
+            # Keep a combined human-readable condition log while progress uses the per-replicate log.
+            if n_rep > 1 and rc == 0:
+                try:
+                    with open(cond_logpath, "a") as _cf, open(rep_logpath, errors="replace") as _rf:
+                        _cf.write("\n=== replicate %d/%d seed=%d ===\n" % (rk + 1, n_rep, rep_seed))
+                        shutil.copyfileobj(_rf, _cf)
+                except OSError:
+                    pass
+            status["progress"]["elapsed_seconds"] = int(time.time() - t_start)
+            if status.get("error"):
+                status["status"] = "failed"
+                status["progress"]["stage"] = "failed"
+                status["progress"]["detail"] = status["error"]
+                if multi and "condition_results" in status:
+                    status["condition_results"][ci]["status"] = "failed"
+                status["log_tail"] = tail_file(rep_logpath, 20000)
                 write_status(job_id, status)
-                if rc is not None:
-                    break
-                time.sleep(5)
-        status["progress"]["elapsed_seconds"] = int(time.time() - t_start)
-        if status.get("error"):
-            status["status"] = "failed"
-            status["progress"]["stage"] = "failed"
-            status["progress"]["detail"] = status["error"]
-            if multi and "condition_results" in status:
-                status["condition_results"][ci]["status"] = "failed"
-            write_status(job_id, status)
-            return
-        if rc != 0:
-            status["status"] = "failed"
-            status["progress"]["stage"] = "failed"
-            fail_msg = "process exited with code %s" % rc
-            if multi:
-                fail_msg = "condition %s: %s" % (cond_name, fail_msg)
-            status["progress"]["detail"] = fail_msg
-            status["error"] = fail_msg
-            if multi and "condition_results" in status:
-                status["condition_results"][ci]["status"] = "failed"
-            status["log_tail"] = tail_file(cond_logpath, 20000)
-            write_status(job_id, status)
-            return
+                return
+            if rc != 0:
+                status["status"] = "failed"
+                status["progress"]["stage"] = "failed"
+                fail_msg = "process exited with code %s" % rc
+                if multi:
+                    fail_msg = "condition %s: %s" % (cond_name, fail_msg)
+                if n_rep > 1:
+                    fail_msg = "%s (replicate %d/%d)" % (fail_msg, rk + 1, n_rep)
+                status["progress"]["detail"] = fail_msg
+                status["error"] = fail_msg
+                if multi and "condition_results" in status:
+                    status["condition_results"][ci]["status"] = "failed"
+                status["log_tail"] = tail_file(rep_logpath, 20000)
+                write_status(job_id, status)
+                return
+            rep_outdirs.append(rep_outdir)
+            if spec.get("mode") == "spatial":
+                rundirs = sorted(glob.glob(os.path.join(rep_outdir, "job-%s_*" % job_id)), key=os.path.getmtime)
+                if rundirs:
+                    spatial_rundirs.append(rundirs[-1])
         # --- import result for this condition ---
         status["progress"]["stage"] = "importing"
         if multi:
@@ -742,6 +875,8 @@ def run_job(job_id):
             status["progress"]["detail"] = "condition %d/%d: %s — importing result…" % (ci + 1, n_conditions, cond_name)
         else:
             status["progress"]["fraction"] = 1.0
+            if n_rep > 1:
+                status["progress"]["detail"] = "importing %d replicates…" % n_rep
         write_status(job_id, status)
         try:
             slug = ("job-%s-c%d" % (job_id, ci + 1)) if multi else ("job-%s" % job_id)
@@ -756,18 +891,27 @@ def run_job(job_id):
                 "condition_name": cond_name,
                 "job_id": job_id,
                 "condition_index": ci,
+                "replicates": n_rep,
+                "replicate_seeds": [base_seed + rk for rk in range(n_rep)],
+                "seed": base_seed,
             }
             if multi:
                 meta_extra["condition"] = cond_name
                 meta_extra["run_group"] = job_id
                 meta_extra["group_title"] = base_name
             if spec.get("mode") == "spatial":
-                rundirs = sorted(glob.glob(os.path.join(cond_outdir, "job-%s_*" % job_id)), key=os.path.getmtime)
-                rd = rundirs[-1] if rundirs else None
-                res = importer_mod.import_spatial_run_dir(rd, screened=_screen_on, slug_override=slug,
-                                                          meta_extra=meta_extra) if rd else None
+                if n_rep == 1:
+                    rd = spatial_rundirs[0] if spatial_rundirs else None
+                    res = importer_mod.import_spatial_run_dir(rd, screened=_screen_on, slug_override=slug,
+                                                              meta_extra=meta_extra) if rd else None
+                else:
+                    res = importer_mod.import_spatial_replicate_dirs(spatial_rundirs, screened=_screen_on,
+                                                                     slug_override=slug, meta_extra=meta_extra)
             else:
-                res = importer_mod.import_bulk_outdir(cond_outdir, meta_extra, slug)
+                if n_rep == 1:
+                    res = importer_mod.import_bulk_outdir(rep_outdirs[0], meta_extra, slug)
+                else:
+                    res = importer_mod.import_bulk_replicate_outdirs(rep_outdirs, meta_extra, slug)
             if not res:
                 raise RuntimeError("no imported output produced")
             importer_mod.build_index()
@@ -900,7 +1044,16 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/results":
                 idx = os.path.join(RESULTS_DIR, "results_index.json")
                 if os.path.isfile(idx):
-                    return self._send(200, open(idx, "rb").read())
+                    try:
+                        entries = json.load(open(idx))
+                        if isinstance(entries, list):
+                            for ent in entries:
+                                if isinstance(ent, dict):
+                                    ent["replicates"] = _meta_replicates(ent)
+                                    ent.setdefault("single_replicate", ent["replicates"] == 1)
+                        return self._json(entries)
+                    except Exception:
+                        return self._send(200, open(idx, "rb").read())
                 return self._json([])
             m = re.match(r"^/api/results/([^/]+)/recreate$", path)
             if m:
@@ -927,6 +1080,8 @@ class Handler(BaseHTTPRequestHandler):
                         mdim = re.search(r'"dim"\s*=>\s*([0-9]+)', ctxt)
                         if mdim:
                             meta["dim"] = int(mdim.group(1))
+                meta["replicates"] = _meta_replicates(meta)
+                meta.setdefault("single_replicate", meta["replicates"] == 1)
                 return self._json(meta)
             m = re.match(r"^/api/results/([^/]+)/repro\.zip$", path)
             if m:
@@ -1066,21 +1221,22 @@ class Handler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/runs/([^/]+)/series$", path)
             if m:
                 slug = m.group(1)
-                p = os.path.join(RESULTS_DIR, slug, "series.csv")
+                rdir = os.path.join(RESULTS_DIR, slug)
+                p = os.path.join(rdir, "series.csv")
                 if not slug_ok(slug) or not os.path.isfile(p):
                     return self._err(404, "no series")
-                with open(p, newline="") as f:
-                    r = list(csv.reader(f))
-                def _num(v):
-                    if v in ("", None):
-                        return None
+                cols, rows = _series_table_with_errors(rdir)
+                meta = {}
+                mp = os.path.join(rdir, "metadata.json")
+                if os.path.isfile(mp):
                     try:
-                        x = float(v)
-                    except (TypeError, ValueError):
-                        return None
-                    return None if (x != x or x in (float("inf"), float("-inf"))) else x
-                cols, rows = r[0], [[_num(v) for v in row] for row in r[1:]]
-                return self._json({"columns": cols, "rows": rows})
+                        meta = json.load(open(mp))
+                    except Exception:
+                        meta = {}
+                reps = _meta_replicates(meta)
+                return self._json({"columns": cols, "rows": rows, "replicates": reps,
+                                   "replicate_seeds": meta.get("replicate_seeds") or [],
+                                   "single_replicate": reps == 1})
             m = re.match(r"^/api/runs/([^/]+)/frames$", path)
             if m:
                 slug = m.group(1)
@@ -1255,26 +1411,27 @@ class Handler(BaseHTTPRequestHandler):
                     if not os.path.isfile(sp):
                         errors.append({"slug": slug, "error": "no series.csv"})
                         continue
+                    header, rows = _series_table_with_errors(rdir)
                     mm = re.match(r"^mean_(.+)$", var)
-                    sd_name = ("sd_" + mm.group(1)) if mm else None
-                    with open(sp, newline="") as f:
-                        rdr = csv.reader(f)
-                        header = next(rdr, [])
-                        if var not in header:
-                            errors.append({"slug": slug, "error": f"variable {var} not in series"})
+                    sd_name = ("sd_" + mm.group(1)) if mm else ("sd_" + var)
+                    rep_sd_name = "rep_sd_" + var
+                    if var not in header:
+                        errors.append({"slug": slug, "error": f"variable {var} not in series"})
+                        continue
+                    ti = header.index("time_h") if "time_h" in header else 0
+                    vi = header.index(var)
+                    si = header.index(sd_name) if (sd_name and sd_name in header) else -1
+                    rsi = header.index(rep_sd_name) if rep_sd_name in header else -1
+                    pts_all = []
+                    for row in rows:
+                        if len(row) <= max(ti, vi):
                             continue
-                        ti = header.index("time_h") if "time_h" in header else 0
-                        vi = header.index(var)
-                        si = header.index(sd_name) if (sd_name and sd_name in header) else -1
-                        pts_all = []
-                        for row in rdr:
-                            if len(row) <= max(ti, vi):
-                                continue
-                            t, v = _num(row[ti]), _num(row[vi])
-                            if t is None or v is None:
-                                continue
-                            sd = _num(row[si]) if (si >= 0 and len(row) > si) else None
-                            pts_all.append((t, v, sd))
+                        t, v = _num(row[ti]), _num(row[vi])
+                        if t is None or v is None:
+                            continue
+                        sd = _num(row[si]) if (si >= 0 and si < len(row)) else None
+                        rsd = _num(row[rsi]) if (rsi >= 0 and rsi < len(row)) else None
+                        pts_all.append((t, v, sd, rsd))
                     if len(pts_all) > max_points:
                         stride = (len(pts_all) + max_points - 1) // max_points
                         sampled = pts_all[::stride]
@@ -1282,10 +1439,13 @@ class Handler(BaseHTTPRequestHandler):
                             sampled.append(pts_all[-1])
                     else:
                         sampled = pts_all
-                    pts = [[t, v] for t, v, sd in sampled]
-                    has_sd = any(sd is not None for t, v, sd in sampled)
-                    sd_pts = ([[t, sd] if sd is not None else None for t, v, sd in sampled]
+                    pts = [[t, v] for t, v, sd, rsd in sampled]
+                    has_sd = any(sd is not None for t, v, sd, rsd in sampled)
+                    has_rep_sd = any(rsd is not None for t, v, sd, rsd in sampled)
+                    sd_pts = ([[t, sd] if sd is not None else None for t, v, sd, rsd in sampled]
                               if si >= 0 else [])
+                    rep_sd_pts = ([[t, rsd] if rsd is not None else None for t, v, sd, rsd in sampled]
+                                  if rsi >= 0 else [])
                     label = meta.get("condition") or meta.get("treatment") or meta.get("title") or slug
                     series_out.append({
                         "slug": slug, "label": label, "condition": meta.get("condition", ""),
@@ -1293,7 +1453,10 @@ class Handler(BaseHTTPRequestHandler):
                         "treatment_start_h": meta.get("treatment_start_h", 0.0),
                         "kind": meta.get("kind", ""),
                         "n_founders": meta.get("n_founders"), "title": meta.get("title", ""),
-                        "points": pts, "sd_points": sd_pts, "has_sd": bool(has_sd),
+                        "replicates": _meta_replicates(meta),
+                        "replicate_seeds": meta.get("replicate_seeds") or [],
+                        "points": pts, "sd_points": sd_pts, "rep_sd_points": rep_sd_pts,
+                        "has_sd": bool(has_sd), "has_rep_sd": bool(has_rep_sd),
                     })
                 return self._json({"variable": var, "series": series_out, "errors": errors})
             if path == "/api/signals":
@@ -1692,6 +1855,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/jobs":
                 body = self._read_json()
                 try:
+                    try:
+                        _rep = int(body.get("replicates", 1) or 1)
+                    except (TypeError, ValueError):
+                        _rep = 1
+                    body["replicates"] = max(1, min(_rep, 50))
                     _mid = str(body.get("model_id") or "tf7-combined")
                     _man = get_model(_mid) if _mid else None
                     if _man:
@@ -2630,6 +2798,7 @@ def recreate_payload(slug):
             "divCV": float(spec.get("divCV", meta.get("divCV") if meta.get("divCV") is not None else 0.072) or 0.0),
             "duration_h": float(spec.get("duration_h", meta.get("duration_h") or 144.0) or 144.0),
             "seed": int(spec.get("seed", 123) if spec.get("seed") is not None else 123),
+            "replicates": max(1, int(spec.get("replicates", meta.get("replicates", 1)) or 1)),
             "cores": int(spec.get("cores", 8) or 8),
             "screen": _spec_bool(spec.get("screen"), True),
             "curves": curves, "mutations": muts, "treatment": treatment,
@@ -2655,6 +2824,7 @@ def recreate_payload(slug):
         "divCV": float(meta.get("divCV")) if str(meta.get("divCV", "")).strip() not in ("", "None", "null", "nan") else (0.072 if mode == "spatial" else 0),
         "duration_h": float(meta.get("duration_h") or 144.0),
         "seed": int(meta.get("seed", 123) if meta.get("seed") is not None else 123),
+        "replicates": _meta_replicates(meta),
         "cores": 8,
         "screen": bool(meta.get("screened", True)) if meta.get("screened") is not None else True,
         "curves": {}, "mutations": [], "treatment": {},
