@@ -2466,6 +2466,7 @@ async function router() {
     else if (parts[0] === 'jobs' && parts[1]) { setActiveNav('jobs'); await renderJob(app, parts[1]); }
     else if (parts[0] === 'job' && parts[1]) { setActiveNav('jobs'); await renderJob(app, parts[1]); }
     else if (parts[0] === 'jobs') { setActiveNav('jobs'); await renderJobs(app); }
+    else if (parts[0] === 'help') { setActiveNav('help'); if (typeof window.renderHelp === 'function') await window.renderHelp(app, route.query); else app.innerHTML = '<div class="card"><h2>Help</h2><p>Help content is unavailable.</p></div>'; }
     else { setActiveNav('home'); await renderHome(app, route.query); }
   } catch (err) {
     if (token !== routerToken) return;

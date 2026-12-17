@@ -6,6 +6,7 @@
   <title>Multiscale Modelling Tool</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="overnight.css">
+  <link rel="stylesheet" href="help.css">
 </head>
 <body>
   <header class="app-header">
@@ -23,6 +24,15 @@
         <a href="#/compare" data-nav="compare">Compare</a>
         <a href="#/model" data-nav="model">Model</a>
         <a href="#/jobs" data-nav="jobs">Jobs</a>
+        <span class="help-menu-wrap">
+          <a href="#/help?tab=docs" data-nav="help" id="helpMenuLink">Help</a>
+          <button type="button" class="help-menu-toggle" id="helpMenuToggle" aria-haspopup="true" aria-expanded="false" aria-controls="helpMenuDropdown" aria-label="Open help menu" title="Help menu">▾</button>
+          <div class="help-menu-dropdown hidden-section" id="helpMenuDropdown" role="menu">
+            <a href="#/help?tab=docs" role="menuitem">Documentation</a>
+            <a href="#/help?tab=tutorials" role="menuitem">Tutorials</a>
+            <button type="button" role="menuitem" data-start-tour>Guided quick start</button>
+          </div>
+        </span>
       </nav>
     </div>
   </header>
@@ -39,5 +49,6 @@
   <script src="analysis_ui.js"></script>
   <script src="model_graph_ui.js"></script>
   <script src="app.js"></script>
+  <script src="help_ui.js"></script>
 </body>
 </html>
