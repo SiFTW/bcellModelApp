@@ -2594,11 +2594,135 @@ _model_drafts = {}
 _model_drafts_lock = threading.Lock()
 
 
+def _derive_cross_links(ov):
+    """Species-level cross-module regulation entries derived from linking-module reactions."""
+    if not isinstance(ov, dict):
+        return []
+    if isinstance(ov.get("cross_links"), list):
+        return ov["cross_links"]
+    mods_present = [str(m.get("name")) for m in (ov.get("modules") or []) if m.get("name")]
+    mods_present_set = set(mods_present)
+    link_mod = str((ov.get("linking") or {}).get("name") or (ov.get("linking") or {}).get("id") or "")
+    hints = {"cMyc": "cellCycle", "cMyct": "cellCycle", "cycD": "cellCycle", "cycdt": "cellCycle", "Cycdt": "cellCycle",
+             "p27": "cellCycle", "Mass": "cellCycle", "GM": "cellCycle", "fateSwitch": "cellCycle", "newSwitch": "cellCycle",
+             "r31switch": "cellCycle", "RasP": "cellCycle", "Bcl2t": "apoptosis-new", "Bclxlt": "apoptosis-new",
+             "BclxLt": "apoptosis-new", "Mcl1t": "apoptosis-new", "A20": "differentiation", "tA20": "differentiation",
+             "IRF4": "differentiation", "Blimp1": "differentiation"}
+    links = []
+    seen = set()
+    for conn in ov.get("connections") or []:
+        for ev in conn.get("evidence") or []:
+            if not isinstance(ev, dict) or ev.get("type") != "linking_reaction":
+                continue
+            sub = [t for t in str(ev.get("substrate") or "").split() if t]
+            prod = [t for t in str(ev.get("products") or "").split() if t]
+            mod_toks = [t for t in str(ev.get("modifiers") or "").split() if t]
+            sbm = ev.get("species_by_module") or {}
+            sub_set, prod_set, mod_set = set(sub), set(prod), set(mod_toks)
+            targets = []
+            if prod_set:
+                for m, sps in sbm.items():
+                    hit = [x for x in sps if x in prod_set]
+                    if hit:
+                        targets.append({"module": str(m), "species": hit})
+            if not targets and sub_set:
+                for m, sps in sbm.items():
+                    hit = [x for x in sps if x in sub_set]
+                    if hit:
+                        targets.append({"module": str(m), "species": hit})
+            if not targets and prod:
+                targets.append({"module": "Linking", "species": prod})
+            # Remap linking-only target species to their downstream module when known
+            remapped = []
+            for t in targets:
+                sps = list(t["species"])
+                if t["module"] in ("Linking", link_mod):
+                    buckets = {}
+                    for sp in sps:
+                        hint = hints.get(sp)
+                        if hint and hint in mods_present_set:
+                            buckets.setdefault(hint, []).append(sp)
+                        else:
+                            buckets.setdefault("Linking", []).append(sp)
+                    for md, ss in buckets.items():
+                        remapped.append({"module": md, "species": ss})
+                else:
+                    remapped.append(t)
+            targets = remapped
+            sources = []
+            if mod_set:
+                for m, sps in sbm.items():
+                    hit = [x for x in sps if x in mod_set]
+                    if hit:
+                        sources.append({"module": str(m), "species": hit})
+            if sub_set:
+                for m, sps in sbm.items():
+                    hit = [x for x in sps if x in sub_set]
+                    if hit and not any(t["module"] == str(m) for t in targets):
+                        sources.append({"module": str(m), "species": hit})
+            target_mods = set(t["module"] for t in targets)
+            sources = [x for x in sources if x["module"] not in target_mods and x["module"] not in ("Linking", link_mod)]
+            # dedupe modules/species lists
+            def dedupe_items(items):
+                out = []
+                seen_m = {}
+                for it in items:
+                    m = it["module"]
+                    if m in seen_m:
+                        for sp in it["species"]:
+                            if sp not in seen_m[m]["species"]:
+                                seen_m[m]["species"].append(sp)
+                    else:
+                        obj = {"module": m, "species": list(dict.fromkeys(it["species"]))}
+                        seen_m[m] = obj
+                        out.append(obj)
+                return out
+            sources = dedupe_items(sources)
+            targets = dedupe_items(targets)
+            if not sources or not targets:
+                continue
+            if not prod:
+                effect = "degradation / removal"
+            elif not sub:
+                effect = "synthesis / expression"
+            else:
+                effect = "conversion / processing"
+            key = (int(ev.get("row_index", -1)), tuple((x["module"], tuple(sorted(x["species"]))) for x in sources),
+                   tuple((x["module"], tuple(sorted(x["species"]))) for x in targets))
+            if key in seen:
+                continue
+            seen.add(key)
+            links.append({
+                "id": "cross-%d" % len(links),
+                "row_index": ev.get("row_index"),
+                "linking_module": ev.get("module") or link_mod,
+                "sources": sources,
+                "targets": targets,
+                "from_modules": list(dict.fromkeys(x["module"] for x in sources)),
+                "to_modules": list(dict.fromkeys(x["module"] for x in targets)),
+                "from_species": sorted(set(sp for x in sources for sp in x["species"])),
+                "to_species": sorted(set(sp for x in targets for sp in x["species"])),
+                "substrate": " ".join(sub),
+                "products": " ".join(prod),
+                "modifiers": " ".join(mod_toks),
+                "kinetic_law": ev.get("kinetic_law") or "",
+                "parameters": ev.get("parameters") or "",
+                "effect": effect,
+                "raw": ev.get("raw") or ""
+            })
+    order = {m: i for i, m in enumerate(mods_present)}
+    links.sort(key=lambda l: (min([order.get(m, 99) for m in l["to_modules"]] or [99]),
+                              min([order.get(m, 99) for m in l["from_modules"]] or [99]), l.get("row_index") if isinstance(l.get("row_index"), int) else 0))
+    return links
+
+
 def _trimmed_model_graph(graph):
     if not isinstance(graph, dict):
         return graph
     try:
         ov = graph.get("overview", graph)
+        if isinstance(ov, dict):
+            ov["cross_links"] = _derive_cross_links(ov)
         for c in ov.get("connections") or []:
             ev = c.get("evidence") or []
             c["evidence_count"] = len(ev)

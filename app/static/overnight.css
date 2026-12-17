@@ -1120,6 +1120,28 @@ svg.sbgn-svg {
   stroke-dasharray: 5 4;
   rx: 10px;
 }
+
+
+/* Logical module layouts, functional zones, linking route rows */
+.sbgn-node:hover .sbgn-node-shape { filter: drop-shadow(0 2px 3px rgba(16, 24, 40, 0.14)); }
+.sbgn-zone { pointer-events: none; }
+.sbgn-zone-label { font-family: var(--ui-sans, system-ui, sans-serif); letter-spacing: 0.01em; }
+.sbgn-hub-label {
+  font-family: var(--ui-sans, system-ui, sans-serif);
+  paint-order: stroke;
+  stroke: #fbfcfd;
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.sbgn-route-row { cursor: pointer; outline: none; }
+.sbgn-route-row .sbgn-route-bg { fill: transparent; transition: fill 0.12s ease; }
+.sbgn-route-row:hover .sbgn-route-bg { fill: #eef4fb; }
+.sbgn-route-row.selected .sbgn-route-bg,
+.sbgn-route-row.is-selected .sbgn-route-bg { fill: #dce9f8; }
+.sbgn-route-row:focus-visible .sbgn-route-bg { stroke: var(--focus); stroke-width: 1.6; }
+.sbgn-edge-group:hover .sbgn-edge { opacity: 1 !important; }
+.sbgn-route-btn { width: 100%; }
 .sbgn-node .sbgn-chevron { fill: none; stroke: var(--primary); stroke-width: 2; pointer-events: none; }
 .sbgn-node:hover .sbgn-chevron { stroke: var(--primary-dark); }
 

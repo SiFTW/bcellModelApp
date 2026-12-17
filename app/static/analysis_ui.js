@@ -100,20 +100,23 @@
   }
 
   function ccLayoutStack(W, H, data, title) {
-    const padL = 58, padR = 20, padT = title ? 66 : 24, padB = 58;
+    const padL = 58, padR = 20, padB = 58;
+    const legendY = title ? 40 : 12;
+    const padT = title ? 72 : 44;
     const plotW = Math.max(20, W - padL - padR), plotH = Math.max(20, H - padT - padB);
     const maxTotal = Math.max(0.001, ...data.bars.map(b => b.total || 0));
     const yMax = maxTotal * 1.12;
     const yTicks = niceTicks(0, yMax, 5);
-    return { padL, padR, padT, padB, plotW, plotH, yMax, yTicks, title: title || '', data };
+    return { padL, padR, padT, padB, plotW, plotH, yMax, yTicks, title: title || '', data, legendY };
   }
   function ccColorForPhase(p) { return CC_COLORS[p] || '#888'; }
+  function ccLegendStep(W) { return Math.max(40, Math.min(56, (Math.max(200, W) - 28) / CC_PHASES.length)); }
   function ccDrawStack(ctx, W, H, data, opts) {
     opts = opts || {};
     const title = opts.title || '';
     const g = ccLayoutStack(W, H, data, title);
     ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
-    if (title) { ctx.fillStyle = '#17202a'; ctx.font = '600 16px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(title, 14, 26); }
+    if (title) { ctx.fillStyle = '#17202a'; const tfs = W < 390 ? 12.5 : (W < 460 ? 14 : 16); ctx.font = '600 ' + tfs + 'px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(title, 14, 25); }
     const Y = v => g.padT + (1 - v / g.yMax) * g.plotH;
     ctx.font = '11px sans-serif';
     g.yTicks.forEach(t => {
@@ -124,7 +127,7 @@
     ctx.strokeStyle = '#8a99aa'; ctx.beginPath(); ctx.moveTo(g.padL, g.padT); ctx.lineTo(g.padL, g.padT + g.plotH); ctx.lineTo(g.padL + g.plotW, g.padT + g.plotH); ctx.stroke();
     const bars = data.bars || [];
     if (!bars.length) {
-      ctx.fillStyle = '#5d6b7a'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('No complete cell-cycle timings available for this selection.', W / 2, H / 2);
+      ctx.fillStyle = '#5d6b7a'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('No complete cell-cycle timings available for this selection.', W / 2, g.padT + g.plotH / 2);
     } else {
       const n = bars.length;
       const slot = g.plotW / Math.max(1, n);
@@ -149,26 +152,27 @@
         }
       });
     }
-    // legend top-right
-    const legend = CC_PHASES.map(p => p).slice(0);
-    let lx = W - 14 - legend.length * 56;
-    legend.forEach((ph, i) => {
-      const x = lx + i * 56;
-      ctx.fillStyle = CC_COLORS[ph]; ctx.fillRect(x, 36, 13, 13);
-      ctx.fillStyle = '#334155'; ctx.font = '12px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(ph, x + 17, 47);
+    // Dedicated legend row directly under the title (never overlaps title or plot)
+    const btnStep = ccLegendStep(W);
+    CC_PHASES.forEach((ph, i) => {
+      const x = 14 + i * btnStep;
+      ctx.fillStyle = CC_COLORS[ph]; ctx.fillRect(x, g.legendY, 13, 13);
+      ctx.fillStyle = '#334155'; ctx.font = '12px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(ph, x + 17, g.legendY + 11);
     });
     return g;
   }
   function ccStackSvg(data, title, W, H) {
     W = W || 1000; H = H || 420;
-    const padL = 58, padR = 20, padT = title ? 66 : 24, padB = 58;
+    const padL = 58, padR = 20, padB = 58;
+    const legendY = title ? 40 : 12;
+    const padT = title ? 72 : 44;
     const plotW = W - padL - padR, plotH = H - padT - padB;
     const maxTotal = Math.max(0.001, ...(data.bars || []).map(b => b.total || 0));
     const yMax = maxTotal * 1.12;
     const yTicks = niceTicks(0, yMax, 5);
     const Y = v => padT + (1 - v / yMax) * plotH;
     const parts = ['<?xml version="1.0" encoding="UTF-8"?>', '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" font-family="sans-serif">', '<rect width="100%" height="100%" fill="#ffffff"/>'];
-    if (title) parts.push('<text x="14" y="26" font-size="16" font-weight="600" fill="#17202a">' + xe(title) + '</text>');
+    if (title) parts.push('<text x="14" y="25" font-size="' + (W < 390 ? 12.5 : (W < 460 ? 14 : 16)) + '" font-weight="600" fill="#17202a">' + xe(title) + '</text>');
     yTicks.forEach(t => { const y = Y(t); parts.push('<line x1="' + padL + '" y1="' + fc(y) + '" x2="' + (padL + plotW) + '" y2="' + fc(y) + '" stroke="#eef1f5"/>'); parts.push('<text x="' + (padL - 6) + '" y="' + fc(y + 4) + '" font-size="11" fill="#5d6b7a" text-anchor="end">' + xe(fmtTick(t) + ' h') + '</text>'); });
     parts.push('<path d="M ' + padL + ' ' + padT + ' L ' + padL + ' ' + (padT + plotH) + ' L ' + (padL + plotW) + ' ' + (padT + plotH) + '" fill="none" stroke="#8a99aa"/>');
     const bars = data.bars || [];
@@ -180,8 +184,9 @@
         if (b.mean) parts.push('<rect x="' + fc(cx - bw / 2) + '" y="' + fc(Y(b.total || 0)) + '" width="' + fc(bw) + '" height="' + fc(Y(0) - Y(b.total || 0)) + '" fill="none" stroke="#17202a"/>');
         if (n <= 26 || i % Math.ceil(n / 20) === 0) parts.push('<text x="' + fc(cx) + '" y="' + fc(padT + plotH + 22) + '" font-size="10.5" fill="#334155" text-anchor="end" transform="rotate(-35 ' + fc(cx) + ' ' + fc(padT + plotH + 22) + ')">' + xe(b.label) + '</text>');
       });
-    } else parts.push('<text x="' + (W / 2) + '" y="' + (H / 2) + '" font-size="13" fill="#5d6b7a" text-anchor="middle">No complete cell-cycle timings available</text>');
-    CC_PHASES.forEach((ph, i) => { const x = W - 14 - CC_PHASES.length * 56 + i * 56; parts.push('<rect x="' + x + '" y="36" width="13" height="13" fill="' + CC_COLORS[ph] + '"/><text x="' + (x + 17) + '" y="47" font-size="12" fill="#334155">' + ph + '</text>'); });
+    } else parts.push('<text x="' + (W / 2) + '" y="' + fc(padT + plotH / 2) + '" font-size="13" fill="#5d6b7a" text-anchor="middle">No complete cell-cycle timings available</text>');
+    const svgStep = ccLegendStep(W);
+    CC_PHASES.forEach((ph, i) => { const x = 14 + i * svgStep; parts.push('<rect x="' + fc(x) + '" y="' + legendY + '" width="13" height="13" fill="' + CC_COLORS[ph] + '"/><text x="' + fc(x + 17) + '" y="' + (legendY + 11) + '" font-size="12" fill="#334155">' + ph + '</text>'); });
     parts.push('</svg>');
     return parts.join('\n');
   }
@@ -190,8 +195,9 @@
     opts = opts || {};
     const title = opts.title || '';
     ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
-    if (title) { ctx.fillStyle = '#17202a'; ctx.font = '600 15px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(title, 14, 24); }
-    const padL = 52, padR = 20, padT = title ? 48 : 22, padB = 46;
+    if (title) { ctx.fillStyle = '#17202a'; ctx.font = '600 ' + (W < 390 ? 11.5 : (W < 460 ? 13 : 15)) + 'px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(title, 14, 24); }
+    if (label) { ctx.fillStyle = '#5d6b7a'; ctx.font = '11.5px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(label, 14, title ? 44 : 20); }
+    const padL = 52, padR = 20, padT = title ? 60 : 32, padB = 46;
     const plotW = Math.max(20, W - padL - padR), plotH = Math.max(20, H - padT - padB);
     const maxC = Math.max(1, ...CC_PHASES.map(p => Number(counts[p]) || 0));
     const yMax = maxC * 1.15;
@@ -218,16 +224,15 @@
       ctx.fillText(ph, cx, padT + plotH + 9);
       ctx.fillStyle = CC_COLORS[ph]; ctx.fillRect(cx - 22, padT + plotH + 28, 44, 4);
     });
-    if (label) { ctx.fillStyle = '#5d6b7a'; ctx.font = '12px sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic'; ctx.fillText(label, W - padR, padT - 14); }
   }
   function ccHistSvg(counts, total, title, W, H) {
     W = W || 760; H = H || 320;
-    const padL = 52, padR = 20, padT = title ? 48 : 22, padB = 46;
+    const padL = 52, padR = 20, padT = title ? 60 : 32, padB = 46;
     const plotW = W - padL - padR, plotH = H - padT - padB;
     const maxC = Math.max(1, ...CC_PHASES.map(p => Number(counts[p]) || 0)), yMax = maxC * 1.15;
     const yTicks = niceTicks(0, yMax, 5), Y = v => padT + (1 - v / yMax) * plotH;
     const parts = ['<?xml version="1.0" encoding="UTF-8"?>', '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" font-family="sans-serif">', '<rect width="100%" height="100%" fill="#ffffff"/>'];
-    if (title) parts.push('<text x="14" y="24" font-size="15" font-weight="600" fill="#17202a">' + xe(title) + '</text>');
+    if (title) parts.push('<text x="14" y="24" font-size="' + (W < 390 ? 11.5 : (W < 460 ? 13 : 15)) + '" font-weight="600" fill="#17202a">' + xe(title) + '</text>');
     yTicks.forEach(t => { const y = Y(t); parts.push('<line x1="' + padL + '" y1="' + fc(y) + '" x2="' + (padL + plotW) + '" y2="' + fc(y) + '" stroke="#eef1f5"/><text x="' + (padL - 6) + '" y="' + fc(y + 4) + '" font-size="11" fill="#5d6b7a" text-anchor="end">' + xe(fmtTick(t)) + '</text>'); });
     parts.push('<path d="M ' + padL + ' ' + padT + ' L ' + padL + ' ' + (padT + plotH) + ' L ' + (padL + plotW) + ' ' + (padT + plotH) + '" fill="none" stroke="#8a99aa"/>');
     const slot = plotW / 4, bw = Math.min(92, slot * 0.58);
@@ -242,9 +247,12 @@
   }
 
   function ccHeatLayout(W, H, rows, maxT, title) {
-    const padL = 46, padR = 96, padT = title ? 46 : 22, padB = 40;
+    const legendRight = W >= 660;
+    const padL = 46, padR = legendRight ? 96 : 20, padB = 40;
+    const legendY = title ? 42 : 14;
+    const padT = legendRight ? (title ? 46 : 22) : (title ? 74 : 46);
     const plotW = Math.max(20, W - padL - padR), plotH = Math.max(20, H - padT - padB);
-    return { padL, padR, padT, padB, plotW, plotH, maxT: Math.max(0.1, maxT), title: title || '', rows: rows || [] };
+    return { padL, padR, padT, padB, plotW, plotH, maxT: Math.max(0.1, maxT), title: title || '', rows: rows || [], legendRight, legendY };
   }
   function ccDrawHeat(ctx, W, H, rows, maxT, opts) {
     opts = opts || {};
@@ -252,7 +260,7 @@
     const dpr = opts.dpr || 1;
     const g = ccHeatLayout(W, H, rows, maxT, title);
     ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
-    if (title) { ctx.fillStyle = '#17202a'; ctx.font = '600 15px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(title, 14, 24); }
+    if (title) { ctx.fillStyle = '#17202a'; ctx.font = '600 ' + (W < 390 ? 11.5 : (W < 460 ? 13 : 15)) + 'px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(title, 14, 24); }
     const X = t => g.padL + (t / g.maxT) * g.plotW;
     const n = rows.length;
     const rowH = n ? Math.max(1, g.plotH / n) : g.plotH;
@@ -274,17 +282,31 @@
       });
     });
     ctx.strokeStyle = '#8a99aa'; ctx.lineWidth = 1; ctx.strokeRect(g.padL, g.padT, g.plotW, g.plotH);
-    // legend right
-    const lx = g.padL + g.plotW + 14;
-    let ly = g.padT + 4;
-    CC_PHASES.forEach(ph => {
-      ctx.fillStyle = CC_COLORS[ph]; ctx.fillRect(lx, ly, 16, 15);
-      ctx.fillStyle = '#334155'; ctx.font = '12px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-      ctx.fillText(ph, lx + 22, ly + 8);
-      ly += 25;
-    });
-    ctx.fillStyle = '#5d6b7a'; ctx.font = '11px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-    ctx.fillText(n + ' cells', g.padL, g.padT - 16);
+    // legend: right column on wide canvases, dedicated row under title on narrow ones
+    if (g.legendRight) {
+      const lx = g.padL + g.plotW + 14;
+      let ly = g.padT + 4;
+      CC_PHASES.forEach(ph => {
+        ctx.fillStyle = CC_COLORS[ph]; ctx.fillRect(lx, ly, 16, 15);
+        ctx.fillStyle = '#334155'; ctx.font = '12px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        ctx.fillText(ph, lx + 22, ly + 8);
+        ly += 25;
+      });
+      ctx.fillStyle = '#5d6b7a'; ctx.font = '11px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.fillText(n + ' cells', lx, ly + 6);
+    } else {
+      const step = Math.max(44, Math.min(56, (W - 2 * g.padL) / CC_PHASES.length));
+      CC_PHASES.forEach((ph, i) => {
+        const x = g.padL + i * step;
+        ctx.fillStyle = CC_COLORS[ph]; ctx.fillRect(x, g.legendY, 12, 12);
+        ctx.fillStyle = '#334155'; ctx.font = '11px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+        ctx.fillText(ph, x + 16, g.legendY + 10);
+      });
+      if (W >= 430) {
+        ctx.fillStyle = '#5d6b7a'; ctx.font = '10.5px sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
+        ctx.fillText(n + ' cells', W - 14, g.legendY + 10);
+      }
+    }
     // store geometry for hover
     if (opts.canvas) {
       opts.canvas._heatGeom = { g, rows, rowH, X, dpr };
@@ -292,17 +314,24 @@
   }
   function ccHeatSvg(rows, maxT, title, W, H) {
     W = W || 1000; H = H || 460;
-    const padL = 46, padR = 96, padT = title ? 46 : 22, padB = 40;
-    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const g = ccHeatLayout(W, H, rows, maxT, title);
+    const padL = g.padL, padT = g.padT, plotW = g.plotW, plotH = g.plotH;
     const X = t => padL + (t / Math.max(0.1, maxT)) * plotW;
     const parts = ['<?xml version="1.0" encoding="UTF-8"?>', '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" font-family="sans-serif">', '<rect width="100%" height="100%" fill="#ffffff"/>'];
-    if (title) parts.push('<text x="14" y="24" font-size="15" font-weight="600" fill="#17202a">' + xe(title) + '</text>');
+    if (title) parts.push('<text x="14" y="24" font-size="' + (W < 390 ? 11.5 : (W < 460 ? 13 : 15)) + '" font-weight="600" fill="#17202a">' + xe(title) + '</text>');
     niceTicks(0, maxT, 6).forEach(t => { const x = X(t); parts.push('<line x1="' + fc(x) + '" y1="' + padT + '" x2="' + fc(x) + '" y2="' + (padT + plotH) + '" stroke="#eef1f5"/><text x="' + fc(x) + '" y="' + fc(padT + plotH + 20) + '" font-size="11" fill="#5d6b7a" text-anchor="middle">' + xe(fmtTick(t) + ' h') + '</text>'); });
     const n = rows.length, rowH = n ? Math.max(1, plotH / n) : plotH;
     rows.forEach((c, i) => { const y = padT + i * rowH; (c.segments || []).forEach(seg => { const st = Math.max(0, Number(seg.start_h)), en = Math.min(maxT, Number(seg.end_h)); if (!(en > st) || !CC_COLORS[seg.phase]) return; parts.push('<rect x="' + fc(X(st)) + '" y="' + fc(y) + '" width="' + fc(Math.max(0.7, X(en) - X(st))) + '" height="' + fc(Math.max(1, rowH + 0.4)) + '" fill="' + CC_COLORS[seg.phase] + '"/>'); }); });
     parts.push('<rect x="' + padL + '" y="' + padT + '" width="' + plotW + '" height="' + plotH + '" fill="none" stroke="#8a99aa"/>');
-    const lx = padL + plotW + 14; let ly = padT + 4;
-    CC_PHASES.forEach(ph => { parts.push('<rect x="' + lx + '" y="' + ly + '" width="16" height="15" fill="' + CC_COLORS[ph] + '"/><text x="' + (lx + 22) + '" y="' + (ly + 12) + '" font-size="12" fill="#334155">' + ph + '</text>'); ly += 25; });
+    if (g.legendRight) {
+      const lx = padL + plotW + 14; let ly = padT + 4;
+      CC_PHASES.forEach(ph => { parts.push('<rect x="' + lx + '" y="' + ly + '" width="16" height="15" fill="' + CC_COLORS[ph] + '"/><text x="' + (lx + 22) + '" y="' + (ly + 12) + '" font-size="12" fill="#334155">' + ph + '</text>'); ly += 25; });
+      parts.push('<text x="' + lx + '" y="' + (ly + 16) + '" font-size="11" fill="#5d6b7a">' + n + ' cells</text>');
+    } else {
+      const step = Math.max(44, Math.min(56, (W - 2 * padL) / CC_PHASES.length));
+      CC_PHASES.forEach((ph, i) => { const x = padL + i * step; parts.push('<rect x="' + fc(x) + '" y="' + g.legendY + '" width="12" height="12" fill="' + CC_COLORS[ph] + '"/><text x="' + fc(x + 16) + '" y="' + (g.legendY + 10) + '" font-size="11" fill="#334155">' + ph + '</text>'); });
+      if (W >= 430) parts.push('<text x="' + (W - 14) + '" y="' + (g.legendY + 10) + '" font-size="10.5" fill="#5d6b7a" text-anchor="end">' + n + ' cells</text>');
+    }
     parts.push('</svg>');
     return parts.join('\n');
   }
