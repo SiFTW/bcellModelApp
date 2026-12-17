@@ -2649,6 +2649,7 @@ async function renderHome(app, query) {
         '<div class="field-legend-name" id="builderFieldName">Combined NIK dose</div>' +
         '<div class="field-gradient-bar"></div>' +
         '<div class="gradient-labels"><span>0</span><span id="builderFieldMax">—</span></div>' +
+        '<div id="builderFieldNote" class="field-note hidden-section"></div>' +
         '<div id="builderFieldError" class="error-text field-error hidden-section"></div>' +
       '</div></section>' +
 
@@ -4308,9 +4309,32 @@ async function renderHome(app, query) {
     legend.classList.toggle('hidden-section', !builderFieldEnabled());
     const sel = builderFieldSelection();
     const nameEl = $('#builderFieldName'), maxEl = $('#builderFieldMax'), errEl = $('#builderFieldError');
+    const noteEl = $('#builderFieldNote');
     if (nameEl) nameEl.textContent = fieldDisplayName(sel);
     const grid = builderFieldData ? fieldGridFor(builderFieldData, sel) : null;
-    if (maxEl) maxEl.textContent = grid ? fieldGridMax(grid).toFixed(2) : '—';
+    const gridMax = grid ? fieldGridMax(grid) : null;
+    if (maxEl) maxEl.textContent = grid ? gridMax.toFixed(2) : '—';
+    if (noteEl) {
+      let note = '';
+      if (grid && gridMax <= 1e-9) {
+        const dz = builderFieldDimZ();
+        const pts = currentArrKind() === 'custom' ? customPoints : presetPreviewPoints();
+        const nonTumour = (pts || []).filter(p => p && !isTumourType(p[3]) && Number.isFinite(Number(p[2])));
+        const preset = currentArrKind() === 'preset' ? currentPresetArrangement() : null;
+        const srcZ = nonTumour.length ? nonTumour.reduce((sum, p) => sum + Number(p[2]), 0) / nonTumour.length : null;
+        const defZ = preset && preset.default_z !== undefined && preset.default_z !== null && Number.isFinite(Number(preset.default_z)) ? Number(preset.default_z) : null;
+        note = 'No ' + fieldDisplayName(sel) + ' signal on the z = ' + fmt(dz.z, 0) + ' µm slice';
+        if (srcZ !== null) {
+          note += ' (source cells are at z ≈ ' + fmt(srcZ, 0) + ' µm';
+          if (defZ !== null) note += '; default preview slice ' + fmt(defZ, 0) + ' µm';
+          note += ').';
+        } else {
+          note += defZ !== null ? ' (default preview slice ' + fmt(defZ, 0) + ' µm).' : ' — move the z layer toward the source cells.';
+        }
+      }
+      noteEl.classList.toggle('hidden-section', !note);
+      noteEl.textContent = note;
+    }
     if (errEl) {
       errEl.classList.toggle('hidden-section', !builderFieldError);
       errEl.textContent = builderFieldError || '';
