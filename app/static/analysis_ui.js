@@ -229,12 +229,15 @@
   }
   function ccPrepareMarkerGroups(rawGroups, wantedMode, baseOpts) {
     const groups = (rawGroups || []).filter(g => g && g.curves);
-    const normOk = groups.length > 0 && groups.every(g => g.curves.normalized && g.curves.normalized.available);
+    const normGroups = groups.filter(g => g.curves.normalized && g.curves.normalized.available);
+    const normOk = normGroups.length > 0;
     const eff = (wantedMode === 'normalized' && normOk) ? 'normalized' : 'birth';
     if (!groups.length) return { groups: [], phaseBands: [], xLabel: 'Time since birth (h)', mode: eff, normalizedAvailable: normOk, noteBits: [] };
     if (eff === 'normalized') {
       const phases = ['G1', 'S', 'G2', 'M'];
-      const norms = groups.map(g => g.curves.normalized);
+      const useGroups = normGroups;
+      const skippedGroups = groups.filter(g => !(g.curves.normalized && g.curves.normalized.available));
+      const norms = useGroups.map(g => g.curves.normalized);
       const commonCycle = norms.reduce((s, n) => s + (Number(n.mean_cycle_h) || 0), 0) / norms.length || 1;
       const avgFrac = {};
       phases.forEach(ph => { avgFrac[ph] = norms.reduce((s, n) => s + (Number((n.phase_fractions || {})[ph]) || 0), 0) / norms.length; });
@@ -279,7 +282,7 @@
         }
         return Number(ys[ys.length - 1]);
       }
-      const outGroups = groups.map((g, gi) => {
+      const outGroups = useGroups.map((g, gi) => {
         const n = norms[gi];
         const frac = n.phase_fractions || avgFrac;
         const seriesOut = {};
@@ -311,14 +314,16 @@
         st = en;
       });
       const noteBits = [];
-      if (groups.length === 1) {
+      if (useGroups.length === 1 && groups.length === 1) {
         const n0 = norms[0];
         noteBits.push((n0.note || ('Average cell over ' + (n0.n_cells || 0) + ' complete dividing cells.')) + ' Phase background shows mean phase durations.');
       } else {
-        noteBits.push('Average cell: individual cells aligned at G1/S, S/G2 and G2/M transitions and averaged per run; common average-cycle axis uses the mean cycle duration across runs (' + fmt(commonCycle, 2) + ' h).');
-        noteBits.push('Complete dividing cells per run: ' + norms.map(n => (n.n_cells || 0)).join(', ') + '.');
+        if (useGroups.length === 1) noteBits.push((norms[0].note || ('Average cell over ' + (norms[0].n_cells || 0) + ' complete dividing cells.')) + ' Phase background shows mean phase durations.');
+        else noteBits.push('Average cell: individual cells aligned at G1/S, S/G2 and G2/M transitions and averaged per run; common average-cycle axis uses the mean cycle duration across runs (' + fmt(commonCycle, 2) + ' h).');
+        noteBits.push('Complete dividing cells per run: ' + useGroups.map((g, gi) => g.label + ' n=' + (norms[gi].n_cells || 0)).join(', ') + '.');
       }
-      return { groups: outGroups, phaseBands: phaseBands, xLabel: 'Average cell-cycle time (h)', mode: eff, normalizedAvailable: true, noteBits: noteBits, commonCycle: commonCycle };
+      if (skippedGroups.length) noteBits.push('Skipped (no complete dividing cells for an average cell): ' + skippedGroups.map(g => g.label || '').join(', ') + '.');
+      return { groups: outGroups, phaseBands: phaseBands, xLabel: 'Average cell-cycle time (h)', mode: eff, normalizedAvailable: true, noteBits: noteBits, commonCycle: commonCycle, skipped: skippedGroups.map(g => g.label || '') };
     }
     const mode0 = (groups[0].curves && groups[0].curves.mode) || 'birth_synchronized';
     const xLabel = (mode0 === 'population_mean' || mode0 === 'mixed') ? 'Time (h)' : 'Time since birth (h)';
@@ -2081,7 +2086,7 @@
       // overlay marker trajectories (phase-normalised average cell by default, or raw time-since-birth)
       const rawMarkerGroups = entries.map((e, i) => ({ label: e.label, curves: e.data.marker_curves }))
         .filter(g => g && g.curves && g.curves.available);
-      const normAvail = rawMarkerGroups.length > 0 && rawMarkerGroups.every(g => g.curves.normalized && g.curves.normalized.available);
+      const normAvail = rawMarkerGroups.length > 0 && rawMarkerGroups.some(g => g.curves.normalized && g.curves.normalized.available);
       const cmpModeSel = $('#cmpCCMarkerMode');
       if (cmpModeSel) {
         const wrap = cmpModeSel.closest('.field');
