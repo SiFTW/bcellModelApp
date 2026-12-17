@@ -611,7 +611,7 @@ def run_job(job_id):
                 "divCV": float(cond_spec.get("divCV", 0.072)),
                 "duration_h": float(cond_spec.get("duration_h", 144)),
                 "seed": int(cond_spec.get("seed", 123)),
-                "screen": _spec_bool(cond_spec.get("screen"), True), "max_gens": 12,
+                "screen": _spec_bool(cond_spec.get("screen"), False), "max_gens": 12,
                 "curves": _normalize_curves_map(cond_spec.get("curves", {})),
                 "treatment": cond_spec.get("treatment", {}),
             }
@@ -745,7 +745,7 @@ def run_job(job_id):
         write_status(job_id, status)
         try:
             slug = ("job-%s-c%d" % (job_id, ci + 1)) if multi else ("job-%s" % job_id)
-            _screen_on = _spec_bool(cond_spec.get("screen"), True)
+            _screen_on = _spec_bool(cond_spec.get("screen"), spec.get("mode") == "spatial")
             meta_extra = {
                 "title": ((base_name + " — " + cond_name) if multi else (spec.get("name") or slug)),
                 "treatment": (cond_spec.get("treatment") or {}).get("name", "none"),
@@ -2629,7 +2629,7 @@ def recreate_payload(slug):
             "n_founders": int(spec.get("n_founders", meta.get("n_founders") or 100) or 100),
             "divCV": float(spec.get("divCV", meta.get("divCV") if meta.get("divCV") is not None else 0.072) or 0.0),
             "duration_h": float(spec.get("duration_h", meta.get("duration_h") or 144.0) or 144.0),
-            "seed": int(spec.get("seed", 1) or 0),
+            "seed": int(spec.get("seed", 123) if spec.get("seed") is not None else 123),
             "cores": int(spec.get("cores", 8) or 8),
             "screen": _spec_bool(spec.get("screen"), True),
             "curves": curves, "mutations": muts, "treatment": treatment,
@@ -2654,7 +2654,7 @@ def recreate_payload(slug):
         "n_founders": int(meta.get("n_founders") or 100),
         "divCV": float(meta.get("divCV")) if str(meta.get("divCV", "")).strip() not in ("", "None", "null", "nan") else (0.072 if mode == "spatial" else 0),
         "duration_h": float(meta.get("duration_h") or 144.0),
-        "seed": int(meta.get("seed", 1) if meta.get("seed") is not None else (123 if mode == "spatial" else 1)),
+        "seed": int(meta.get("seed", 123) if meta.get("seed") is not None else 123),
         "cores": 8,
         "screen": bool(meta.get("screened", True)) if meta.get("screened") is not None else True,
         "curves": {}, "mutations": [], "treatment": {},
@@ -5671,7 +5671,8 @@ def _all_models():
 
 
 _PARAM_OVERRIDE_MATCH = {
-    "linking2023": {"k1_bclxlExp": 39.0, "k1_mcl1Exp": 39.0, "k5_bclxlExp": 0.3},
+    "linking2023": {"k1_bclxlExp": 39.0, "k1_mcl1Exp": 39.0, "k5_bclxlExp": 0.3, "k3_x_IRF4": 0.125},
+    "linking": {"k3_x_IRF4": 0.125},
     "differentiation": {"k3_x_IRF4": 0.125, "k1_IRF4Deg": 0.0166667, "k3_x_Blimp1": 0.125,
                         "k1_Blimp1Deg": 0.0166667, "k6_e_Blimp1": 0.0166667, "k1_e_pax5": 0.0333333,
                         "k1_Pax5Deg": 0.0166667, "k2_kx_bcl6": 0.125, "k6_kx_Bcl6": 0.125,

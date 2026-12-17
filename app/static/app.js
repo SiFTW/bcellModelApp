@@ -2545,13 +2545,13 @@ async function renderHome(app, query) {
         '<option value="0">0</option><option value="0.072" selected>0.072</option><option value="custom">Custom…</option></select>' +
         '<span id="divCVCustWrap" class="hidden-section"><input type="number" id="divCVCustom" value="0.072" step="any" min="0" style="margin-top:6px"></span></div>' +
       '<label class="field"><span class="lbl">Duration (duration_h, hours)</span><input type="number" id="durationH" value="72" min="0" step="any"></label>' +
-      '<label class="field"><span class="lbl">Seed</span><input type="number" id="seed" value="1" step="1"></label>' +
+      '<label class="field"><span class="lbl">Seed</span><input type="number" id="seed" value="123" step="1"></label>' +
       '<label class="field"><span class="lbl">CPU cores</span>' +
         '<input type="number" id="cores" value="8" min="1" max="16" step="1">' +
         '<span class="field-hint">Server enforces a hard cap and leaves cores free for other users.</span></label>' +
       '<div class="field"><span class="lbl" data-tip="Reject and redraw founder parameter sets whose unstimulated, unmutated lineage proliferates autonomously (at least 4 divisions or generation 4 within the screening horizon). Prevents immortal autonomous clones; disable to match unscreened runs. Mutations and treatments are applied after screening." title="Reject and redraw founder parameter sets whose unstimulated, unmutated lineage proliferates autonomously (at least 4 divisions or generation 4 within the screening horizon). Disable to match unscreened runs.">Founder screening</span>' +
-        '<label class="inline-check" style="padding-top:8px;padding-bottom:4px" title="Reject and redraw founder parameter sets whose unstimulated, unmutated lineage proliferates autonomously (at least 4 divisions or generation 4 within the screening horizon). Disable to match unscreened runs. Mutations and treatments are applied after screening."><input type="checkbox" id="screenFounders" checked> Screen founders</label>' +
-        '<span class="field-hint">Rejects/redraws founders that proliferate without stimulus; applies to bulk and spatial runs.</span></div>' +
+        '<label class="inline-check" style="padding-top:8px;padding-bottom:4px" title="Reject and redraw founder parameter sets whose unstimulated, unmutated lineage proliferates autonomously (at least 4 divisions or generation 4 within the screening horizon). Disable to match unscreened runs. Mutations and treatments are applied after screening."><input type="checkbox" id="screenFounders" data-auto="1"> Screen founders</label>' +
+        '<span class="field-hint">Rejects/redraws founders that proliferate without stimulus. Off by default for bulk runs (matches the packaged NB02 reference, which is unscreened); on by default for spatial runs.</span></div>' +
     '</div></section>' +
 
     '<section class="card" id="speciesSection"><h2>Species storage <span class="muted" style="font-size:13px;font-weight:400">shared by all conditions</span></h2>' +
@@ -4201,9 +4201,13 @@ async function renderHome(app, query) {
   function currentMode() { const r = $('input[name="mode"]:checked'); return r ? r.value : 'bulk'; }
   $$('input[name="mode"]').forEach(r => r.addEventListener('change', () => {
     $('#spatialSection').classList.toggle('hidden-section', currentMode() !== 'spatial');
+    const sf = $('#screenFounders');
+    if (sf && sf.dataset.auto !== '0') sf.checked = currentMode() === 'spatial';
     drawSpatial();
     scheduleBuilderFieldFetch();
   }));
+  const screenFoundersEl = $('#screenFounders');
+  if (screenFoundersEl) screenFoundersEl.addEventListener('change', () => { screenFoundersEl.dataset.auto = '0'; });
   $('#divCVSel').addEventListener('change', e => {
     $('#divCVCustWrap').classList.toggle('hidden-section', e.target.value !== 'custom');
   });
@@ -4613,7 +4617,7 @@ async function renderHome(app, query) {
         duration_h: durationH,
         seed: parseInt($('#seed').value, 10) || 0,
         cores,
-        screen: $('#screenFounders') ? !!$('#screenFounders').checked : true,
+        screen: $('#screenFounders') ? !!$('#screenFounders').checked : (mode === 'spatial'),
         curves,
         treatment: firstCond && firstCond.treatment ? { name: firstCond.treatment.name || '', start_h: firstCond.treatment.start_h || 0, targets } : { name: '', start_h: 0, targets: [] },
         arrangement,
@@ -4656,9 +4660,9 @@ async function renderHome(app, query) {
       $('#jobName').value = cfg.job_name || '';
       $('#nFounders').value = Number.isFinite(Number(cfg.n_founders)) ? Number(cfg.n_founders) : 100;
       $('#durationH').value = Number.isFinite(Number(cfg.duration_h)) ? Number(cfg.duration_h) : 72;
-      $('#seed').value = Number.isFinite(Number(cfg.seed)) ? Number(cfg.seed) : 1;
+      $('#seed').value = Number.isFinite(Number(cfg.seed)) ? Number(cfg.seed) : 123;
       const screenCb = $('#screenFounders');
-      if (screenCb) screenCb.checked = (cfg.screen === undefined || cfg.screen === null) ? true : !!cfg.screen;
+      if (screenCb) { screenCb.checked = (cfg.screen === undefined || cfg.screen === null) ? (mode === 'spatial') : !!cfg.screen; screenCb.dataset.auto = '0'; }
       if (cfg.cores !== undefined && cfg.cores !== null && Number.isFinite(Number(cfg.cores))) {
         $('#cores').value = clamp(Math.round(Number(cfg.cores)), 1, 16);
       }

@@ -362,8 +362,7 @@ function bulk_callbacks(tbirth::Float64, allow_division::Bool)
 end
 
 # ---------------- founder parameter draws ----------------
-const BULK_DIST = truncated(Normal(1.0, preCV); lower = 0.0)
-const PARAM_DISTRIBUTIONS = rand(MersenneTwister(CFG_SEED), BULK_DIST, length(paramVals), CFG_NFOUNDERS)
+const PARAM_DISTRIBUTIONS = legacy_truncated_normal(legacy_mersenne_twister(CFG_SEED), 1.0, preCV, 0.0, Inf, length(paramVals), CFG_NFOUNDERS)
 const MYD88_IDX = findfirst(==("k1_MYD88SELFACTIVATION-TLR"), parameterNameList)
 # Mutated parameters are NOT distributed across founders (mutation multiplier applies to the
 # base value for every founder). The mutated multiplier itself is applied later per founder.
@@ -449,7 +448,7 @@ function bulk_founder_base_params(i::Int, attempt::Int)
         pv[MYD88_IDX] = pv[MYD88_IDX] * 0.0
     end
     mults = attempt == 1 ? view(PARAM_DISTRIBUTIONS, :, i) :
-            rand(MersenneTwister(hash((CFG_SEED, i, attempt + 1))), BULK_DIST, length(paramVals))
+            legacy_truncated_normal(legacy_mersenne_twister(hash((CFG_SEED, i, attempt + 1))), 1.0, preCV, 0.0, Inf, length(paramVals))
     for j in DIST_IDX
         pv[j] isa Real && (pv[j] = pv[j] * mults[j])
     end
@@ -466,7 +465,7 @@ mutable struct BCell
     id::Int; founder::Int; gen::Int; parent::Int
     y::Vector{Float64}
     params::Vector{Any}
-    alive::Bool; tbirth::Float64; tdeath::Float64; cause::String
+    alive::Bool; tbirth::Float64; tdeath::Float64; tcur::Float64; cause::String
     cb::Any
     treated::Bool
 end
@@ -563,7 +562,7 @@ Threads.@threads for i in 1:CFG_NFOUNDERS
     end
     y0 = findSSOfCell(InitConds, false, preSimTime, distributeDict, pv, parameterNameList, i)
     y0 = reset_birth_apoptosis!(y0)
-    cells[i] = BCell(i, i, 1, 0, Float64.(vec(y0)), pv, true, 0.0, 0.0, "",
+    cells[i] = BCell(i, i, 1, 0, Float64.(vec(y0)), pv, true, 0.0, 0.0, 0.0, "",
                      bulk_callbacks(0.0, 1 < CFG_MAX_GENS), treated)
 end
 
@@ -640,10 +639,11 @@ end
 
 bulk_write_series(0.0, 0, 0, 0)
 
-# ---------------- main macro-step loop (hourly, no positions) ----------------
+# ---------------- main macro-step loop (hourly recording, no positions) ----------------
 nsteps = round(Int, CFG_DURATION_H * 60.0 / BULK_DT_MIN)
 for step in 1:nsteps
-    t = (step - 1) * BULK_DT_MIN  # macro-step start (min, absolute)
+    t = (step - 1) * BULK_DT_MIN       # recording-hour start (min, absolute)
+    t_end = step * BULK_DT_MIN         # recording-hour end
     if t >= CFG_TREAT_START_MIN
         applied_any = false
         for c in cells
@@ -656,63 +656,77 @@ for step in 1:nsteps
             flush(stdout)
         end
     end
-    alive_idx = [k for k in eachindex(cells) if cells[k].alive]
-    base_n = length(alive_idx)
-    outcomes = Vector{Any}(undef, base_n)
-    Threads.@threads for ii in 1:base_n
-        ci = cells[alive_idx[ii]]
-        typed = pack_typed_params(ci.params, parameterNameList, odeMetaTC.td_indices, tdParamDict, TC_DICT)
-        prob = ODEProblem(odeFuncTC, ci.y, (t, t + BULK_DT_MIN), typed)
-        sol = try
-            solve(prob, TC_ALG, callback = ci.cb, abstol = 1e-6, reltol = 1e-3,
-                  save_everystep = false, dt = 0.1, maxiters = 10^7, force_dtmin = true)
-        catch
-            nothing
-        end
-        outcomes[ii] = sol === nothing ? nothing :
-            (u = copy(sol.u[end]), tend = sol.t[end], terminated = sol.retcode == ReturnCode.Terminated)
-    end
-
     births = 0; deaths_mito = 0; deaths_other = 0
     newcells = BCell[]
-    for ii in 1:base_n
-        ci = cells[alive_idx[ii]]
-        res = outcomes[ii]
-        if res === nothing
-            ci.alive = false; ci.tdeath = t + BULK_DT_MIN; ci.cause = "solverfail"
-            deaths_other += 1
-            println(ev_io, "$(ci.tdeath / 60),$(ci.id),$(ci.parent),death,solverfail,$(ci.gen),$(ci.founder)")
-            continue
-        end
-        uend = res.u
-        fate = Int(round(uend[indexOfFateSwitch]))
-        tend = res.tend
-        terminated = res.terminated
-        if terminated && fate == 1 && ci.gen < CFG_MAX_GENS
-            uNew = copy(uend); uNew[uNew .< 1e-12] .= 0
-            dseed = hash((ci.founder, ci.gen, ci.id))
-            uL, uR = sampleInit(uNew, CFG_DIVCV, dseed)
-            for u in (uL, uR)
-                u[indexOfMass] *= 0.5; u[indexOfGM] *= 0.5
-                u[indexOfSwitch] = 1; u[indexOfFateSwitch] = 0; u[indexOfCPARP] = 0; u[indexOfCdh1] = 1.0
+    # Every cell advances from its own current time (newborns start at their
+    # mother's division time, not the next hourly boundary) to t_end.  Daughters
+    # born mid-hour are advanced for the remainder of the hour in the next pass,
+    # matching the continuous NB02 solver instead of skipping up to an hour per
+    # division.
+    pending = BCell[c for c in cells if c.alive && c.tcur < t_end - 1e-9]
+    while !isempty(pending)
+        base_n = length(pending)
+        outcomes = Vector{Any}(undef, base_n)
+        Threads.@threads for ii in 1:base_n
+            ci = pending[ii]
+            typed = pack_typed_params(ci.params, parameterNameList, odeMetaTC.td_indices, tdParamDict, TC_DICT)
+            prob = ODEProblem(odeFuncTC, ci.y, (ci.tcur, t_end), typed)
+            sol = try
+                solve(prob, TC_ALG, callback = ci.cb, abstol = 1e-6, reltol = 1e-3,
+                      save_everystep = false, dt = 0.1, maxiters = 10^7, force_dtmin = true)
+            catch
+                nothing
             end
-            idL = Threads.atomic_add!(NEXT_ID, 1); idR = Threads.atomic_add!(NEXT_ID, 1)
-            push!(newcells, BCell(idL, ci.founder, ci.gen + 1, ci.id, Float64.(uL), deepcopy(ci.params),
-                                  true, tend, 0.0, "", bulk_callbacks(tend, ci.gen + 1 < CFG_MAX_GENS), ci.treated))
-            push!(newcells, BCell(idR, ci.founder, ci.gen + 1, ci.id, Float64.(uR), deepcopy(ci.params),
-                                  true, tend, 0.0, "", bulk_callbacks(tend, ci.gen + 1 < CFG_MAX_GENS), ci.treated))
-            ci.alive = false; ci.tdeath = tend; ci.cause = "division"
-            births += 1
-            println(ev_io, "$(tend / 60),$(ci.id),$(ci.parent),division,,$(ci.gen),$(ci.founder)")
-        elseif terminated && fate == 2
-            mito = (IDX_CYTO_BULK !== nothing && uend[IDX_CYTO_BULK] >= 1000) ||
-                   (IDX_SMAC_BULK !== nothing && uend[IDX_SMAC_BULK] >= 50)
-            ci.alive = false; ci.tdeath = tend; ci.cause = mito ? "mito" : "other"
-            mito ? (deaths_mito += 1) : (deaths_other += 1)
-            println(ev_io, "$(tend / 60),$(ci.id),$(ci.parent),death,$(ci.cause),$(ci.gen),$(ci.founder)")
-        else
-            ci.y = Float64.(uend)
+            outcomes[ii] = sol === nothing ? nothing :
+                (u = copy(sol.u[end]), tend = sol.t[end], terminated = sol.retcode == ReturnCode.Terminated)
         end
+        next_pending = BCell[]
+        for ii in 1:base_n
+            ci = pending[ii]
+            res = outcomes[ii]
+            if res === nothing
+                ci.alive = false; ci.tdeath = t_end; ci.tcur = t_end; ci.cause = "solverfail"
+                deaths_other += 1
+                println(ev_io, "$(ci.tdeath / 60),$(ci.id),$(ci.parent),death,solverfail,$(ci.gen),$(ci.founder)")
+                continue
+            end
+            uend = res.u
+            fate = Int(round(uend[indexOfFateSwitch]))
+            tend = res.tend
+            terminated = res.terminated
+            if terminated && fate == 1 && ci.gen < CFG_MAX_GENS
+                uNew = copy(uend); uNew[uNew .< 1e-12] .= 0
+                dseed = hash((ci.founder, ci.gen, ci.id))
+                uL, uR = sampleInit(uNew, CFG_DIVCV, dseed)
+                for u in (uL, uR)
+                    u[indexOfMass] *= 0.5; u[indexOfGM] *= 0.5
+                    u[indexOfSwitch] = 1; u[indexOfFateSwitch] = 0; u[indexOfCPARP] = 0; u[indexOfCdh1] = 1.0
+                end
+                idL = Threads.atomic_add!(NEXT_ID, 1); idR = Threads.atomic_add!(NEXT_ID, 1)
+                dL = BCell(idL, ci.founder, ci.gen + 1, ci.id, Float64.(uL), deepcopy(ci.params),
+                           true, tend, 0.0, tend, "", bulk_callbacks(tend, ci.gen + 1 < CFG_MAX_GENS), ci.treated)
+                dR = BCell(idR, ci.founder, ci.gen + 1, ci.id, Float64.(uR), deepcopy(ci.params),
+                           true, tend, 0.0, tend, "", bulk_callbacks(tend, ci.gen + 1 < CFG_MAX_GENS), ci.treated)
+                push!(newcells, dL); push!(newcells, dR)
+                tend < t_end - 1e-9 && (push!(next_pending, dL); push!(next_pending, dR))
+                ci.alive = false; ci.tdeath = tend; ci.tcur = tend; ci.cause = "division"
+                births += 1
+                println(ev_io, "$(tend / 60),$(ci.id),$(ci.parent),division,,$(ci.gen),$(ci.founder)")
+            elseif terminated && fate == 2
+                mito = (IDX_CYTO_BULK !== nothing && uend[IDX_CYTO_BULK] >= 1000) ||
+                       (IDX_SMAC_BULK !== nothing && uend[IDX_SMAC_BULK] >= 50)
+                ci.alive = false; ci.tdeath = tend; ci.tcur = tend; ci.cause = mito ? "mito" : "other"
+                mito ? (deaths_mito += 1) : (deaths_other += 1)
+                println(ev_io, "$(tend / 60),$(ci.id),$(ci.parent),death,$(ci.cause),$(ci.gen),$(ci.founder)")
+            else
+                ci.y = Float64.(uend)
+                ci.tcur = terminated ? tend : t_end
+                if ci.tcur < t_end - 1e-9
+                    push!(next_pending, ci)
+                end
+            end
+        end
+        pending = next_pending
     end
     append!(cells, newcells)
     flush(ev_io)

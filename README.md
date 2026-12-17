@@ -55,15 +55,22 @@ the exact spatial config, template and engine.
 - **Multi-condition runs:** the New run builder has browser-style condition tabs (`+ Add condition`, close `×`, editable condition name). Model selection, run parameters (mode, founders, duration, seed, cores, divCV), species storage and spatial arrangement are shared across all conditions, while presenting curves, treatment and mutations are defined per condition tab. Submitting a multi-condition run queues one job that runs every condition sequentially and imports each as its own result (`job-<id>-c1`, `job-<id>-c2`, … with metadata `condition`, `condition_name`, `condition_index`, `run_group` and `group_title`). The job page lists each condition result with individual links plus a **Compare conditions** button; results appear separately in the Results tab, and the Compare runs page exposes a **Conditions · <job name>** whole-set option that loads all conditions of the job together. Recreate/analysis-notebook/reproduction-package links for each condition result use that condition's specific curves, treatment and mutations. Analysing/importing a Jupyter/Julia notebook sheet that defines multiple active conditions immediately creates one condition tab per detected condition in the run builder (with its own curves and mutations), rather than requiring you to load them one at a time.
 The app **defaults to the TF7 combined model** used in the reproduction
 package (TLR + BCR + NFκB-new + cellCycle + apoptosis-new + differentiation
-+ linking2023), with the packaged pulse curves, and with the
-**sustained-autonomous-proliferation founder screen** enabled by default
++ linking2023), with the packaged pulse curves, default seed `123`, and
+founder parameter draws matching the Julia 1.6 MersenneTwister stream used
+by the packaged NB02/NB06 runs (integer seeds are converted to the Julia
+1.6 `make_seed` words before seeding; this also uses the packaged
+`k3_x_IRF4` linking/differentiation override). Bulk founder screening is
+**off by default** so new bulk runs match the unscreened packaged NB02
+reference; the **sustained-autonomous-proliferation founder screen**
 (a founder draw is rejected and redrawn only if its unmutated,
 unstimulated lineage shows sustained proliferation — ≥4 divisions or
-generation ≥4 within 144 h — not for a single division). The Run
-parameters card has a **Founder screening** checkbox with a hover
-tooltip; unchecking it disables screening for both bulk and spatial
-runs (and is preserved by Recreate, result metadata `screened`, and
-reproduction configs).
+generation ≥4 within 144 h — not for a single division) remains **on by
+default for spatial runs**. The Run parameters card has a **Founder
+screening** checkbox with a hover tooltip; toggling it enables/disables
+screening (preserved by Recreate, result metadata `screened`, and
+reproduction configs). Bulk hourly recording advances every cell from its
+own current/last-event time to the hour boundary (including daughters born
+mid-hour), so no simulation time is skipped after divisions.
 
 ## Analysis and model-diagram features
 

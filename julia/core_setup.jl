@@ -216,6 +216,76 @@ end
 # ===== TF5 sheet cell 12 =====
 using Random # ensure this is imported at the top
 
+# Julia 1.6 used MersenneTwister as the default RNG and seeded integer seeds via
+# make_seed(n) = [UInt32(n)] (little-endian words) passed straight to dSFMT.
+# Julia 1.13 seeds MersenneTwister through SeedHasher instead, which gives a
+# different founder parameter cohort for the same seed.  Reproduce the Julia 1.6
+# stream so seed=123 matches the packaged NB02/NB06 reference runs.
+function legacy_seed_words(n::Integer)
+    n < 0 && throw(DomainError(n, "seed must be non-negative"))
+    words = UInt32[]
+    while true
+        push!(words, UInt32(n & 0xffffffff))
+        n >>= 32
+        n == 0 && break
+    end
+    return words
+end
+
+function legacy_mersenne_twister(seed::Integer)
+    r = MersenneTwister(0)
+    words = legacy_seed_words(seed)
+    if isdefined(Random, :initstate!)
+        Random.initstate!(r, words, seed)
+    else
+        Random.seed!(r, words)
+    end
+    return r
+end
+
+# Julia 1.6's Ziggurat normal sampler (log-based tail branch, as shipped with
+# Distributions 0.25.45 used by the NB02 pipeline). Recent Julia/Distributions
+# use log1p and a dedicated truncated-normal sampler, which changes the founder
+# parameter matrix even if the uniform stream is identical.
+function legacy_randn_unlikely(rng, idx, rabs, x)
+    if idx == 0
+        while true
+            xx = -Random.ziggurat_nor_inv_r * log(rand(rng))
+            yy = -log(rand(rng))
+            yy + yy > xx * xx && return (rabs >> 8) % Bool ? -Random.ziggurat_nor_r - xx : Random.ziggurat_nor_r + xx
+        end
+    elseif (Random.fi[idx] - Random.fi[idx+1]) * rand(rng) + Random.fi[idx+1] < exp(-0.5 * x * x)
+        return x
+    else
+        return legacy_randn(rng)
+    end
+end
+
+function legacy_randn(rng::AbstractRNG)
+    r = Random.rand(rng, Random.UInt52Raw())
+    r &= 0x000fffffffffffff
+    rabs = Int64(r >> 1)
+    idx = rabs & 0xFF
+    x = ifelse(r % Bool, -rabs, rabs) * Random.wi[idx+1]
+    rabs < Random.ki[idx+1] && return Float64(x)
+    return legacy_randn_unlikely(rng, idx, rabs, x)
+end
+
+function legacy_truncated_normal(rng::AbstractRNG, mu::Float64, sigma::Float64,
+                                 lower::Float64, upper::Float64, dims::Int...)
+    A = Array{Float64}(undef, dims...)
+    for i in eachindex(A)
+        while true
+            x = mu + sigma * legacy_randn(rng)
+            if lower <= x <= upper
+                A[i] = x
+                break
+            end
+        end
+    end
+    return A
+end
+
 function sampleInit(y0, cv, seedID)
     distribution = Truncated(myLogNormal(1, cv), 0, Inf)
     
@@ -1038,7 +1108,11 @@ const nikOnFunc = t -> 0.0
 # unchanged; BCLXL/MCL1 synthesis 39; RelB weight k5_bclxlExp 0.3). MYD88 self-activation
 # is forced to 0 per condition in the conditions cell above, not here.
 const PARAM_OVERRIDES = Dict(
-    "linking2023" => Dict("k1_bclxlExp" => 39.0, "k1_mcl1Exp" => 39.0, "k5_bclxlExp" => 0.3),
+    # NB02 defines k3_x_IRF4 unprefixed, so the packaged override also changes the
+    # linking/linking2023 copy (not just the differentiation module copy).
+    "linking2023" => Dict("k1_bclxlExp" => 39.0, "k1_mcl1Exp" => 39.0, "k5_bclxlExp" => 0.3,
+                          "k3_x_IRF4" => 0.125),
+    "linking" => Dict("k3_x_IRF4" => 0.125),
     "differentiation" => Dict("k3_x_IRF4" => 0.125, "k1_IRF4Deg" => 0.0166667, "k3_x_Blimp1" => 0.125,
                               "k1_Blimp1Deg" => 0.0166667, "k6_e_Blimp1" => 0.0166667, "k1_e_pax5" => 0.0333333,
                               "k1_Pax5Deg" => 0.0166667, "k2_kx_bcl6" => 0.125, "k6_kx_Bcl6" => 0.125,
