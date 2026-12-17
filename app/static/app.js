@@ -1021,19 +1021,23 @@ function clampLineageView(v, full) {
   }
   return out;
 }
+function lineageRegionOutsideColor(opacity) {
+  const a = clamp(Number.isFinite(Number(opacity)) ? Number(opacity) : 0.08, 0, 1);
+  return 'rgba(148,163,184,' + a.toFixed(3) + ')';
+}
 function lineageNodeColour(n, layout, opts) {
   const rc = opts && opts.colourMode === 'region' ? opts.regionColouring : null;
   if (rc) {
     const key = String(n.regionSourceId !== undefined ? n.regionSourceId : n.id);
     const rid = rc.assignment ? rc.assignment[key] : null;
     if (rid !== null && rid !== undefined && rc.colors && rc.colors[String(rid)]) return rc.colors[String(rid)];
-    return rc.fallback || 'rgba(148,163,184,0.08)';
+    return rc.fallback || lineageRegionOutsideColor(0.08);
   }
   return lineageGenColor(n.gen, layout.gmin, layout.gmax);
 }
 function lineageRegionLegendItems(rc) {
   const items = (rc && Array.isArray(rc.legend)) ? rc.legend.slice() : [];
-  items.push({ id: '__unassigned', label: 'Outside regions (very faint)', color: (rc && rc.fallback) || 'rgba(148,163,184,0.08)' });
+  items.push({ id: '__unassigned', label: 'Outside regions', color: (rc && rc.fallback) || lineageRegionOutsideColor(0.08) });
   return items;
 }
 function drawLineageCore(ctx, W, H, layout, opts) {
@@ -1359,6 +1363,14 @@ function lineageFounderOptionsHTML(data) {
 function wireLineageUI(cfg) {
   let data = null, layout = null, slug = '';
   let colourMode = 'generation', regionColouring = null, regionSig = '', regionFetchSeq = 0;
+  let outsideRegionOpacity = 0.08;
+  try {
+    const _rawOp = localStorage.getItem('bcellapp.lineageOutsideOpacity');
+    if (_rawOp !== null && _rawOp !== '') {
+      const _op = Number(_rawOp);
+      if (Number.isFinite(_op) && _op >= 0 && _op <= 1) outsideRegionOpacity = _op;
+    }
+  } catch (e) { /* ignore */ }
   const statusEl = $(cfg.statusSel);
   const colourSel = cfg.colourSel ? $(cfg.colourSel) : null;
   const regionLegendEl = cfg.regionLegendSel ? $(cfg.regionLegendSel) : null;
@@ -1499,7 +1511,7 @@ function wireLineageUI(cfg) {
         colors[String(r.id)] = col;
         return { id: String(r.id), label: r.label || ('R' + r.id), color: col };
       });
-      regionColouring = { assignment: assignment, colors: colors, fallback: 'rgba(148,163,184,0.08)', legend: legend };
+      regionColouring = { assignment: assignment, colors: colors, fallback: lineageRegionOutsideColor(outsideRegionOpacity), legend: legend };
       regionSig = sig;
       setStatus(statusEl, '', '');
       redraw();
@@ -1522,6 +1534,7 @@ function wireLineageUI(cfg) {
     const canvas = $(cfg.canvasSel);
     if (!canvas || !layout) return;
     const isRegion = colourMode === 'region' && !!regionColouring;
+    if (isRegion) regionColouring.fallback = lineageRegionOutsideColor(outsideRegionOpacity);
     canvas._lineageColour = isRegion ? { colourMode: 'region', regionColouring: regionColouring } : { colourMode: 'generation', regionColouring: null };
     drawLineageOnPage(canvas, layout, cfg.getHoverT ? cfg.getHoverT() : null);
     const legend = $(cfg.legendSel);
@@ -1529,8 +1542,23 @@ function wireLineageUI(cfg) {
     if (regionLegendEl) {
       regionLegendEl.classList.toggle('hidden-section', !layout.nNodes || !isRegion);
       if (layout.nNodes && isRegion) {
-        regionLegendEl.innerHTML = lineageRegionLegendItems(regionColouring).map(it =>
-          '<span class="lineage-region-item"><span class="lineage-region-swatch" style="background:' + esc(it.color) + '"></span>' + esc(it.label || it.id) + '</span>').join('');
+        const items = (regionColouring.legend || []);
+        const sig = items.map(it => String(it.id) + '|' + String(it.label || '') + '|' + String(it.color || '')).join('||');
+        const pct = Math.round(outsideRegionOpacity * 100);
+        if (regionLegendEl.dataset.legendSig !== sig) {
+          regionLegendEl.innerHTML = items.map(it =>
+            '<span class="lineage-region-item"><span class="lineage-region-swatch" style="background:' + esc(it.color) + '"></span>' + esc(it.label || it.id) + '</span>').join('') +
+            '<span class="lineage-region-item lineage-outside-item"><span class="lineage-region-swatch lineage-outside-swatch" style="background:' + esc(regionColouring.fallback) + '"></span>Outside regions' +
+            '<input type="range" class="lineage-opacity-slider" min="0" max="100" step="1" value="' + pct + '" aria-label="Outside-region opacity" title="Outside-region opacity">' +
+            '<span class="lineage-opacity-value">' + pct + '%</span></span>';
+          regionLegendEl.dataset.legendSig = sig;
+        }
+        const sw = regionLegendEl.querySelector('.lineage-outside-swatch');
+        if (sw) sw.style.background = regionColouring.fallback;
+        const slider = regionLegendEl.querySelector('.lineage-opacity-slider');
+        if (slider && document.activeElement !== slider) slider.value = String(pct);
+        const valEl = regionLegendEl.querySelector('.lineage-opacity-value');
+        if (valEl) valEl.textContent = pct + '%';
       }
     }
     if (paletteSel) paletteSel.disabled = isRegion;
@@ -1563,6 +1591,20 @@ function wireLineageUI(cfg) {
       if (colourMode === 'region') loadRegionColouring();
       else { setStatus(statusEl, '', ''); redraw(); }
     });
+  }
+  if (regionLegendEl) {
+    const onOutsideOpacityInput = e => {
+      const inp = e.target && e.target.closest ? e.target.closest('.lineage-opacity-slider') : null;
+      if (!inp) return;
+      const v = parseFloat(inp.value) / 100;
+      if (!Number.isFinite(v)) return;
+      outsideRegionOpacity = clamp(v, 0, 1);
+      try { localStorage.setItem('bcellapp.lineageOutsideOpacity', String(outsideRegionOpacity)); } catch (err) { /* ignore */ }
+      if (regionColouring) regionColouring.fallback = lineageRegionOutsideColor(outsideRegionOpacity);
+      if (layout) redraw();
+    };
+    regionLegendEl.addEventListener('input', onOutsideOpacityInput);
+    regionLegendEl.addEventListener('change', onOutsideOpacityInput);
   }
   refreshGenerationGradients();
   /* ---- interactive zoom (wheel) and pan (drag) on the tree canvas ---- */

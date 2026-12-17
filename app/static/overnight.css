@@ -1829,6 +1829,9 @@ details.aa-evidence[open] > summary { margin-bottom: 6px; }
 .lineage-region-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin: 8px 0; font-size: 12.5px; color: #334155; }
 .lineage-region-item { display: inline-flex; align-items: center; gap: 6px; }
 .lineage-region-swatch { width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgba(0, 0, 0, 0.2); display: inline-block; flex: 0 0 auto; }
+.lineage-outside-item { gap: 5px; }
+.lineage-opacity-slider { width: 92px; min-width: 60px; accent-color: var(--primary); cursor: pointer; }
+.lineage-opacity-value { min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; color: #64748b; font-size: 12px; }
 .cmp-cc-table { width: 100%; font-size: 12.5px; margin: 4px 0 10px; }
 .cmp-cc-table th, .cmp-cc-table td { padding: 5px 7px; vertical-align: top; }
 .cc-tiles {
