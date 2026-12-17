@@ -937,7 +937,8 @@ function buildLineageLayout(data, founderFilter) {
   let ghostId = -1, cloneCount = 0;
   const cloneSubtree = n => {
     const c = { id: ghostId--, parent: n.parent, founder: n.founder, gen: n.gen, tb: n.tb, te: n.te,
-                fate: n.fate, children: [], y: 0, ghost: true };
+                fate: n.fate, children: [], y: 0, ghost: true,
+                regionSourceId: n.regionSourceId !== undefined ? n.regionSourceId : n.id };
     c.children = n.children.map(cloneSubtree);
     return c;
   };
@@ -1020,6 +1021,21 @@ function clampLineageView(v, full) {
   }
   return out;
 }
+function lineageNodeColour(n, layout, opts) {
+  const rc = opts && opts.colourMode === 'region' ? opts.regionColouring : null;
+  if (rc) {
+    const key = String(n.regionSourceId !== undefined ? n.regionSourceId : n.id);
+    const rid = rc.assignment ? rc.assignment[key] : null;
+    if (rid !== null && rid !== undefined && rc.colors && rc.colors[String(rid)]) return rc.colors[String(rid)];
+    return rc.fallback || '#94a3b8';
+  }
+  return lineageGenColor(n.gen, layout.gmin, layout.gmax);
+}
+function lineageRegionLegendItems(rc) {
+  const items = (rc && Array.isArray(rc.legend)) ? rc.legend.slice() : [];
+  items.push({ id: '__unassigned', label: 'Outside regions', color: (rc && rc.fallback) || '#94a3b8' });
+  return items;
+}
 function drawLineageCore(ctx, W, H, layout, opts) {
   opts = opts || {};
   const title = opts.title ? String(opts.title) : '';
@@ -1051,17 +1067,18 @@ function drawLineageCore(ctx, W, H, layout, opts) {
   const lwBase = layout.leaves > 1500 ? 0.55 : (layout.leaves > 500 ? 0.8 : 1.1);
   const zoomT = full.t1 / tSpan, zoomY = (full.y1 - full.y0) / ySpan;
   const lw = lwBase * clamp(Math.pow(Math.min(zoomT, zoomY), 0.30), 1, 3.2);
-  const col = g => lineageGenColor(g, layout.gmin, layout.gmax);
+  const col = n => lineageNodeColour(n, layout, opts);
+  const regionMode = opts.colourMode === 'region' && !!opts.regionColouring;
   ctx.lineCap = 'butt';
   layout.all.forEach(n => {
-    ctx.strokeStyle = col(n.gen); ctx.lineWidth = lw;
+    ctx.strokeStyle = col(n); ctx.lineWidth = lw;
     const x0 = X(n.tb), x1 = Math.max(X(n.te), x0 + 0.6);
     ctx.beginPath(); ctx.moveTo(x0, Y(n.y)); ctx.lineTo(x1, Y(n.y)); ctx.stroke();
   });
   layout.all.forEach(n => {
     if (!n.children.length) return;
     const x = X(n.te);
-    ctx.strokeStyle = col(n.gen); ctx.lineWidth = lw;
+    ctx.strokeStyle = col(n); ctx.lineWidth = lw;
     n.children.forEach(c => { ctx.beginPath(); ctx.moveTo(x, Y(n.y)); ctx.lineTo(x, Y(c.y)); ctx.stroke(); });
   });
   ctx.restore();
@@ -1077,16 +1094,30 @@ function drawLineageCore(ctx, W, H, layout, opts) {
   if (showLegend) {
     const gx = padL + plotW + 30;
     const barW = 26, barTop = padT + 24, barH = Math.max(40, Math.min(plotH - 34, 320));
-    const grad = ctx.createLinearGradient(0, barTop, 0, barTop + barH);
-    for (let i = 0; i <= 24; i++) grad.addColorStop(i / 24, generationColor(1 - i / 24));
-    ctx.fillStyle = '#334155'; ctx.font = '600 13px sans-serif';
-    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-    ctx.fillText('generation', gx - 4, barTop - 12);
-    ctx.fillStyle = grad; ctx.fillRect(gx, barTop, barW, barH);
-    ctx.strokeStyle = '#9aa5b1'; ctx.lineWidth = 1; ctx.strokeRect(gx, barTop, barW, barH);
-    ctx.fillStyle = '#5d6b7a'; ctx.font = '12px sans-serif';
-    ctx.fillText(String(Math.round(layout.gmax)), gx + barW + 8, barTop + 10);
-    ctx.fillText(String(Math.round(layout.gmin)), gx + barW + 8, barTop + barH + 4);
+    if (regionMode) {
+      ctx.fillStyle = '#334155'; ctx.font = '600 13px sans-serif';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.fillText('region', gx - 4, barTop - 12);
+      let ly = barTop;
+      lineageRegionLegendItems(opts.regionColouring).forEach(it => {
+        ctx.fillStyle = it.color || '#94a3b8'; ctx.fillRect(gx, ly, 18, 18);
+        ctx.strokeStyle = '#9aa5b1'; ctx.lineWidth = 1; ctx.strokeRect(gx, ly, 18, 18);
+        ctx.fillStyle = '#334155'; ctx.font = '12px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(it.label || it.id), gx + 24, ly + 10);
+        ly += 26;
+      });
+    } else {
+      const grad = ctx.createLinearGradient(0, barTop, 0, barTop + barH);
+      for (let i = 0; i <= 24; i++) grad.addColorStop(i / 24, generationColor(1 - i / 24));
+      ctx.fillStyle = '#334155'; ctx.font = '600 13px sans-serif';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.fillText('generation', gx - 4, barTop - 12);
+      ctx.fillStyle = grad; ctx.fillRect(gx, barTop, barW, barH);
+      ctx.strokeStyle = '#9aa5b1'; ctx.lineWidth = 1; ctx.strokeRect(gx, barTop, barW, barH);
+      ctx.fillStyle = '#5d6b7a'; ctx.font = '12px sans-serif';
+      ctx.fillText(String(Math.round(layout.gmax)), gx + barW + 8, barTop + 10);
+      ctx.fillText(String(Math.round(layout.gmin)), gx + barW + 8, barTop + barH + 4);
+    }
   }
   /* shared-hover time highlight */
   if (opts.hoverT !== null && opts.hoverT !== undefined && Number.isFinite(Number(opts.hoverT))) {
@@ -1132,24 +1163,35 @@ function lineageToSVG(layout, opts) {
   parts.push('<path d="M ' + fc(padL) + ' ' + fc(padT) + ' L ' + fc(padL) + ' ' + fc(padT + plotH) + ' L ' + fc(padL + plotW) + ' ' + fc(padT + plotH) + '" fill="none" stroke="#8a99aa" stroke-width="1"/>');
   parts.push('<text x="' + fc(padL + plotW / 2) + '" y="' + (H - 4) + '" font-size="13" fill="#334155" text-anchor="middle">time (h)</text>');
   const lw = layout.leaves > 1500 ? 0.55 : (layout.leaves > 500 ? 0.8 : 1.1);
-  const col = g => lineageGenColor(g, layout.gmin, layout.gmax);
+  const col = n => lineageNodeColour(n, layout, opts);
+  const regionMode = opts.colourMode === 'region' && !!opts.regionColouring;
   layout.all.forEach(n => {
     const x0 = X(n.tb), x1 = Math.max(X(n.te), x0 + 0.6), y = Y(n.y);
-    parts.push('<line x1="' + fc(x0) + '" y1="' + fc(y) + '" x2="' + fc(x1) + '" y2="' + fc(y) + '" stroke="' + col(n.gen) + '" stroke-width="' + lw + '"/>');
+    parts.push('<line x1="' + fc(x0) + '" y1="' + fc(y) + '" x2="' + fc(x1) + '" y2="' + fc(y) + '" stroke="' + col(n) + '" stroke-width="' + lw + '"/>');
   });
   layout.all.forEach(n => {
     if (!n.children.length) return;
     const x = X(n.te), y = Y(n.y);
-    n.children.forEach(c => parts.push('<line x1="' + fc(x) + '" y1="' + fc(y) + '" x2="' + fc(x) + '" y2="' + fc(Y(c.y)) + '" stroke="' + col(n.gen) + '" stroke-width="' + lw + '"/>'));
+    n.children.forEach(c => parts.push('<line x1="' + fc(x) + '" y1="' + fc(y) + '" x2="' + fc(x) + '" y2="' + fc(Y(c.y)) + '" stroke="' + col(n) + '" stroke-width="' + lw + '"/>'));
   });
   const gx = padL + plotW + 30, barW = 26, barTop = padT + 24, barH = Math.max(40, Math.min(plotH - 34, 320));
-  parts.push('<defs><linearGradient id="genGrad" x1="0" y1="0" x2="0" y2="1">');
-  for (let i = 0; i <= 24; i++) parts.push('<stop offset="' + (i / 24 * 100).toFixed(1) + '%" stop-color="' + generationColor(1 - i / 24) + '"/>');
-  parts.push('</linearGradient></defs>');
-  parts.push('<text x="' + fc(gx - 4) + '" y="' + fc(barTop - 12) + '" font-size="13" font-weight="600" fill="#334155">generation</text>');
-  parts.push('<rect x="' + fc(gx) + '" y="' + fc(barTop) + '" width="' + barW + '" height="' + fc(barH) + '" rx="4" fill="url(#genGrad)" stroke="#9aa5b1" stroke-width="1"/>');
-  parts.push('<text x="' + fc(gx + barW + 8) + '" y="' + fc(barTop + 10) + '" font-size="12" fill="#5d6b7a">' + Math.round(layout.gmax) + '</text>');
-  parts.push('<text x="' + fc(gx + barW + 8) + '" y="' + fc(barTop + barH + 4) + '" font-size="12" fill="#5d6b7a">' + Math.round(layout.gmin) + '</text>');
+  if (regionMode) {
+    parts.push('<text x="' + fc(gx - 4) + '" y="' + fc(barTop - 12) + '" font-size="13" font-weight="600" fill="#334155">region</text>');
+    let ly = barTop;
+    lineageRegionLegendItems(opts.regionColouring).forEach(it => {
+      parts.push('<rect x="' + fc(gx) + '" y="' + fc(ly) + '" width="18" height="18" rx="3" fill="' + xmlEscape(it.color || '#94a3b8') + '" stroke="#9aa5b1" stroke-width="1"/>');
+      parts.push('<text x="' + fc(gx + 24) + '" y="' + fc(ly + 13) + '" font-size="12" fill="#334155">' + xmlEscape(String(it.label || it.id)) + '</text>');
+      ly += 26;
+    });
+  } else {
+    parts.push('<defs><linearGradient id="genGrad" x1="0" y1="0" x2="0" y2="1">');
+    for (let i = 0; i <= 24; i++) parts.push('<stop offset="' + (i / 24 * 100).toFixed(1) + '%" stop-color="' + generationColor(1 - i / 24) + '"/>');
+    parts.push('</linearGradient></defs>');
+    parts.push('<text x="' + fc(gx - 4) + '" y="' + fc(barTop - 12) + '" font-size="13" font-weight="600" fill="#334155">generation</text>');
+    parts.push('<rect x="' + fc(gx) + '" y="' + fc(barTop) + '" width="' + barW + '" height="' + fc(barH) + '" rx="4" fill="url(#genGrad)" stroke="#9aa5b1" stroke-width="1"/>');
+    parts.push('<text x="' + fc(gx + barW + 8) + '" y="' + fc(barTop + 10) + '" font-size="12" fill="#5d6b7a">' + Math.round(layout.gmax) + '</text>');
+    parts.push('<text x="' + fc(gx + barW + 8) + '" y="' + fc(barTop + barH + 4) + '" font-size="12" fill="#5d6b7a">' + Math.round(layout.gmin) + '</text>');
+  }
   parts.push('</svg>');
   return new Blob([parts.join('\n')], { type: 'image/svg+xml' });
 }
@@ -1160,7 +1202,7 @@ function composeLineageCanvas(layout, opts) {
   temp.width = lw * scale; temp.height = lh * scale;
   const ctx = temp.getContext('2d');
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
-  drawLineageCore(ctx, lw, lh, layout, { title: opts.title || '', legend: true, background: '#ffffff' });
+  drawLineageCore(ctx, lw, lh, layout, { title: opts.title || '', legend: true, background: '#ffffff', colourMode: opts.colourMode, regionColouring: opts.regionColouring });
   return temp;
 }
 async function exportLineagePNG(layout, opts, filenameBase) {
@@ -1299,8 +1341,10 @@ function drawLineageOnPage(canvas, layout) {
   ctx.clearRect(0, 0, cssW, cssH);
   const hoverT = (arguments.length > 2) ? arguments[2] : null;
   canvas._lineageLayout = layout;
+  const _lc = canvas._lineageColour || {};
   canvas._lineageGeom = drawLineageCore(ctx, cssW, cssH, layout,
-    { title: '', legend: false, background: '#ffffff', hoverT: hoverT, view: canvas._lineageView || null });
+    { title: '', legend: false, background: '#ffffff', hoverT: hoverT, view: canvas._lineageView || null,
+      colourMode: _lc.colourMode || 'generation', regionColouring: _lc.regionColouring || null });
   canvas._lineageGeom.cssW = cssW; canvas._lineageGeom.cssH = cssH;
 }
 /* Populate a founder selector from lineage data. */
@@ -1314,7 +1358,10 @@ function lineageFounderOptionsHTML(data) {
 /* Wire a lineage tree card. cfg: {canvasSel, founderSel, infoSel, legendSel, statusEl, prefix/slug getter, founderMin/Max els}. */
 function wireLineageUI(cfg) {
   let data = null, layout = null, slug = '';
+  let colourMode = 'generation', regionColouring = null, regionSig = '', regionFetchSeq = 0;
   const statusEl = $(cfg.statusSel);
+  const colourSel = cfg.colourSel ? $(cfg.colourSel) : null;
+  const regionLegendEl = cfg.regionLegendSel ? $(cfg.regionLegendSel) : null;
   /* ---- resizable tree height (numeric input + draggable corner handle, persisted) ---- */
   const HEIGHT_KEY = 'bcellapp.lineageHeight';
   const HEIGHT_MIN = 200, HEIGHT_MAX = 1600, HEIGHT_DEFAULT = 460;
@@ -1400,12 +1447,93 @@ function wireLineageUI(cfg) {
       ' · ' + ((layout.founder === null) ? (layout.nFounders + ' founder lineages') : ('founder ' + layout.founder)) +
       ' · ordered by max generation reached (shallow top → deep bottom) · scroll to zoom, drag to pan, double-click to reset' + mirror + note;
   }
+  function availableLineageRegions() {
+    if (!cfg.getRegions) return [];
+    try { return (cfg.getRegions() || []).filter(r => r && r.spec); } catch (e) { return []; }
+  }
+  function lineageRegionSig(regs) {
+    return JSON.stringify((regs || []).map(r => [String(r.id), r.label || '', r.color || '', r.spec || null]));
+  }
+  function syncColourSelect(regs) {
+    if (!colourSel) return;
+    const opts = '<option value="generation">Generation</option>' +
+      (regs.length ? '<option value="region">Regions' + (regs.length <= 4 ? ' (' + regs.map(r => esc(r.label)).join(', ') + ')' : '') + '</option>' : '');
+    colourSel.innerHTML = opts;
+    if (colourMode === 'region' && !regs.length) colourMode = 'generation';
+    colourSel.value = colourMode;
+  }
+  async function loadRegionColouring() {
+    const regs = availableLineageRegions();
+    if (!regs.length) {
+      colourMode = 'generation';
+      regionColouring = null;
+      regionSig = '';
+      syncColourSelect(regs);
+      redraw();
+      return;
+    }
+    const sig = lineageRegionSig(regs);
+    if (regionColouring && regionSig === sig) { redraw(); return; }
+    if (!cfg.fetchRegionAssignments) {
+      setStatus(statusEl, 'Region colouring is not available on this page.', 'info');
+      colourMode = 'generation'; syncColourSelect(regs); redraw(); return;
+    }
+    const seq = ++regionFetchSeq;
+    setStatus(statusEl, 'Mapping lineage cells to regions…', 'info');
+    try {
+      const res = await cfg.fetchRegionAssignments(regs);
+      if (seq !== regionFetchSeq) return;
+      if (!res || !res.available) {
+        setStatus(statusEl, (res && res.reason) || 'Region colouring is unavailable for this run.', 'info');
+        colourMode = 'generation'; regionColouring = null; regionSig = ''; syncColourSelect(regs); redraw();
+        return;
+      }
+      const assignment = {};
+      Object.keys(res.cells || {}).forEach(id => {
+        const rec = res.cells[id];
+        assignment[String(id)] = rec && rec.region !== null && rec.region !== undefined ? String(rec.region) : null;
+      });
+      const colors = {};
+      const legend = regs.map(r => {
+        const col = r.color || '#4c78a8';
+        colors[String(r.id)] = col;
+        return { id: String(r.id), label: r.label || ('R' + r.id), color: col };
+      });
+      regionColouring = { assignment: assignment, colors: colors, fallback: '#94a3b8', legend: legend };
+      regionSig = sig;
+      setStatus(statusEl, '', '');
+      redraw();
+    } catch (err) {
+      if (seq !== regionFetchSeq) return;
+      setStatus(statusEl, 'Could not map lineage cells to regions: ' + (err && err.message ? err.message : err), 'error');
+      colourMode = 'generation'; regionColouring = null; regionSig = ''; syncColourSelect(regs); redraw();
+    }
+  }
+  function refreshRegions() {
+    const regs = availableLineageRegions();
+    const sig = lineageRegionSig(regs);
+    syncColourSelect(regs);
+    if (sig !== regionSig) { regionColouring = null; regionSig = ''; }
+    if (colourMode === 'region' && regs.length) return loadRegionColouring();
+    redraw();
+    return Promise.resolve();
+  }
   function redraw() {
     const canvas = $(cfg.canvasSel);
     if (!canvas || !layout) return;
+    const isRegion = colourMode === 'region' && !!regionColouring;
+    canvas._lineageColour = isRegion ? { colourMode: 'region', regionColouring: regionColouring } : { colourMode: 'generation', regionColouring: null };
     drawLineageOnPage(canvas, layout, cfg.getHoverT ? cfg.getHoverT() : null);
     const legend = $(cfg.legendSel);
-    if (legend) legend.classList.toggle('hidden-section', !layout.nNodes);
+    if (legend) legend.classList.toggle('hidden-section', !layout.nNodes || isRegion);
+    if (regionLegendEl) {
+      regionLegendEl.classList.toggle('hidden-section', !layout.nNodes || !isRegion);
+      if (layout.nNodes && isRegion) {
+        regionLegendEl.innerHTML = lineageRegionLegendItems(regionColouring).map(it =>
+          '<span class="lineage-region-item"><span class="lineage-region-swatch" style="background:' + esc(it.color) + '"></span>' + esc(it.label || it.id) + '</span>').join('');
+      }
+    }
+    if (paletteSel) paletteSel.disabled = isRegion;
     refreshGenerationGradients();
     const mn = $(cfg.minSel), mx = $(cfg.maxSel);
     if (mn) mn.textContent = 'generation ' + Math.round(layout.gmin || 0);
@@ -1428,6 +1556,13 @@ function wireLineageUI(cfg) {
   if (paletteSel) {
     populateGenPaletteSelect(paletteSel);
     paletteSel.addEventListener('change', () => setGenerationPalette(paletteSel.value));
+  }
+  if (colourSel) {
+    colourSel.addEventListener('change', () => {
+      colourMode = colourSel.value === 'region' ? 'region' : 'generation';
+      if (colourMode === 'region') loadRegionColouring();
+      else { setStatus(statusEl, '', ''); redraw(); }
+    });
   }
   refreshGenerationGradients();
   /* ---- interactive zoom (wheel) and pan (drag) on the tree canvas ---- */
@@ -1514,6 +1649,9 @@ function wireLineageUI(cfg) {
   async function load(newSlug) {
     slug = newSlug || '';
     data = null; layout = null;
+    colourMode = 'generation'; regionColouring = null; regionSig = ''; regionFetchSeq++;
+    if (colourSel) colourSel.value = 'generation';
+    if (regionLegendEl) regionLegendEl.classList.add('hidden-section');
     const info = $(cfg.infoSel);
     const legend = $(cfg.legendSel);
     if (info) info.textContent = slug ? 'Loading lineage data…' : '';
@@ -1540,12 +1678,21 @@ function wireLineageUI(cfg) {
   if (fsel) fsel.addEventListener('change', () => { if (optsHasLayout()) rebuild(); });
   function optsHasLayout() { return !!data; }
   function exportName(ext) {
-    return sanitizeExportBase(slug) + '-lineage' + (layout && layout.founder !== null ? '-founder' + layout.founder : '') + '.' + ext;
+    const regionTag = colourMode === 'region' && regionColouring ? '-regions' : '';
+    return sanitizeExportBase(slug) + '-lineage' + (layout && layout.founder !== null ? '-founder' + layout.founder : '') + regionTag + '.' + ext;
   }
   function titleText() {
     const metaTitle = (cfg.getTitle ? cfg.getTitle() : '') || slug;
     const scope = (layout && layout.founder !== null) ? (' — founder ' + layout.founder) : ' — all founders';
-    return metaTitle + scope + ' — lineage tree by generation';
+    return metaTitle + scope + ' — lineage tree by ' + (colourMode === 'region' && regionColouring ? 'region' : 'generation');
+  }
+  function lineageExportOpts(extra) {
+    const isRegion = colourMode === 'region' && !!regionColouring;
+    return Object.assign({
+      title: titleText(),
+      colourMode: isRegion ? 'region' : 'generation',
+      regionColouring: isRegion ? regionColouring : null
+    }, extra || {});
   }
   function needLayout() {
     if (!layout || !layout.nNodes) { setStatus(statusEl, 'No lineage data to export for this run.', 'error'); return false; }
@@ -1563,7 +1710,7 @@ function wireLineageUI(cfg) {
     if (!needLayout()) return;
     try {
       const name = exportName('png');
-      await exportLineagePNG(layout, { title: titleText() }, name.replace(/\.png$/, ''));
+      await exportLineagePNG(layout, lineageExportOpts(), name.replace(/\.png$/, ''));
       setStatus(statusEl, 'Exported PNG: ' + name, 'success');
     } catch (err) { setStatus(statusEl, 'PNG export failed: ' + err.message, 'error'); }
   });
@@ -1572,7 +1719,7 @@ function wireLineageUI(cfg) {
     if (!needLayout()) return;
     try {
       const name = exportName('tiff');
-      await exportLineageTIFF(layout, { title: titleText() }, name.replace(/\.tiff$/, ''));
+      await exportLineageTIFF(layout, lineageExportOpts(), name.replace(/\.tiff$/, ''));
       setStatus(statusEl, 'Exported TIFF: ' + name, 'success');
     } catch (err) { setStatus(statusEl, 'TIFF export failed: ' + err.message, 'error'); }
   });
@@ -1581,11 +1728,11 @@ function wireLineageUI(cfg) {
     if (!needLayout()) return;
     try {
       const name = exportName('svg');
-      downloadBlob(lineageToSVG(layout, { width: 1100, height: 460, title: titleText() }), name);
+      downloadBlob(lineageToSVG(layout, lineageExportOpts({ width: 1100, height: 460 })), name);
       setStatus(statusEl, 'Exported SVG: ' + name, 'success');
     } catch (err) { setStatus(statusEl, 'SVG export failed: ' + err.message, 'error'); }
   });
-  return { load: load, redraw: redraw, getData: () => data, getLayout: () => layout };
+  return { load: load, redraw: redraw, refreshRegions: refreshRegions, getData: () => data, getLayout: () => layout };
 }
 
 /* ---------- region comparison (violin / box plots with individual cell dots, statistics, exports) ---------- */
@@ -4320,6 +4467,7 @@ async function renderRun(app, slug) {
     '<section class="card" id="lineageCard"><h2>Lineage tree</h2>' +
       '<div class="toolbar"><label class="field"><span class="lbl">Founder lineage</span><select id="lineageFounder"><option value="all">All founders</option></select></label>' +
       '<label class="field lineno-height-field" title="Plot height in pixels (or drag the handle in the bottom-right corner of the tree)"><span class="lbl">Tree height (px)</span><input type="number" id="lineageHeight" min="200" max="1600" step="20" value="460"></label>' +
+      '<label class="field cc-inline-field"><span class="lbl">Colour by</span><select id="lineageColourBy" title="Colour the lineage tree by generation or by drawn spatial region"><option value="generation">Generation</option></select></label>' +
       '<label class="field cc-inline-field"><span class="lbl">Generation colours</span><select id="lineagePalette" class="gen-palette-select" title="Colour palette/gradient for generation colouring"></select></label>' +
       '<button type="button" id="lineageResetView" class="small" title="Reset zoom and pan to show the full tree">Reset zoom</button>' +
       '<button type="button" id="lineageExportCsv">Export data (CSV)</button>' +
@@ -4330,6 +4478,7 @@ async function renderRun(app, slug) {
       '<div class="lineage-resize-wrap"><canvas id="lineageChart" class="main-chart lineage-chart" width="1100" height="460"></canvas>' +
         '<div id="lineageResizeHandle" class="lineage-resize-handle" role="separator" aria-label="Drag to resize lineage tree height" title="Drag to resize height (double-click resets)"></div></div>' +
       '<div id="lineageLegend" class="gradient-legend"><div class="gradient-bar"></div><div class="gradient-labels"><span id="lineageGenMin">generation min</span><span id="lineageGenMax">generation max</span></div></div>' +
+      '<div id="lineageRegionLegend" class="lineage-region-legend hidden-section"></div>' +
     '</section>' +
     '<section class="card hidden-section" id="cellCycleCard"><h2>Cell cycle analysis <span class="muted" style="font-size:13px;font-weight:400">phases by Get_CC_transitions switching points</span></h2>' +
       '<div id="ccStatus" class="status-box" style="display:none"></div>' +
@@ -4383,6 +4532,7 @@ async function renderRun(app, slug) {
           '</div>' +
         '</div>' +
         '<div class="card cc-chart-card cc-heat-card"><div class="aa-head"><h3>Phase time-course heat map (lineage bands)</h3><div class="aa-actions">' +
+          '<button type="button" class="small" id="ccHeatExpandBtn" title="Expand or collapse the heat map height (you can also drag the corner handle)">Expand</button>' +
           '<button type="button" class="small" data-cc-export="heat" data-fmt="png">PNG</button>' +
           '<button type="button" class="small" data-cc-export="heat" data-fmt="tiff">TIFF</button>' +
           '<button type="button" class="small" data-cc-export="heat" data-fmt="svg">SVG</button></div></div>' +
@@ -4681,23 +4831,33 @@ async function renderRun(app, slug) {
   })();
 
   /* lineage tree */
+  let runLineageUI = null;
   try {
-    const lineageUI = wireLineageUI({
+    runLineageUI = wireLineageUI({
       canvasSel: '#lineageChart', founderSel: '#lineageFounder', infoSel: '#lineageInfo',
       heightSel: '#lineageHeight', handleSel: '#lineageResizeHandle',
+      colourSel: '#lineageColourBy', regionLegendSel: '#lineageRegionLegend',
       paletteSel: '#lineagePalette', resetViewSel: '#lineageResetView',
       legendSel: '#lineageLegend', minSel: '#lineageGenMin', maxSel: '#lineageGenMax',
       statusSel: '#lineageStatus', csvSel: '#lineageExportCsv', pngSel: '#lineageExportPng',
       tiffSel: '#lineageExportTiff', svgSel: '#lineageExportSvg',
       getTitle: () => meta.title || slug,
       getHoverT: () => runHoverT,
+      getRegions: () => regions.filter(r => r && r.spec),
+      fetchRegionAssignments: (regs) => fetchJSON('/api/runs/' + enc(slug) + '/lineage/regions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          regions: regs.map(r => ({ id: String(r.id), label: r.label || ('R' + r.id), spec: r.spec }))
+        })
+      }),
       onData: (d) => {
         runLineageData = d;
         updateRunGenShowOptions(d);
         if (runSeriesDraw) runSeriesDraw(runHoverT);
       }
     });
-    await lineageUI.load(slug);
+    await runLineageUI.load(slug);
   } catch (err) {
     setStatus($('#lineageStatus'), 'Lineage tree unavailable: ' + (err && err.message ? err.message : err), 'info');
   }
@@ -5056,6 +5216,7 @@ async function renderRun(app, slug) {
       regions.splice(idx, 1);
       renderRegionComparison();
       if (ccUI && ccUI.refreshRegions) { try { ccUI.refreshRegions(); } catch (e) { /* ignore */ } }
+      if (runLineageUI && runLineageUI.refreshRegions) { try { runLineageUI.refreshRegions(); } catch (e) { /* ignore */ } }
       if (currentFrame) drawSnapshot(currentFrame);
     }));
   }
@@ -5998,6 +6159,7 @@ async function renderRun(app, slug) {
       regions = []; regionDrag = null; regionPoly = []; regionPolyHover = null; regionPending = null;
       renderRegionComparison();
       if (ccUI && ccUI.refreshRegions) { try { ccUI.refreshRegions(); } catch (e) { /* ignore */ } }
+      if (runLineageUI && runLineageUI.refreshRegions) { try { runLineageUI.refreshRegions(); } catch (e) { /* ignore */ } }
       if (currentFrame) drawSnapshot(currentFrame);
     });
     const regionCanvasEl = $('#snapCanvas');
@@ -6013,6 +6175,7 @@ async function renderRun(app, slug) {
                      shape: shape, spec: regionDataSpec(shape) });
       renderRegionComparison();
       if (ccUI && ccUI.refreshRegions) { try { ccUI.refreshRegions(); } catch (e) { /* ignore */ } }
+      if (runLineageUI && runLineageUI.refreshRegions) { try { runLineageUI.refreshRegions(); } catch (e) { /* ignore */ } }
     }
     function finishPolygon() {
       if (!regionCanvasEl || regionPoly.length < 3) {

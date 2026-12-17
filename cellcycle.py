@@ -794,6 +794,113 @@ def _cell_phase_bounds(c):
     return out
 
 
+# ------------------------------------------------------------------ region membership for lineage trees
+_POSITION_CACHE = {}
+_POSITION_CACHE_LOCK = threading.Lock()
+_POSITION_CACHE_MAX = 4
+
+
+def _load_snapshot_positions(result_dir):
+    result_dir = os.fspath(result_dir) if result_dir is not None else ""
+    snap_path = os.path.join(result_dir, "snapshots.csv") if result_dir else ""
+    if not snap_path or not os.path.isfile(snap_path):
+        return None
+    cache_key = (os.path.realpath(result_dir), _file_sig(snap_path))
+    with _POSITION_CACHE_LOCK:
+        cached = _POSITION_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    positions = {}
+    try:
+        with open(snap_path, newline="", encoding="utf-8-sig") as f:
+            r = csv.reader(f)
+            header = next(r, [])
+            hdr = {str(name).strip().lstrip("\ufeff"): i for i, name in enumerate(header)}
+            i_t = hdr.get("time_h")
+            i_id = hdr.get("id")
+            i_x = hdr.get("x")
+            i_y = hdr.get("y")
+            i_z = hdr.get("z")
+            if i_t is None or i_id is None or i_x is None or i_y is None:
+                return None
+            need = max(i_t, i_id, i_x, i_y)
+            for row in r:
+                if len(row) <= need:
+                    continue
+                tt = _finite_float(row[i_t])
+                cid = _to_int(row[i_id])
+                x = _finite_float(row[i_x])
+                y = _finite_float(row[i_y])
+                if tt is None or cid is None or x is None or y is None:
+                    continue
+                z = _finite_float(row[i_z]) if (i_z is not None and len(row) > i_z) else 0.0
+                positions.setdefault(cid, {})[float(tt)] = [x, y, z if z is not None else 0.0]
+    except OSError:
+        return None
+    with _POSITION_CACHE_LOCK:
+        if len(_POSITION_CACHE) >= _POSITION_CACHE_MAX:
+            for k in list(_POSITION_CACHE.keys())[:max(1, len(_POSITION_CACHE) - _POSITION_CACHE_MAX + 1)]:
+                _POSITION_CACHE.pop(k, None)
+        _POSITION_CACHE[cache_key] = positions
+    return positions
+
+
+def region_cell_assignments(result_dir, slug=None, regions=None):
+    """Assign each cell to its dominant drawn spatial region over its snapshots."""
+    if slug is None:
+        slug = os.path.basename(os.path.normpath(os.fspath(result_dir))) if result_dir else None
+    positions = _load_snapshot_positions(result_dir)
+    if positions is None:
+        return {
+            "available": False,
+            "reason": "snapshots.csv with time_h, id, x and y positions is required for region colouring.",
+            "slug": slug,
+            "regions": [],
+            "cells": {},
+        }
+    norm = []
+    for idx, reg in enumerate(regions or []):
+        if not isinstance(reg, dict):
+            continue
+        spec = reg.get("spec")
+        if not isinstance(spec, dict) or not spec:
+            continue
+        rid = str(reg.get("id") if reg.get("id") is not None else (idx + 1))
+        norm.append({"id": rid, "label": str(reg.get("label") or rid), "spec": spec, "order": len(norm)})
+    order_by_id = {r["id"]: r["order"] for r in norm}
+    cells = {}
+    for cid, posmap in positions.items():
+        counts = {}
+        n_total = 0
+        n_in = 0
+        for tt, xyz in posmap.items():
+            n_total += 1
+            x, y = float(xyz[0]), float(xyz[1])
+            z = float(xyz[2]) if len(xyz) > 2 else 0.0
+            hits = [r for r in norm if _point_in_region(r["spec"], x, y, z)]
+            if len(hits) == 1:
+                rid = hits[0]["id"]
+                counts[rid] = counts.get(rid, 0) + 1
+                n_in += 1
+            # Cells in overlapping regions at a snapshot are treated as ambiguous/outside
+        best = None
+        if counts:
+            best = max(counts.items(), key=lambda kv: (kv[1], -order_by_id.get(kv[0], 10 ** 9)))[0]
+        cells[str(cid)] = {
+            "region": best,
+            "counts": counts,
+            "n_snapshots": n_total,
+            "n_in_region": n_in,
+        }
+    return {
+        "available": True,
+        "reason": None,
+        "slug": slug,
+        "regions": [{"id": r["id"], "label": r["label"]} for r in norm],
+        "cells": cells,
+    }
+
+
 # ------------------------------------------------------------------ main API
 def _file_sig(path):
     try:

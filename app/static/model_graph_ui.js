@@ -370,12 +370,16 @@
     if (Math.abs(dx) * h >= Math.abs(dy) * w) return { x: p.x + sx * (w / 2 + 2), y: p.y };
     return { x: p.x, y: p.y + sy * (h / 2 + 2) };
   }
-  function arrowPolygon(x1, y1, x2, y2, size, color) {
+  function arrowPolygonPoints(x1, y1, x2, y2, size) {
     const ang = Math.atan2(y2 - y1, x2 - x1);
     const s = size || 7;
     const xa = x2 - Math.cos(ang) * s, ya = y2 - Math.sin(ang) * s;
     const px = Math.cos(ang + Math.PI / 2) * s * 0.48, py = Math.sin(ang + Math.PI / 2) * s * 0.48;
-    return '<polygon points="' + x2.toFixed(1) + ',' + y2.toFixed(1) + ' ' + (xa + px).toFixed(1) + ',' + (ya + py).toFixed(1) + ' ' + (xa - px).toFixed(1) + ',' + (ya - py).toFixed(1) + '" fill="' + color + '"/>';
+    return [{ x: x2, y: y2 }, { x: xa + px, y: ya + py }, { x: xa - px, y: ya - py }];
+  }
+  function arrowPolygon(x1, y1, x2, y2, size, color) {
+    const pts = arrowPolygonPoints(x1, y1, x2, y2, size);
+    return '<polygon points="' + pts.map(p => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ') + '" fill="' + color + '"/>';
   }
 
 
@@ -455,12 +459,24 @@
     /* Semantic zoom: the camera scales the SVG viewport geometry (spreading nodes and
        lines apart), while nodes, text, arrowheads and stroke widths keep a constant
        screen size so zoomed-in diagrams become clearer rather than just larger. */
+    function semanticEdgePoint(p, target, w, h, inv) {
+      const dx = target.x - p.x, dy = target.y - p.y;
+      const sx = dx >= 0 ? 1 : -1, sy = dy >= 0 ? 1 : -1;
+      const ww = w * inv, hh = h * inv, pad = 2 * inv;
+      if (Math.abs(dx) * hh >= Math.abs(dy) * ww) return { x: p.x + sx * (ww / 2 + pad), y: p.y };
+      return { x: p.x, y: p.y + sy * (hh / 2 + pad) };
+    }
     function applySemanticZoom() {
       const svg = stage ? stage.querySelector('#sbgnSvg') : null;
       if (!svg) return;
       const s = Math.max(1e-6, Number(state.scale) || 1);
       const inv = 1 / s;
-      const nearOne = Math.abs(inv - 1) < 1e-6;
+      /* Semantic zoom only applies to the module reaction map when zoomed in past 100%.
+         Zooming out (scale <= 1) and the overview map keep the original proportional
+         resizing logic.  At scale > 1 node boxes are capped at their base screen size,
+         while positions spread apart and edges are re-routed to stay attached. */
+      const active = !!state.currentModule && s > 1.000001;
+      svg.classList.toggle('sbgn-semantic-zoom', active);
       const around = (cx, cy) => 'translate(' + cx.toFixed(4) + ' ' + cy.toFixed(4) + ') scale(' + inv.toFixed(6) + ') translate(' + (-cx).toFixed(4) + ' ' + (-cy).toFixed(4) + ')';
       function shapeCenter(primary, fallbackEl) {
         if (primary) {
@@ -484,37 +500,97 @@
         return { cx: 0, cy: 0 };
       }
       svg.querySelectorAll('.sbgn-node, .sbgn-process, .sbgn-inbound-node').forEach(nodeEl => {
+        if (!active) { nodeEl.removeAttribute('transform'); return; }
         if (!nodeEl._sbgnSemanticAnchor || nodeEl._sbgnSemanticSvg !== svg) {
           const shape = nodeEl.querySelector('.sbgn-node-shape, .sbgn-process-shape, .sbgn-inbound-box');
           nodeEl._sbgnSemanticAnchor = shapeCenter(shape, nodeEl);
           nodeEl._sbgnSemanticSvg = svg;
         }
         const a = nodeEl._sbgnSemanticAnchor;
-        if (nearOne) nodeEl.removeAttribute('transform');
-        else nodeEl.setAttribute('transform', around(a.cx, a.cy));
+        nodeEl.setAttribute('transform', around(a.cx, a.cy));
       });
       svg.querySelectorAll('text').forEach(t => {
         if (t.closest('.sbgn-node, .sbgn-process, .sbgn-inbound-node')) return;
+        if (!active) { t.removeAttribute('transform'); return; }
         if (!t._sbgnSemanticAnchor) {
-          t._sbgnSemanticAnchor = {
-            x: parseFloat(t.getAttribute('x')) || 0,
-            y: parseFloat(t.getAttribute('y')) || 0
-          };
+          t._sbgnSemanticAnchor = { x: parseFloat(t.getAttribute('x')) || 0, y: parseFloat(t.getAttribute('y')) || 0 };
         }
         const a = t._sbgnSemanticAnchor;
-        if (nearOne) t.removeAttribute('transform');
-        else t.setAttribute('transform', around(a.x, a.y));
+        t.setAttribute('transform', around(a.x, a.y));
       });
+      const layout = state._layout;
+      if (state.currentModule && layout && Array.isArray(layout.edges)) {
+        layout.edges.forEach((rec, idx) => {
+          const grp = svg.querySelector('.sbgn-edge-group[data-edge-idx="' + idx + '"]');
+          if (!grp) return;
+          const paths = grp.querySelectorAll('path');
+          if (!rec._baseDs) rec._baseDs = Array.from(paths).map(p => p.getAttribute('d') || '');
+          if (!active) {
+            paths.forEach((p, pi) => { if (rec._baseDs[pi] !== undefined) p.setAttribute('d', rec._baseDs[pi]); });
+            return;
+          }
+          const p1 = semanticEdgePoint(rec.aC, rec.bC, rec.aW, rec.aH, inv);
+          const p2 = semanticEdgePoint(rec.bC, rec.aC, rec.bW, rec.bH, inv);
+          const pts = orthoPoints(p1, p2, rec.hash);
+          const d = roundedOrthoPath(pts, 6 * inv);
+          paths.forEach(p => p.setAttribute('d', d));
+        });
+        if (Array.isArray(layout.inboundEdges)) {
+          layout.inboundEdges.forEach((rec, idx) => {
+            const grp = svg.querySelector('.sbgn-inbound-edge[data-inbound-edge-idx="' + idx + '"]');
+            if (!grp || !rec) return;
+            const paths = grp.querySelectorAll('path');
+            const pg = grp.querySelector('polygon');
+            if (!rec._baseDs) rec._baseDs = Array.from(paths).map(p => p.getAttribute('d') || '');
+            if (pg && rec._basePoly === undefined) rec._basePoly = pg.getAttribute('points') || '';
+            if (!active) {
+              paths.forEach((p, pi) => { if (rec._baseDs[pi] !== undefined) p.setAttribute('d', rec._baseDs[pi]); });
+              if (pg) {
+                if (rec._basePoly !== undefined) pg.setAttribute('points', rec._basePoly);
+                pg.removeAttribute('transform');
+                delete pg._sbgnSemanticAnchor;
+              }
+              return;
+            }
+            let pts = null;
+            if (rec.kind === 'inb-source') {
+              pts = [{ x: 137 + 103 * inv, y: rec.cy }, { x: 292 - 9 * inv, y: rec.cy }];
+            } else if (rec.kind === 'inb-target-in') {
+              pts = [
+                { x: 292 + 9 * inv, y: rec.cy },
+                { x: rec.lane, y: rec.cy },
+                { x: rec.lane, y: rec.tp.y },
+                { x: rec.tp.x - (rec.tw / 2 + 2) * inv, y: rec.tp.y }
+              ];
+            } else if (rec.kind === 'inb-ext-in') {
+              pts = [{ x: 292 + 9 * inv, y: rec.cy }, { x: 372 - 54 * inv, y: rec.cy }];
+            } else if (rec.kind === 'inb-entry') {
+              const start = 372 + 54 * inv;
+              pts = [{ x: start, y: rec.cy }, { x: start + 88 * inv, y: rec.cy }];
+            }
+            if (!pts) return;
+            const d = roundedOrthoPath(pts, 8 * inv);
+            paths.forEach(p => p.setAttribute('d', d));
+            if (pg) {
+              const pp = pts[pts.length - 2], tip = pts[pts.length - 1];
+              const coords = arrowPolygonPoints(pp.x, pp.y, tip.x, tip.y, 10);
+              pg.setAttribute('points', coords.map(p => p.x.toFixed(2) + ',' + p.y.toFixed(2)).join(' '));
+              pg.removeAttribute('transform');
+              delete pg._sbgnSemanticAnchor;
+            }
+          });
+        }
+      }
       svg.querySelectorAll('polygon').forEach(pg => {
         if (pg.closest('.sbgn-node, .sbgn-process, .sbgn-inbound-node')) return;
+        if (!active) { pg.removeAttribute('transform'); return; }
         if (!pg._sbgnSemanticAnchor) {
-          const pts = String(pg.getAttribute('points') || '').trim().split(/\s+/).map(p => p.split(',').map(Number));
+          const pts = String(pg.getAttribute('points') || '').trim().split(/\s+/).map(part => part.split(',').map(Number));
           if (!pts.length || !Number.isFinite(pts[0][0]) || !Number.isFinite(pts[0][1])) return;
           pg._sbgnSemanticAnchor = { x: pts[0][0], y: pts[0][1] };
         }
         const a = pg._sbgnSemanticAnchor;
-        if (nearOne) pg.removeAttribute('transform');
-        else pg.setAttribute('transform', around(a.x, a.y));
+        pg.setAttribute('transform', around(a.x, a.y));
       });
     }
     function applyTransform() {
@@ -1341,6 +1417,8 @@
         zoneLabelSvg.push('<text class="sbgn-zone-label" x="' + (z.x + 20) + '" y="' + (z.y + 32) + '" font-size="15" font-weight="700" style="fill:' + st.label + '">' + xesc(z.label) + '</text>');
       });
       // edges: orthogonal routing with rounded corners from/to node rectangle boundaries
+      const edgeRecords = [];
+      let edgeIdx = 0;
       (g.edges || []).forEach(edge => {
         const spName = edge.species;
         if (!spName || !pos[spName]) return;
@@ -1359,23 +1437,32 @@
         }
         const p1 = rectEdgePoint(aC, bC, aW, aH);
         const p2 = rectEdgePoint(bC, aC, bW, bH);
-        const pts = orthoPoints(p1, p2, hashInt((rx ? rx.id : reactionId || '') + '|' + edge.type + '|' + spName));
+        const edgeHash = hashInt((rx ? rx.id : reactionId || '') + '|' + edge.type + '|' + spName);
+        const pts = orthoPoints(p1, p2, edgeHash);
         const d = roundedOrthoPath(pts, 6);
         const rxId = rx ? rx.id : (edge.reaction_id || reactionId || '');
         const rc = (rx || {}).row_index;
         const modCls = mod ? ' sbgn-edge--catalysis' : '';
         const opacity = mod ? (dense ? 0.55 : 0.85) : (dense ? 0.4 : 0.78);
-        svg.push('<g class="sbgn-edge-group' + modCls + '" data-reaction-node="' + xesc(rxId) + '" data-species="' + xesc(spName) + '" data-reaction-row="' + (rc !== undefined ? rc : '') + '" data-edge-type="' + xesc(edge.type) + '" data-tip="' + xesc((rx ? (rx.substrate || '∅') + ' → ' + (rx.products || '∅') + ' · ' + (rx.kinetic_law || '') : edge.type)) + '">' +
+        const eidx = edgeIdx++;
+        svg.push('<g class="sbgn-edge-group' + modCls + '" data-edge-idx="' + eidx + '" data-reaction-node="' + xesc(rxId) + '" data-species="' + xesc(spName) + '" data-reaction-row="' + (rc !== undefined ? rc : '') + '" data-edge-type="' + xesc(edge.type) + '" data-tip="' + xesc((rx ? (rx.substrate || '∅') + ' → ' + (rx.products || '∅') + ' · ' + (rx.kinetic_law || '') : edge.type)) + '">' +
           '<path class="sbgn-edge-hit" d="' + d + '" fill="none" stroke="transparent" stroke-width="16"/>' +
           '<path class="sbgn-edge' + modCls + '" d="' + d + '" fill="none" stroke="' + (mod ? '#1b7a6e' : '#4b5a6a') + '" stroke-width="' + (mod ? '1.6' : '1.9') + '"' + (mod ? ' stroke-dasharray="5 4"' : '') + ' marker-end="url(#' + defsId + (mod ? '-mod' : '') + ')" opacity="' + opacity + '"/>' +
           '</g>');
+        edgeRecords.push({
+          aC: { x: aC.x, y: aC.y }, bC: { x: bC.x, y: bC.y },
+          aW: aW, aH: aH, bW: bW, bH: bH, hash: edgeHash
+        });
       });
-      const inboundEdgeSvg = [], inboundNodeSvg = [];
-      function inboundArrow(pts, color, id, targetName, kind, tipName) {
+      const inboundEdgeSvg = [], inboundNodeSvg = [], inboundEdgeRecords = [];
+      let inboundEdgeIdx = 0;
+      function inboundArrow(pts, color, id, targetName, kind, tipName, record) {
         const d = roundedOrthoPath(pts, 8);
         const pp = pts[pts.length - 2], tip = pts[pts.length - 1];
         const attrs = ' data-inbound-id="' + xesc(id) + '"' + (targetName ? ' data-inbound-to="' + xesc(targetName) + '"' : '') + ' data-inbound-kind="' + xesc(kind || '') + '"';
-        return '<g class="sbgn-inbound-edge"' + attrs + ' data-tip="' + xesc(tipName || '') + '">' +
+        const eidx = inboundEdgeIdx++;
+        inboundEdgeRecords.push(record || null);
+        return '<g class="sbgn-inbound-edge" data-inbound-edge-idx="' + eidx + '"' + attrs + ' data-tip="' + xesc(tipName || '') + '">' +
           '<title>' + xesc(tipName || '') + '</title>' +
           '<path class="sbgn-edge-hit" d="' + d + '" fill="none" stroke="transparent" stroke-width="14"/>' +
           '<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="2.2"' + (kind === 'entry' ? ' stroke-dasharray="6 4"' : '') + '/>' +
@@ -1398,7 +1485,7 @@
             '<text x="44" y="' + (rowY + 35) + '" font-size="10.4" style="fill:#334155">' + xesc(spLabel) + '</text>' +
             '</g>');
           // source -> linking reaction node
-          inboundEdgeSvg.push(inboundArrow([{ x: 240, y: cy }, { x: 283, y: cy }], '#8e6bbf', id, e.target, 'source', tip));
+          inboundEdgeSvg.push(inboundArrow([{ x: 240, y: cy }, { x: 283, y: cy }], '#8e6bbf', id, e.target, 'source', tip, { kind: 'inb-source', cy: cy }));
           // linking reaction node
           inboundNodeSvg.push('<g class="sbgn-inbound-node sbgn-inbound-reaction" data-inbound-id="' + id + '" data-inbound-target="' + xesc(e.target) + '" data-inbound-inside="' + (e.targetInside ? '1' : '0') + '">' +
             '<title>' + xesc(tip) + '</title>' +
@@ -1410,17 +1497,17 @@
             const tw = labelWidthFor(e.target);
             const tx = tp.x - tw / 2 - 2, ty = tp.y;
             const lane = 448 + (idx % 4) * 8;
-            inboundEdgeSvg.push(inboundArrow([{ x: 301, y: cy }, { x: lane, y: cy }, { x: lane, y: ty }, { x: tx, y: ty }], '#b07a00', id, e.target, 'target', tip));
+            inboundEdgeSvg.push(inboundArrow([{ x: 301, y: cy }, { x: lane, y: cy }, { x: lane, y: ty }, { x: tx, y: ty }], '#b07a00', id, e.target, 'target', tip, { kind: 'inb-target-in', cy: cy, lane: lane, tp: { x: tp.x, y: tp.y }, tw: tw }));
           } else {
             // external linking species produced outside the module; show it and mark its entry into the module
-            inboundEdgeSvg.push(inboundArrow([{ x: 301, y: cy }, { x: 318, y: cy }], '#b07a00', id, e.target, 'target', tip));
+            inboundEdgeSvg.push(inboundArrow([{ x: 301, y: cy }, { x: 318, y: cy }], '#b07a00', id, e.target, 'target', tip, { kind: 'inb-ext-in', cy: cy }));
             inboundNodeSvg.push('<g class="sbgn-inbound-node sbgn-inbound-target-ext" data-inbound-id="' + id + '" data-inbound-target="' + xesc(e.target) + '">' +
               '<title>' + xesc(tip) + '</title>' +
               '<rect class="sbgn-inbound-box" x="318" y="' + (cy - 19) + '" width="108" height="38" rx="10" fill="#fff7e6" stroke="#b07a00" stroke-width="1.6" stroke-dasharray="5 3"/>' +
               '<text x="372" y="' + (cy + 1) + '" font-size="10.8" font-weight="650" text-anchor="middle" style="fill:#7c5600">' + xesc(shortText(e.target, 15)) + '</text>' +
               '<text x="372" y="' + (cy + 14) + '" font-size="9.2" text-anchor="middle" style="fill:#8a6a22">linking species</text>' +
               '</g>');
-            inboundEdgeSvg.push(inboundArrow([{ x: 426, y: cy }, { x: 514, y: cy }], '#b07a00', id, e.target, 'entry', tip));
+            inboundEdgeSvg.push(inboundArrow([{ x: 426, y: cy }, { x: 514, y: cy }], '#b07a00', id, e.target, 'entry', tip, { kind: 'inb-entry', cy: cy }));
           }
         });
       }
@@ -1453,7 +1540,7 @@
       stage.innerHTML = svg.join('');
       el('#sbgnLegend').innerHTML = legendHtml();
       state.docW = W; state.docH = H;
-      state._layout = { pos: pos, rpos: rpos, W: W, H: H, zones: zones };
+      state._layout = { pos: pos, rpos: rpos, W: W, H: H, zones: zones, edges: edgeRecords, inboundEdges: inboundEdgeRecords };
     }
 
     function renderModuleDetail() {

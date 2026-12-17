@@ -450,6 +450,7 @@
       t0: null, t1: null, regionId: '', phasePlotType: 'violin', groups: [], stackData: null,
       heatWidth: (storedHeatSize && Number.isFinite(Number(storedHeatSize.w))) ? clamp(Number(storedHeatSize.w), 320, 2400) : null,
       heatHeight: (storedHeatSize && Number.isFinite(Number(storedHeatSize.h))) ? clamp(Number(storedHeatSize.h), 200, 2400) : null,
+      heatExpanded: false,
       heatTotalUnits: 1,
       cmpRegions: null, cmpKnownRegionIds: [], cmpAutoRegions: true,
       cmpWindows: null, cmpPhase: 'G1', cmpPlotType: 'violin',
@@ -900,9 +901,18 @@
       if (heatWrap) heatWrap.style.width = state.heatWidth ? (Math.round(state.heatWidth) + 'px') : '100%';
       if (heatCanvas) {
         const units = Math.max(1, heat.totalUnits || 1);
-        const autoH = clamp(units * (units > 80 ? 4 : 14) + 126, 280, 1700);
-        state.heatAutoH = autoH;
-        const cssH = state.heatHeight ? clamp(Math.round(state.heatHeight), 200, 2400) : autoH;
+        const compactH = 420;
+        const expandedH = clamp(units * (units > 80 ? 4 : 14) + 126, 520, 1700);
+        const defaultH = state.heatExpanded ? expandedH : compactH;
+        const cssH = state.heatHeight ? clamp(Math.round(state.heatHeight), 200, 2400) : defaultH;
+        state.heatAutoH = expandedH;
+        state.heatCssH = cssH;
+        const expandBtn = $('#ccHeatExpandBtn');
+        if (expandBtn) {
+          const isExpanded = state.heatExpanded || cssH > compactH + 40;
+          expandBtn.textContent = isExpanded ? 'Collapse' : 'Expand';
+          expandBtn.title = isExpanded ? 'Collapse the heat map to the default compact height' : 'Expand the heat map to show more lineage detail (or drag the corner handle)';
+        }
         const setup = ccCanvasSetup(heatCanvas, cssH);
         if (setup) {
           if (!heat.rows.length) {
@@ -1055,6 +1065,8 @@
         window.removeEventListener('pointerup', endHeatDrag);
         window.removeEventListener('pointercancel', endHeatDrag);
         try { localStorage.setItem('bcellapp.ccHeatSize', JSON.stringify({ w: state.heatWidth, h: state.heatHeight })); } catch (err) { /* ignore */ }
+        if (state.heatHeight) state.heatExpanded = state.heatHeight > 460;
+        if (state.data && state.data.available) renderAll();
       };
       heatResizeHandle.addEventListener('pointerdown', e => {
         e.preventDefault();
@@ -1071,6 +1083,7 @@
       heatResizeHandle.addEventListener('dblclick', () => {
         state.heatWidth = null;
         state.heatHeight = null;
+        state.heatExpanded = false;
         try { localStorage.removeItem('bcellapp.ccHeatSize'); } catch (err) { /* ignore */ }
         if (state.data && state.data.available) renderAll();
       });
@@ -1120,6 +1133,14 @@
         setBodyMsg('Export failed: ' + (err && err.message ? err.message : err), 'error');
       }
     }));
+    const heatExpandBtn = $('#ccHeatExpandBtn');
+    if (heatExpandBtn) heatExpandBtn.addEventListener('click', () => {
+      const curH = state.heatCssH || 420;
+      const wasExpanded = state.heatExpanded || curH > 460;
+      state.heatHeight = null;
+      state.heatExpanded = !wasExpanded;
+      if (state.data && state.data.available) renderAll();
+    });
     // compare card controls
     const cmpRegionsHost = $('#ccCmpRegions');
     if (cmpRegionsHost) {

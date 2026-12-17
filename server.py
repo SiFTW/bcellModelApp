@@ -1078,6 +1078,35 @@ class Handler(BaseHTTPRequestHandler):
         path = u.path
         try:
             if cellcycle_mod is not None:
+                m = re.match(r"^/api/runs/([^/]+)/lineage/regions$", path)
+                if m:
+                    slug = urllib.parse.unquote(m.group(1))
+                    rdir = os.path.join(RESULTS_DIR, slug)
+                    if not slug_ok(slug) or not os.path.isfile(os.path.join(rdir, "metadata.json")):
+                        return self._err(404, "unknown run")
+                    body = self._read_json(cap=2 * 1024 * 1024)
+                    regions = body.get("regions") if isinstance(body, dict) else None
+                    if not isinstance(regions, list):
+                        return self._err(400, "regions must be a list")
+                    if len(regions) > 80:
+                        return self._err(400, "too many regions (maximum 80)")
+                    cleaned_regions = []
+                    for idx, reg in enumerate(regions):
+                        if not isinstance(reg, dict):
+                            return self._err(400, "each region must be an object")
+                        spec = reg.get("spec")
+                        if not isinstance(spec, dict):
+                            return self._err(400, "each region needs a region specification")
+                        cleaned_regions.append({
+                            "id": str(reg.get("id") if reg.get("id") is not None else (idx + 1)),
+                            "label": str(reg.get("label") or ("R%d" % (idx + 1))),
+                            "spec": spec,
+                        })
+                    try:
+                        out = cellcycle_mod.region_cell_assignments(rdir, slug=slug, regions=cleaned_regions)
+                    except Exception as e:  # noqa: BLE001
+                        return self._err(500, "region assignment failed: " + str(e))
+                    return self._json(out)
                 m = re.match(r"^/api/runs/([^/]+)/cellcycle/compare$", path)
                 if m:
                     slug = urllib.parse.unquote(m.group(1))
