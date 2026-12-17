@@ -2549,6 +2549,9 @@ async function renderHome(app, query) {
       '<label class="field"><span class="lbl">CPU cores</span>' +
         '<input type="number" id="cores" value="8" min="1" max="16" step="1">' +
         '<span class="field-hint">Server enforces a hard cap and leaves cores free for other users.</span></label>' +
+      '<div class="field"><span class="lbl" data-tip="Reject and redraw founder parameter sets whose unstimulated, unmutated lineage proliferates autonomously (at least 4 divisions or generation 4 within the screening horizon). Prevents immortal autonomous clones; disable to match unscreened runs. Mutations and treatments are applied after screening." title="Reject and redraw founder parameter sets whose unstimulated, unmutated lineage proliferates autonomously (at least 4 divisions or generation 4 within the screening horizon). Disable to match unscreened runs.">Founder screening</span>' +
+        '<label class="inline-check" style="padding-top:8px;padding-bottom:4px" title="Reject and redraw founder parameter sets whose unstimulated, unmutated lineage proliferates autonomously (at least 4 divisions or generation 4 within the screening horizon). Disable to match unscreened runs. Mutations and treatments are applied after screening."><input type="checkbox" id="screenFounders" checked> Screen founders</label>' +
+        '<span class="field-hint">Rejects/redraws founders that proliferate without stimulus; applies to bulk and spatial runs.</span></div>' +
     '</div></section>' +
 
     '<section class="card" id="speciesSection"><h2>Species storage <span class="muted" style="font-size:13px;font-weight:400">shared by all conditions</span></h2>' +
@@ -4610,6 +4613,7 @@ async function renderHome(app, query) {
         duration_h: durationH,
         seed: parseInt($('#seed').value, 10) || 0,
         cores,
+        screen: $('#screenFounders') ? !!$('#screenFounders').checked : true,
         curves,
         treatment: firstCond && firstCond.treatment ? { name: firstCond.treatment.name || '', start_h: firstCond.treatment.start_h || 0, targets } : { name: '', start_h: 0, targets: [] },
         arrangement,
@@ -4653,6 +4657,8 @@ async function renderHome(app, query) {
       $('#nFounders').value = Number.isFinite(Number(cfg.n_founders)) ? Number(cfg.n_founders) : 100;
       $('#durationH').value = Number.isFinite(Number(cfg.duration_h)) ? Number(cfg.duration_h) : 72;
       $('#seed').value = Number.isFinite(Number(cfg.seed)) ? Number(cfg.seed) : 1;
+      const screenCb = $('#screenFounders');
+      if (screenCb) screenCb.checked = (cfg.screen === undefined || cfg.screen === null) ? true : !!cfg.screen;
       if (cfg.cores !== undefined && cfg.cores !== null && Number.isFinite(Number(cfg.cores))) {
         $('#cores').value = clamp(Math.round(Number(cfg.cores)), 1, 16);
       }

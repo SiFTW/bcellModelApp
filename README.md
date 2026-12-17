@@ -59,7 +59,11 @@ package (TLR + BCR + NFκB-new + cellCycle + apoptosis-new + differentiation
 **sustained-autonomous-proliferation founder screen** enabled by default
 (a founder draw is rejected and redrawn only if its unmutated,
 unstimulated lineage shows sustained proliferation — ≥4 divisions or
-generation ≥4 within 144 h — not for a single division).
+generation ≥4 within 144 h — not for a single division). The Run
+parameters card has a **Founder screening** checkbox with a hover
+tooltip; unchecking it disables screening for both bulk and spatial
+runs (and is preserved by Recreate, result metadata `screened`, and
+reproduction configs).
 
 ## Analysis and model-diagram features
 

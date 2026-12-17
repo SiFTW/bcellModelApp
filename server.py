@@ -109,6 +109,22 @@ def clamp_cores(requested):
     return max(1, min(c, MAX_CORES))
 
 
+def _spec_bool(value, default=True):
+    """Interpret JSON/string booleans from job specs (default when missing/None)."""
+    if value is None:
+        return bool(default)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        s = value.strip().lower()
+        if s in ("1", "true", "yes", "on"):
+            return True
+        if s in ("0", "false", "no", "off", ""):
+            return False
+        return bool(default)
+    return bool(value)
+
+
 def dir_size_bytes(path):
     total = 0
     for root, _dirs, files in os.walk(path):
@@ -369,7 +385,7 @@ def build_spatial_config(spec, jobdir, job_id, outdir, signal_parameters=None):
         "duration_h": float(spec.get("duration_h", 72)),
         "dt_min": 60.0, "divCV": float(spec.get("divCV", 0.072)),
         "seed": int(spec.get("seed", 123)), "max_cells": 4000, "max_gens": 25,
-        "screen_autonomous": True,
+        "screen_autonomous": _spec_bool(spec.get("screen"), True),
         "tlr_curve": "none", "bcr_curve": "none", "c3d_bcr_boost": 0.0,
     }
     sig_curves = {}
@@ -594,7 +610,8 @@ def run_job(job_id):
                 "n_founders": int(cond_spec.get("n_founders", 100)),
                 "divCV": float(cond_spec.get("divCV", 0.072)),
                 "duration_h": float(cond_spec.get("duration_h", 144)),
-                "seed": int(cond_spec.get("seed", 123)), "screen": True, "max_gens": 12,
+                "seed": int(cond_spec.get("seed", 123)),
+                "screen": _spec_bool(cond_spec.get("screen"), True), "max_gens": 12,
                 "curves": _normalize_curves_map(cond_spec.get("curves", {})),
                 "treatment": cond_spec.get("treatment", {}),
             }
@@ -728,12 +745,14 @@ def run_job(job_id):
         write_status(job_id, status)
         try:
             slug = ("job-%s-c%d" % (job_id, ci + 1)) if multi else ("job-%s" % job_id)
+            _screen_on = _spec_bool(cond_spec.get("screen"), True)
             meta_extra = {
                 "title": ((base_name + " — " + cond_name) if multi else (spec.get("name") or slug)),
                 "treatment": (cond_spec.get("treatment") or {}).get("name", "none"),
                 "treatment_start_h": float((cond_spec.get("treatment") or {}).get("start_h", 0) or 0),
                 "n_founders": int(cond_spec.get("n_founders", 0)) or None,
                 "duration_h": float(cond_spec.get("duration_h", 0)) or None,
+                "screened": _screen_on,
                 "condition_name": cond_name,
                 "job_id": job_id,
                 "condition_index": ci,
@@ -745,7 +764,7 @@ def run_job(job_id):
             if spec.get("mode") == "spatial":
                 rundirs = sorted(glob.glob(os.path.join(cond_outdir, "job-%s_*" % job_id)), key=os.path.getmtime)
                 rd = rundirs[-1] if rundirs else None
-                res = importer_mod.import_spatial_run_dir(rd, screened=True, slug_override=slug,
+                res = importer_mod.import_spatial_run_dir(rd, screened=_screen_on, slug_override=slug,
                                                           meta_extra=meta_extra) if rd else None
             else:
                 res = importer_mod.import_bulk_outdir(cond_outdir, meta_extra, slug)
@@ -2077,6 +2096,7 @@ def _bulk_repro_spec(slug, meta):
                "condition_name": name, "model_id": spec.get("model_id", "tf7-combined"),
                "all_curves": all_curves, "extra_signals": extra_signals,
                "seed": int(spec.get("seed", 123)),
+               "screen": _spec_bool(spec.get("screen"), True),
                "driver_mutations": driver_muts, "driver_treatment": trt}
         if spec.get("store_all_species"):
             res["store_all_species"] = True
@@ -2092,6 +2112,7 @@ def _bulk_repro_spec(slug, meta):
             "duration_h": duration, "preCV": pre_cv, "max_gens": max_gens,
             "condition_name": str(meta.get("condition") or slug), "model_id": "tf7-combined",
             "all_curves": all_curves, "extra_signals": {}, "seed": 123,
+            "screen": bool(meta.get("screened", True)),
             "driver_mutations": cm["mutations"], "driver_treatment": {}}
 
 
@@ -2330,7 +2351,7 @@ def _generate_bulk_driver_notebook(slug, meta, spec, manifest):
         "divCV": float(spec.get("divCV", 0.072)),
         "duration_h": float(spec.get("duration_h", 144.0)),
         "seed": int(spec.get("seed", 123)),
-        "screen": True,
+        "screen": _spec_bool(spec.get("screen"), True),
         "max_gens": int(spec.get("max_gens", 12)),
         "curves": all_curves,
         "treatment": spec.get("driver_treatment") or {},
@@ -2601,6 +2622,7 @@ def recreate_payload(slug):
             "duration_h": float(spec.get("duration_h", meta.get("duration_h") or 144.0) or 144.0),
             "seed": int(spec.get("seed", 1) or 0),
             "cores": int(spec.get("cores", 8) or 8),
+            "screen": _spec_bool(spec.get("screen"), True),
             "curves": curves, "mutations": muts, "treatment": treatment,
             "arrangement": arrangement,
             "store_all_species": bool(spec.get("store_all_species", False)),
@@ -2625,6 +2647,7 @@ def recreate_payload(slug):
         "duration_h": float(meta.get("duration_h") or 144.0),
         "seed": int(meta.get("seed", 1) if meta.get("seed") is not None else (123 if mode == "spatial" else 1)),
         "cores": 8,
+        "screen": bool(meta.get("screened", True)) if meta.get("screened") is not None else True,
         "curves": {}, "mutations": [], "treatment": {},
         "arrangement": {"kind": "preset", "preset": ""},
         "store_all_species": bool(meta.get("store_all_species", False)),
