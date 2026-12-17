@@ -521,6 +521,9 @@ end
 
 # APP-COPY PATCH: custom input curves from cfg point lists [[tmin,v],...] (linear interp).
 function _appCurve(pts)
+    if pts isa AbstractDict
+        pts = get(pts, "points", Any[])
+    end
     xs = Float64[p[1] for p in pts]; ys = Float64[p[2] for p in pts]
     return tau -> (tau <= xs[1] ? ys[1] : tau >= xs[end] ? ys[end] :
         (i = findlast(x -> x <= tau, xs); ys[i] + (ys[i + 1] - ys[i]) * (tau - xs[i]) / max(xs[i + 1] - xs[i], 1e-12)))
@@ -540,6 +543,9 @@ if _SIG_CURVES_CFG isa AbstractDict
     for (sig, phs) in _SIG_CURVES_CFG
         phs isa AbstractDict || continue
         pts = get(phs, "SS", nothing)
+        if pts isa AbstractDict
+            pts = get(pts, "points", nothing)
+        end
         if pts isa AbstractVector && !isempty(pts)
             inputFuncDict[String(sig)] = _appCurve(pts)
         end
@@ -758,6 +764,9 @@ if _SIG_CURVES_CFG isa AbstractDict
     for (sig, phs) in _SIG_CURVES_CFG
         phs isa AbstractDict || continue
         pts = get(phs, "TC", nothing)
+        if pts isa AbstractDict
+            pts = get(pts, "points", nothing)
+        end
         if pts isa AbstractVector && !isempty(pts)
             SIGNAL_TC_FUNCS[String(sig)] = _appCurve(pts)
         end

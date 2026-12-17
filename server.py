@@ -307,11 +307,54 @@ def julia_literal(v):
     return json.dumps(str(v))
 
 
+def _extract_curve_points(raw):
+    """Return [[t, v], ...] from either a raw point list or a UI curve object
+    ({'points': [[t, v], ...], 'preset': ..., 'imported': ...})."""
+    if isinstance(raw, dict):
+        raw = raw.get("points")
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out = []
+    for p in raw:
+        if isinstance(p, (list, tuple)) and len(p) >= 2:
+            try:
+                out.append([float(p[0]), float(p[1])])
+            except (TypeError, ValueError):
+                pass
+    return out
+
+
+def _normalize_curves_map(curves):
+    out = {}
+    if not isinstance(curves, dict):
+        return out
+    for sig, phases in curves.items():
+        if not isinstance(phases, dict):
+            continue
+        norm = {}
+        for ph in ("SS", "TC"):
+            if ph in phases:
+                norm[ph] = _extract_curve_points(phases.get(ph))
+        if norm:
+            out[str(sig)] = norm
+    return out
+
+
+def _normalize_spec_curves(spec):
+    if not isinstance(spec, dict):
+        return
+    if isinstance(spec.get("curves"), dict):
+        spec["curves"] = _normalize_curves_map(spec["curves"])
+    for cond in spec.get("conditions") or []:
+        if isinstance(cond, dict) and isinstance(cond.get("curves"), dict):
+            cond["curves"] = _normalize_curves_map(cond["curves"])
+
+
 def build_spatial_config(spec, jobdir, job_id, outdir, signal_parameters=None):
     """Write a spatial.jl config file for this job; return its path."""
-    curves = spec.get("curves", {})
+    curves = _normalize_curves_map(spec.get("curves", {}))
     def pts(sig, phase):
-        return (curves.get(sig) or {}).get(phase)
+        return (curves.get(sig) or {}).get(phase) or []
     dim = int(spec.get("arrangement", {}).get("dim", 2)) if spec.get("mode") == "spatial" else 2
     arr = spec.get("arrangement", {})
     cfg = {
@@ -328,23 +371,13 @@ def build_spatial_config(spec, jobdir, job_id, outdir, signal_parameters=None):
         "tlr_curve": "none", "bcr_curve": "none", "c3d_bcr_boost": 0.0,
     }
     sig_curves = {}
-    if isinstance(curves, dict):
-        for sig_name, phases in curves.items():
-            if not isinstance(phases, dict):
-                continue
-            def _clean_pts(raw_pts):
-                out_pts = []
-                if isinstance(raw_pts, list):
-                    for p in raw_pts:
-                        try:
-                            out_pts.append([float(p[0]), float(p[1])])
-                        except (TypeError, ValueError, IndexError):
-                            pass
-                return out_pts
-            ss_pts = _clean_pts(phases.get("SS"))
-            tc_pts = _clean_pts(phases.get("TC"))
-            if ss_pts or tc_pts:
-                sig_curves[str(sig_name)] = {"SS": ss_pts, "TC": tc_pts}
+    for sig_name, phases in curves.items():
+        if not isinstance(phases, dict):
+            continue
+        ss_pts = _extract_curve_points(phases.get("SS"))
+        tc_pts = _extract_curve_points(phases.get("TC"))
+        if ss_pts or tc_pts:
+            sig_curves[str(sig_name)] = {"SS": ss_pts, "TC": tc_pts}
     if sig_curves:
         cfg["signal_curves"] = sig_curves
     if signal_parameters:
@@ -357,9 +390,9 @@ def build_spatial_config(spec, jobdir, job_id, outdir, signal_parameters=None):
                               ("BCR", "bcr_ss_points", "bcr_tc_points"),
                               ("NIK", "nik_ss_points", "nik_tc_points")]:
         if pts(sig, "SS"):
-            cfg[sskey] = [[float(t), float(v)] for t, v in pts(sig, "SS")]
+            cfg[sskey] = [list(p) for p in pts(sig, "SS")]
         if pts(sig, "TC"):
-            cfg[tckey] = [[float(t), float(v)] for t, v in pts(sig, "TC")]
+            cfg[tckey] = [list(p) for p in pts(sig, "TC")]
     # arrangement
     if arr.get("kind") == "custom":
         tpath = os.path.join(jobdir, "custom_template.csv")
@@ -494,6 +527,8 @@ def run_job(job_id):
                 spec["parameter_aliases"] = _al
             _ensure_spec_signal_curves(spec, _manifest_signal_parameters(_early_man))
             status["spec"] = spec
+    _normalize_spec_curves(spec)
+    status["spec"] = spec
     conditions, multi = _conditions_from_spec(spec, job_id)
     n_conditions = len(conditions)
     status["status"] = "running"
@@ -558,7 +593,7 @@ def run_job(job_id):
                 "divCV": float(cond_spec.get("divCV", 0.072)),
                 "duration_h": float(cond_spec.get("duration_h", 144)),
                 "seed": int(cond_spec.get("seed", 123)), "screen": True, "max_gens": 12,
-                "curves": cond_spec.get("curves", {}),
+                "curves": _normalize_curves_map(cond_spec.get("curves", {})),
                 "treatment": cond_spec.get("treatment", {}),
             }
             if cond_spec.get("store_all_species"):
@@ -1624,6 +1659,7 @@ class Handler(BaseHTTPRequestHandler):
                         if _aliases:
                             body["parameter_aliases"] = _aliases
                         _ensure_spec_signal_curves(body, _manifest_signal_parameters(_man))
+                    _normalize_spec_curves(body)
                     _analyses = body.get("sheet_analyses") if isinstance(body.get("sheet_analyses"), list) else None
                     if _analyses is None and _man and isinstance(_man.get("sheet_analyses"), list):
                         _analyses = _man.get("sheet_analyses")
@@ -1924,12 +1960,16 @@ def model_species():
 
 # ---------------------------------------------------------------- reproducibility bundles
 def _norm_pts(pts, default):
+    if isinstance(pts, dict):
+        pts = pts.get("points")
     out = []
     if isinstance(pts, (list, tuple)):
         for p in pts:
+            if not isinstance(p, (list, tuple)) or len(p) < 2:
+                continue
             try:
                 out.append([float(p[0]), float(p[1])])
-            except (TypeError, ValueError, IndexError):
+            except (TypeError, ValueError):
                 pass
     return out if len(out) >= 2 else [[float(p[0]), float(p[1])] for p in default]
 

@@ -165,6 +165,9 @@ function bulk_curve_points(curves, sig::AbstractString, phase::AbstractString)
     d = get(curves, sig, nothing)
     d isa AbstractDict || return pts
     raw = get(d, phase, nothing)
+    if raw isa AbstractDict
+        raw = get(raw, "points", nothing)
+    end
     raw isa AbstractVector || return pts
     for p in raw
         if p isa AbstractVector && length(p) >= 2
