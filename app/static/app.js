@@ -603,6 +603,8 @@ function drawChart(canvas, series, opts) {
     canvas._geom = { cssW, cssH, padL, padR, padT, padB, plotW, plotH, xMin: 0, xMax: 1, yMin: 0, yMax: 1 };
     return canvas._geom;
   }
+  if (Number.isFinite(Number(opts.xMin))) xMin = Math.min(xMin, Number(opts.xMin));
+  if (Number.isFinite(Number(opts.xMax))) xMax = Math.max(xMax, Number(opts.xMax));
   if (xMin === xMax) { xMin -= 1; xMax += 1; }
   if (yMin === yMax) { yMin -= 1; yMax += 1; }
   const yPad = (yMax - yMin) * 0.08; yMin -= yPad; yMax += yPad;
@@ -5303,15 +5305,19 @@ async function renderRun(app, slug) {
       const sdName = chosenErrorColumn(v, columns, mode, runReplicates);
       const sdi = sdName ? columns.indexOf(sdName) : -1;
       const sdKind = (sdName && sdName === repSdName && runReplicates > 1) ? 'replicate' : 'cell';
-      $('#seriesNote').textContent = vi === -1 ? 'Variable “' + v + '” is not present in this series.' :
-        (rows.length + ' time points · variable ' + v +
-          (sdi !== -1 ? ' · shaded band = ± SD ' + (sdKind === 'replicate' ? 'across ' + runReplicates + ' replicates' : 'across cells') + ' (' + sdName + ')' : '') +
-          ' · ' + (runReplicates > 1 ? runReplicates + ' replicates' : 'single replicate'));
       const pts = [], bands = [];
+      let nonFiniteCount = 0, firstNonFiniteT = null, firstRowT = null, lastRowT = null;
       if (vi !== -1) {
         rows.forEach(r => {
           const t = num(r[timeIdx]), m = num(r[vi]);
-          if (!Number.isFinite(t) || !Number.isFinite(m)) return;
+          if (!Number.isFinite(t)) return;
+          if (firstRowT === null || t < firstRowT) firstRowT = t;
+          if (lastRowT === null || t > lastRowT) lastRowT = t;
+          if (!Number.isFinite(m)) {
+            nonFiniteCount += 1;
+            if (firstNonFiniteT === null) firstNonFiniteT = t;
+            return;
+          }
           pts.push([t, m]);
           if (sdi !== -1) {
             const sd = num(r[sdi]);
@@ -5319,6 +5325,16 @@ async function renderRun(app, slug) {
           }
         });
       }
+      let noteTxt = vi === -1 ? 'Variable “' + v + '” is not present in this series.' :
+        (rows.length + ' time points · variable ' + v +
+          (sdi !== -1 ? ' · shaded band = ± SD ' + (sdKind === 'replicate' ? 'across ' + runReplicates + ' replicates' : 'across cells') + ' (' + sdName + ')' : '') +
+          ' · ' + (runReplicates > 1 ? runReplicates + ' replicates' : 'single replicate'));
+      if (nonFiniteCount) {
+        noteTxt += ' · WARNING: ' + nonFiniteCount + ' non-finite (NaN) value' + (nonFiniteCount === 1 ? '' : 's') +
+          ' from ' + fmt(firstNonFiniteT, 1) + ' h onward were omitted — the simulation became numerically unstable (solver NaN); ' +
+          'only the finite portion is plotted. Re-run with the updated spatial engine.';
+      }
+      $('#seriesNote').textContent = noteTxt;
       const showGen = runGenShowSel ? runGenShowSel.value : 'off';
       let overlays = [];
       if (v === 'n_tumour' && showGen !== 'off' && runLineageData && runLineageData.nodes && runLineageData.nodes.length && pts.length) {
@@ -5328,8 +5344,12 @@ async function renderRun(app, slug) {
       const hv = (hoverX === null || hoverX === undefined || !Number.isFinite(Number(hoverX))) ? null : Number(hoverX);
       const mainSeries = { label: v, color: PALETTE[0], points: pts, visible: true };
       if (sdi !== -1 && bands.some(b => b)) mainSeries.band = bands;
-      drawChart($('#seriesChart'), overlays.concat([mainSeries]),
-        { xLabel: columns[timeIdx] || 'time_h', yLabel: v, logY: $('#logToggle').checked, hoverX: hv, vlines: runTreatmentVlines() });
+      const chartOpts = { xLabel: columns[timeIdx] || 'time_h', yLabel: v, logY: $('#logToggle').checked, hoverX: hv, vlines: runTreatmentVlines() };
+      if (nonFiniteCount && Number.isFinite(firstRowT) && Number.isFinite(lastRowT)) {
+        chartOpts.xMin = firstRowT;
+        chartOpts.xMax = lastRowT;
+      }
+      drawChart($('#seriesChart'), overlays.concat([mainSeries]), chartOpts);
     }
     runSeriesDraw = drawSeries;
     sel.addEventListener('change', () => drawSeries(runHoverT));

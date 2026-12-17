@@ -157,11 +157,15 @@ would exceed ~120 MB).
 ## Divergences from the upstream spatial engine copy
 
 `julia/src/spatial.jl` is a copy of `spatialBcellModel/src/spatial.jl` with
-one marked patch (`APP-COPY PATCH`): custom input-curve point lists from
+marked patches (`APP-COPY PATCH`): custom input-curve point lists from
 the job config (`tlr_ss_points`, `tlr_tc_points`, `bcr_*`, `nik_*`) override
-the named curves by linear interpolation, and the NIK basal level follows
-`nik_tc_points` (default constant 0.75 = legacy behaviour). With no custom
-points the engine behaves exactly as upstream.
+the named curves by linear interpolation, the NIK basal level follows
+`nik_tc_points` (default constant 0.75 = legacy behaviour), and non-finite
+solver outputs are retried once with tighter tolerances / smaller initial
+step and otherwise classified as `solverfail` deaths so one NaN cell cannot
+poison population means, species series or plots. With no custom points the
+engine behaves exactly as upstream. Time-series plots also show a warning
+and the full run x-range when stored NaN values are omitted.
 
 Bulk jobs use continuous core callbacks (the sheet's semantics); spatial
 jobs use the spatial engine's default discrete-Rb callbacks (flat memory

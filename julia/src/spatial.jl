@@ -815,6 +815,17 @@ function write_snapshot(step, t_h, cells, stromal)
     end
 end
 
+# Treat non-finite solver output as a failed solve (rather than a live NaN cell that
+# poisons all population means). Retry once with tighter tolerances/smaller initial dt.
+function _solution_finite(sol)
+    sol === nothing && return false
+    try
+        return !isempty(sol.u) && all(isfinite, sol.u[end])
+    catch
+        return false
+    end
+end
+
 # ---------------- macro-step loop ----------------
 nsteps = round(Int, DURATION_H * 60 / DT_MIN)
 step0 = round(Int, START_H * 60 / DT_MIN)
@@ -873,6 +884,22 @@ for step in (step0 + 1):nsteps
             end
         catch err
             nothing
+        end
+        if !_solution_finite(sol)
+            sol = try
+                if get(ENV, "SPATIAL_NO_CALLBACKS", "0") == "1"
+                    solve(prob, TC_ALG, abstol = 1e-7, reltol = 1e-4,
+                          save_everystep = false, dt = 0.01, maxiters = 10^7, force_dtmin = true)
+                else
+                    solve(prob, TC_ALG, callback = ci.cb, abstol = 1e-7, reltol = 1e-4,
+                          save_everystep = false, dt = 0.01, maxiters = 10^7, force_dtmin = true)
+                end
+            catch err
+                nothing
+            end
+        end
+        if !_solution_finite(sol)
+            sol = nothing
         end
         res = sol === nothing ? nothing :
               (u = copy(sol.u[end]), tend = sol.t[end], terminated = sol.retcode == ReturnCode.Terminated)
@@ -960,7 +987,7 @@ for step in (step0 + 1):nsteps
     append!(cells, newcells)
     relax!(cells, stromal, PITCH, DOMAIN_UM / 2)
     # summary for this step
-    alive_now = [c for c in cells if c.alive]
+    alive_now = [c for c in cells if c.alive && all(isfinite, c.y)]
     means = Float64[]; sds = Float64[]
     for k in KEY_SPECIES
         j = kidx(k)
