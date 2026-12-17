@@ -1400,6 +1400,8 @@ def _marker_curves_from_trajs(trajs_by_id, cells, available_markers=None, bin_wi
         "max_time_h": round(float(max_time_h), 4) if max_time_h is not None else None,
         "series": {m: series[m] for m in available},
         "n_cells": int(n_cells_used),
+        "n_dividing_cells": int(sum(1 for c in cells or [] if c.get("divided"))),
+        "n_complete_dividing_cells": int(sum(1 for c in cells or [] if c.get("complete") and c.get("divided"))),
     }
 
 
@@ -1881,7 +1883,11 @@ def _marker_curves_for_bulk_base(base, cells, t0=None, t1=None):
             trajs, cells, available_markers=base.get("available_markers"),
         )
         return res
-    return _population_marker_curves(base, t0=t0, t1=t1)
+    res = _population_marker_curves(base, t0=t0, t1=t1)
+    if isinstance(res, dict):
+        res["n_dividing_cells"] = int(sum(1 for c in cells or [] if c.get("divided")))
+        res["n_complete_dividing_cells"] = int(sum(1 for c in cells or [] if c.get("complete") and c.get("divided")))
+    return res
 
 
 def _load_bulk_base_analysis(result_dir, slug=None):

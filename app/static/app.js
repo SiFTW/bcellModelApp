@@ -5036,7 +5036,8 @@ async function renderRun(app, slug) {
               '<div class="cc-panel"><div class="cc-panel-head"><h4 class="cc-panel-title">Mean phase split by group</h4></div><canvas id="ccCmpStackCanvas" class="main-chart" style="width:100%;height:380px"></canvas></div>' +
               '<div class="cc-panel"><div class="cc-panel-head"><h4 class="cc-panel-title" id="ccCmpPhaseTitle">Phase distribution by group</h4></div><canvas id="ccCmpPhaseCanvas" class="main-chart" style="width:100%;height:390px"></canvas></div>' +
             '</div>' +
-            '<div class="cc-panel span-all hidden-section" id="ccCmpMarkerPanel"><div class="cc-panel-head"><h4 class="cc-panel-title">Cell-cycle phase line graphs — overlay by group (mean ± SD)</h4><div class="cc-panel-tools">' +
+            '<div class="cc-panel span-all hidden-section" id="ccCmpMarkerPanel"><div class="cc-panel-head"><h4 class="cc-panel-title">Cell-cycle phase line graphs — average cell trajectories by group (mean ± SD)</h4><div class="cc-panel-tools">' +
+              '<label class="field cc-inline-field"><span class="lbl">Averaging</span><select id="ccCmpMarkerMode"><option value="normalized">Average cell (phase-normalised)</option><option value="birth">Time since birth (raw mean)</option></select></label>' +
               '<label class="inline-check"><input type="checkbox" id="ccCmpMarkerSd"> ± SD bands</label>' +
               '<button type="button" class="small" data-cc-cmp-marker-export="csv">CSV</button>' +
               '<button type="button" class="small" data-cc-cmp-marker-export="png">PNG</button>' +
