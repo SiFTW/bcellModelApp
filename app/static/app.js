@@ -4358,12 +4358,6 @@ async function renderRun(app, slug) {
             '<button type="button" class="small" data-cc-export="stack" data-fmt="tiff">TIFF</button>' +
             '<button type="button" class="small" data-cc-export="stack" data-fmt="svg">SVG</button></div></div>' +
             '<canvas id="ccStackCanvas" class="main-chart" style="width:100%;height:360px"></canvas><div id="ccStackNote" class="chart-note"></div></div>' +
-          '<div class="card cc-chart-card"><div class="aa-head"><h3>Virtual PI staining — cells per phase</h3><div class="aa-actions">' +
-            '<button type="button" class="small" data-cc-export="hist" data-fmt="png">PNG</button>' +
-            '<button type="button" class="small" data-cc-export="hist" data-fmt="tiff">TIFF</button>' +
-            '<button type="button" class="small" data-cc-export="hist" data-fmt="svg">SVG</button></div></div>' +
-            '<div class="cc-slider-row"><label for="ccTimeSlider">Sample time</label><input type="range" id="ccTimeSlider" min="0" max="0" value="0" step="1"><span id="ccTimeLabel" class="frame-display">—</span></div>' +
-            '<canvas id="ccHistCanvas" class="main-chart" style="width:100%;height:300px"></canvas></div>' +
         '</div>' +
         '<div class="card cc-chart-card cc-heat-card"><div class="aa-head"><h3>Phase time-course heat map (lineage bands)</h3><div class="aa-actions">' +
           '<button type="button" class="small" data-cc-export="heat" data-fmt="png">PNG</button>' +
@@ -4373,7 +4367,7 @@ async function renderRun(app, slug) {
             '<canvas id="ccHeatCanvas" class="main-chart" style="width:100%;height:420px"></canvas>' +
             '<div id="ccHeatResizeHandle" class="cc-heat-resize-handle" role="separator" aria-label="Drag to resize heat map" title="Drag to resize width and height (double-click resets)"></div>' +
           '</div></div><div id="ccHeatTip" class="cc-heat-tip" style="display:none"></div></div>' +
-        '<p class="muted" style="font-size:12.5px">Phase colours: M (black), G1 (red), S (green), G2 (light green). Switching points are determined per cell from Cdh1/cycA/cycB/cycE/Mass trajectories following the Get_CC_transitions logic; virtual PI samples show cells in each phase over time. Restrict the analysis by entering a timeframe and/or choosing a region drawn on the spatial plot above.</p>' +
+        '<p class="muted" style="font-size:12.5px">Phase colours: M (black), G1 (red), S (green), G2 (light green). Switching points are determined per cell from Cdh1/cycA/cycB/cycE/Mass trajectories following the Get_CC_transitions logic. Restrict the analysis by entering a timeframe and/or choosing a region drawn on the spatial plot above.</p>' +
       '</div></section>' +
     '<section class="card" id="snapCard"><h2>Snapshots</h2><div id="snapStatus" class="status-box" style="display:none"></div>' +
       '<div id="snapBody" class="hidden-section">' +

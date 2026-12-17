@@ -3124,20 +3124,13 @@ def _cellcycle_csv_blocks(cc):
                 tr.get("G1S_t"), tr.get("SG2_t"), tr.get("G2M_t"), tr.get("M_t")]
         lines.append(",".join("" if v is None else (str(v).replace(",", ";")) for v in vals))
     cells_csv = "\n".join(lines) + "\n"
-    fl = ["time_h,n_estimated,G1,S,G2,M,G1_fraction,S_fraction,G2_fraction,M_fraction"]
-    for fr in cc.get("frames") or []:
-        cn = fr.get("counts") or {}
-        fc_ = fr.get("fractions") or {}
-        fl.append(",".join(str(v) for v in [fr.get("time_h"), fr.get("n_estimated", 0), cn.get("G1", 0), cn.get("S", 0), cn.get("G2", 0), cn.get("M", 0),
-                                           fc_.get("G1", 0), fc_.get("S", 0), fc_.get("G2", 0), fc_.get("M", 0)]))
-    frames_csv = "\n".join(fl) + "\n"
     sl = ["cell_id,founder,gen,row_index,phase,start_h,end_h"]
     for ri, hc in enumerate(cc.get("heatmap_cells") or []):
         for sg in hc.get("segments") or []:
             sl.append(",".join([str(hc.get("id")), str(hc.get("founder")), str(hc.get("gen")), str(ri), str(sg.get("phase")),
                                 str(sg.get("start_h")), str(sg.get("end_h"))]))
     segments_csv = "\n".join(sl) + "\n"
-    return cells_csv, frames_csv, segments_csv
+    return cells_csv, segments_csv
 
 
 _CELLCYCLE_JULIA_CODE = r'''using CSV, DataFrames, Statistics, Plots
@@ -3146,7 +3139,6 @@ const PHASE_ORDER = ["G1", "S", "G2", "M"]
 const PHASE_COLORS = Dict("G1" => "#d64545", "S" => "#2f9e5f", "G2" => "#a7d98b", "M" => "#111827")
 
 cells_df = CSV.read(joinpath("data", "cellcycle_cells.csv"), DataFrame)
-frames_df = CSV.read(joinpath("data", "cellcycle_frames.csv"), DataFrame)
 segments_df = CSV.read(joinpath("data", "cellcycle_segments.csv"), DataFrame)
 timings_df = nrow(cells_df) > 0 ? cells_df[cells_df.complete .== true, :] : cells_df
 if nrow(timings_df) == 0
@@ -3232,16 +3224,6 @@ end
 display(pstack)
 savefig(pstack, "cellcycle_stacked.pdf")
 savefig(pstack, "cellcycle_stacked.png")
-
-if nrow(frames_df) > 0
-    lastf = frames_df[end, :]
-    counts = [Float64(lastf[Symbol(ph)]) for ph in PHASE_ORDER]
-    p_pi = bar(PHASE_ORDER, counts; color=[PHASE_COLORS[ph] for ph in PHASE_ORDER], legend=false,
-               title="Virtual PI staining — cells in each phase (t = $(lastf.time_h) h)", ylabel="Cells", size=(700, 420))
-    display(p_pi)
-    savefig(p_pi, "cellcycle_virtualPI.pdf")
-    savefig(p_pi, "cellcycle_virtualPI.png")
-end
 
 if nrow(segments_df) > 0
     cell_ids = unique(segments_df.cell_id)
@@ -3360,7 +3342,7 @@ end
             cc = None
         blocks = _cellcycle_csv_blocks(cc)
         if blocks:
-            data_files["cellcycle_cells.csv"], data_files["cellcycle_frames.csv"], data_files["cellcycle_segments.csv"] = blocks
+            data_files["cellcycle_cells.csv"], data_files["cellcycle_segments.csv"] = blocks
             body_cells.append(_notebook_md_cell("## Cell cycle analysis\n\nPhases are inferred from each cell's Cdh1/cycA/cycB/cycE/Mass trajectory using the Get_CC_transitions switching-point logic (G1/S, S/G2, G2/M, M).\n"))
             body_cells.append(_notebook_code_cell(_CELLCYCLE_JULIA_CODE, len(body_cells)))
         elif "analyses" not in inc or not analyses_specs:

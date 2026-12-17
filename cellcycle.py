@@ -1080,7 +1080,7 @@ def analyze_spatial_result(result_dir, slug=None, t0=None, t1=None, region=None)
     summary["by_founder"] = by_founder
     summary["median_phase_h"] = dict(medians)
 
-    # ---- virtual PI frames at each snapshot time
+    # ---- per-snapshot phase count frames (retained for API/backward compatibility)
     times = sorted(cells_by_time.keys())
     if has_tf:
         times = [t for t in times if tf_from - _EPS <= float(t) <= tf_to + _EPS]

@@ -180,61 +180,6 @@
     return parts.join('\n');
   }
 
-  function ccDrawHist(ctx, W, H, counts, total, label, opts) {
-    opts = opts || {};
-    const title = opts.title || '';
-    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
-    if (title) { ctx.fillStyle = '#17202a'; ctx.font = '600 ' + (W < 390 ? 11.5 : (W < 460 ? 13 : 15)) + 'px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(title, 14, 24); }
-    if (label) { ctx.fillStyle = '#5d6b7a'; ctx.font = '11.5px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(label, 14, title ? 44 : 20); }
-    const padL = 52, padR = 20, padT = title ? 60 : 32, padB = 46;
-    const plotW = Math.max(20, W - padL - padR), plotH = Math.max(20, H - padT - padB);
-    const maxC = Math.max(1, ...CC_PHASES.map(p => Number(counts[p]) || 0));
-    const yMax = maxC * 1.15;
-    const yTicks = niceTicks(0, yMax, 5);
-    const Y = v => padT + (1 - v / yMax) * plotH;
-    ctx.font = '11px sans-serif';
-    yTicks.forEach(t => {
-      const y = Y(t);
-      ctx.strokeStyle = '#eef1f5'; ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
-      ctx.fillStyle = '#5d6b7a'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText(fmtTick(t), padL - 6, y);
-    });
-    ctx.strokeStyle = '#8a99aa'; ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, padT + plotH); ctx.lineTo(padL + plotW, padT + plotH); ctx.stroke();
-    const slot = plotW / 4, bw = Math.min(92, slot * 0.58);
-    CC_PHASES.forEach((ph, i) => {
-      const c = Number(counts[ph]) || 0;
-      const cx = padL + (i + 0.5) * slot;
-      const top = Y(c);
-      ctx.fillStyle = CC_COLORS[ph];
-      ctx.fillRect(cx - bw / 2, top, bw, Y(0) - top);
-      ctx.strokeStyle = 'rgba(0,0,0,0.15)'; ctx.strokeRect(cx - bw / 2, top, bw, Y(0) - top);
-      ctx.fillStyle = '#17202a'; ctx.font = '600 12px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-      ctx.fillText(String(c) + (total ? ' (' + (100 * c / total).toFixed(1) + '%)' : ''), cx, top - 4);
-      ctx.fillStyle = '#334155'; ctx.font = '13px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-      ctx.fillText(ph, cx, padT + plotH + 9);
-      ctx.fillStyle = CC_COLORS[ph]; ctx.fillRect(cx - 22, padT + plotH + 28, 44, 4);
-    });
-  }
-  function ccHistSvg(counts, total, title, W, H) {
-    W = W || 760; H = H || 320;
-    const padL = 52, padR = 20, padT = title ? 60 : 32, padB = 46;
-    const plotW = W - padL - padR, plotH = H - padT - padB;
-    const maxC = Math.max(1, ...CC_PHASES.map(p => Number(counts[p]) || 0)), yMax = maxC * 1.15;
-    const yTicks = niceTicks(0, yMax, 5), Y = v => padT + (1 - v / yMax) * plotH;
-    const parts = ['<?xml version="1.0" encoding="UTF-8"?>', '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" font-family="sans-serif">', '<rect width="100%" height="100%" fill="#ffffff"/>'];
-    if (title) parts.push('<text x="14" y="24" font-size="' + (W < 390 ? 11.5 : (W < 460 ? 13 : 15)) + '" font-weight="600" fill="#17202a">' + xe(title) + '</text>');
-    yTicks.forEach(t => { const y = Y(t); parts.push('<line x1="' + padL + '" y1="' + fc(y) + '" x2="' + (padL + plotW) + '" y2="' + fc(y) + '" stroke="#eef1f5"/><text x="' + (padL - 6) + '" y="' + fc(y + 4) + '" font-size="11" fill="#5d6b7a" text-anchor="end">' + xe(fmtTick(t)) + '</text>'); });
-    parts.push('<path d="M ' + padL + ' ' + padT + ' L ' + padL + ' ' + (padT + plotH) + ' L ' + (padL + plotW) + ' ' + (padT + plotH) + '" fill="none" stroke="#8a99aa"/>');
-    const slot = plotW / 4, bw = Math.min(92, slot * 0.58);
-    CC_PHASES.forEach((ph, i) => {
-      const c = Number(counts[ph]) || 0, cx = padL + (i + 0.5) * slot, top = Y(c);
-      parts.push('<rect x="' + fc(cx - bw / 2) + '" y="' + fc(top) + '" width="' + fc(bw) + '" height="' + fc(Y(0) - top) + '" fill="' + CC_COLORS[ph] + '" stroke="rgba(0,0,0,0.15)"/>');
-      parts.push('<text x="' + fc(cx) + '" y="' + fc(top - 4) + '" font-size="12" font-weight="600" fill="#17202a" text-anchor="middle">' + xe(String(c) + (total ? ' (' + (100 * c / total).toFixed(1) + '%)' : '')) + '</text>');
-      parts.push('<text x="' + fc(cx) + '" y="' + fc(padT + plotH + 22) + '" font-size="13" fill="#334155" text-anchor="middle">' + ph + '</text>');
-    });
-    parts.push('</svg>');
-    return parts.join('\n');
-  }
-
   function ccHeatLayout(W, H, rows, maxT, title) {
     const legendRight = W >= 660;
     const padL = 46, padR = legendRight ? 132 : 20, padB = 40;
@@ -488,29 +433,6 @@
     rows.sort((a, b) => (Number(a.founder) - Number(b.founder)) || (Number(a.birth_h) - Number(b.birth_h)) || (Number(a.id) - Number(b.id)));
     return { rows, maxT: Math.max(0.1, maxT) };
   }
-  function ccCountsAtTime(frames, cells, tH) {
-    const counts = { G1: 0, S: 0, G2: 0, M: 0 };
-    if (Array.isArray(frames) && frames.length) {
-      let best = frames[0], bd = Infinity;
-      frames.forEach(f => { const d = Math.abs(Number(f.time_h) - tH); if (d < bd) { bd = d; best = f; } });
-      const c = best.counts || best.fractions || {};
-      CC_PHASES.forEach(p => { counts[p] = Number(c[p]) || 0; });
-      return counts;
-    }
-    (cells || []).forEach(c => {
-      let phase = null;
-      if (Array.isArray(c.segments)) {
-        const seg = c.segments.find(s => tH >= Number(s.start_h) && tH <= Number(s.end_h));
-        if (seg) phase = seg.phase;
-      } else if (Array.isArray(c.phases) && Number.isFinite(Number(c.birth_h))) {
-        let t = Number(c.birth_h);
-        for (const p of CC_PHASES) { const d = Number(c.phases[p]) || 0; if (tH >= t && tH <= t + d) { phase = p; break; } t += d; }
-      }
-      if (phase && counts[phase] !== undefined) counts[phase]++;
-    });
-    return counts;
-  }
-
   /* ---------------- Cell cycle section ---------------- */
   window.initCellCycleSection = function (slug, meta, opts) {
     opts = opts || {};
@@ -524,7 +446,7 @@
       if (rawSize) storedHeatSize = JSON.parse(rawSize);
     } catch (e) { /* ignore */ }
     const state = {
-      data: null, cells: [], subset: [], founder: 'all', cell: 'all', frameIdx: 0,
+      data: null, cells: [], subset: [], founder: 'all', cell: 'all',
       t0: null, t1: null, regionId: '', phasePlotType: 'violin', groups: [], stackData: null,
       heatWidth: (storedHeatSize && Number.isFinite(Number(storedHeatSize.w))) ? clamp(Number(storedHeatSize.w), 320, 2400) : null,
       heatHeight: (storedHeatSize && Number.isFinite(Number(storedHeatSize.h))) ? clamp(Number(storedHeatSize.h), 200, 2400) : null,
@@ -666,34 +588,14 @@
           ? ('All cells in selection (n=' + stackData.n_cells + ') · mean phase durations per cell over the ' + when + (tf.region_applied ? ' · region filter applied' : '') + '.')
           : 'No timed cells in this selection/timeframe.';
       }
-      // time slider / virtual PI histogram / heatmap
-      const frames = d.frames || [];
-      let maxT = 0;
-      frames.forEach(f => { maxT = Math.max(maxT, Number(f.time_h) || 0); });
-      const rawHeat = ccHeatRows(heatRowsForSubset(), frames);
+      // lineage-band phase heat map
+      const rawHeat = ccHeatRows(heatRowsForSubset(), []);
       const heatLineage = ccHeatLineageLayout(rawHeat.rows, state.cells);
       const heat = { rows: heatLineage.rows, maxT: rawHeat.maxT, totalUnits: heatLineage.totalUnits };
-      maxT = Math.max(maxT, heat.maxT, 0.1);
+      const maxT = Math.max(0.1, heat.maxT);
       state.maxT = maxT;
       state.heatRows = heat.rows;
       state.heatTotalUnits = heat.totalUnits || 1;
-      const slider = $('#ccTimeSlider');
-      if (slider) {
-        slider.max = String(Math.max(0, frames.length ? frames.length - 1 : 0));
-        if (state.frameIdx > Number(slider.max)) state.frameIdx = Number(slider.max);
-        if (state.frameIdx < 0) state.frameIdx = 0;
-        slider.value = String(state.frameIdx);
-        const tH = frames.length ? Number(frames[state.frameIdx].time_h) : 0;
-        const lbl = $('#ccTimeLabel'); if (lbl) lbl.textContent = frames.length ? ('t = ' + fmt(tH) + ' h') : 'no frames';
-        const counts = ccCountsAtTime(frames, subset, tH);
-        state.histCounts = counts; state.histTime = tH;
-        const total = CC_PHASES.reduce((s, p) => s + (Number(counts[p]) || 0), 0);
-        const histCanvas = $('#ccHistCanvas');
-        if (histCanvas) {
-          const setup = ccCanvasSetup(histCanvas, 300);
-          if (setup) ccDrawHist(setup.ctx, setup.W, setup.H, counts, total, frames.length ? ('t = ' + fmt(tH) + ' h') : '', { title: 'Virtual PI staining — cells in each phase' });
-        }
-      }
       const heatCanvas = $('#ccHeatCanvas');
       const heatWrap = $('#ccHeatWrap');
       if (heatWrap) heatWrap.style.width = state.heatWidth ? (Math.round(state.heatWidth) + 'px') : '100%';
@@ -748,8 +650,6 @@
         const fromEl = $('#ccTimeFrom'), toEl = $('#ccTimeTo');
         if (fromEl && !fromEl.value) fromEl.placeholder = '0';
         if (toEl && !toEl.value) toEl.placeholder = fmt(d.duration_h || 0) + ' (end)';
-        const frames = d.frames || [];
-        state.frameIdx = Math.max(0, frames.length - 1);
         renderAll();
       } catch (err) {
         state.loading = false;
@@ -764,10 +664,9 @@
     }
     setBodyMsg('Loading cell-cycle analysis from snapshot trajectories…', 'info');
     updateRegionOptions();
-    const fsel = $('#ccFounder'), csel = $('#ccCell'), slider = $('#ccTimeSlider');
+    const fsel = $('#ccFounder'), csel = $('#ccCell');
     if (fsel) fsel.addEventListener('change', () => { state.founder = fsel.value; state.cell = 'all'; if (csel) csel.value = 'all'; renderAll(); });
     if (csel) csel.addEventListener('change', () => { state.cell = csel.value; renderAll(); });
-    if (slider) slider.addEventListener('input', () => { state.frameIdx = parseInt(slider.value, 10) || 0; renderAll(); });
     const regionSel = $('#ccRegion');
     if (regionSel) regionSel.addEventListener('change', () => { state.regionId = regionSel.value || ''; loadData(); });
     const applyTfBtn = $('#ccApplyTimeframe');
@@ -889,15 +788,6 @@
           const data = state.stackData || ccStackData(state.subset);
           if (fmtOut === 'svg') return ccDownloadSvgText(ccStackSvg(data, title, 1000, 420), base);
           const c = ccOffscreen(1000, 420, (ctx, W, H) => ccDrawStack(ctx, W, H, data, { title }));
-          if (fmtOut === 'png') await ccDownloadPng(c, base); else await ccDownloadTiff(c, base);
-        } else if (what === 'hist') {
-          const frames = state.data.frames || [];
-          const tH = state.histTime !== undefined ? state.histTime : 0;
-          const counts = state.histCounts || ccCountsAtTime(frames, state.subset, tH);
-          const total = CC_PHASES.reduce((s, p) => s + (Number(counts[p]) || 0), 0);
-          const title = 'Virtual PI staining — cells in each phase (t=' + fmt(tH) + ' h)';
-          if (fmtOut === 'svg') return ccDownloadSvgText(ccHistSvg(counts, total, title, 760, 320), base);
-          const c = ccOffscreen(760, 320, (ctx, W, H) => ccDrawHist(ctx, W, H, counts, total, 't = ' + fmt(tH) + ' h', { title }));
           if (fmtOut === 'png') await ccDownloadPng(c, base); else await ccDownloadTiff(c, base);
         } else if (what === 'heat') {
           const rows = state.heatRows || [], maxT = state.maxT || 1;

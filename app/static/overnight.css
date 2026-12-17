@@ -1834,17 +1834,6 @@ details.aa-evidence[open] > summary { margin-bottom: 6px; }
 .cc-chart-card { padding: 12px 14px 14px; }
 .cc-chart-card .aa-head { margin-bottom: 4px; }
 .cc-chart-card canvas.main-chart { border-radius: var(--radius-sm); }
-.cc-slider-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 10px;
-  margin: 6px 0 4px;
-  font-size: 13px;
-  font-weight: 600;
-  color: #334155;
-}
-.cc-slider-row input[type="range"] { flex: 1 1 180px; min-width: 120px; }
 .cc-heat-card { margin-top: 16px; position: relative; }
 .cc-heat-resize-shell { width: 100%; max-width: 100%; overflow-x: auto; }
 .cc-heat-resize-wrap { position: relative; width: 100%; min-width: 320px; }
