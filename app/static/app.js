@@ -4940,7 +4940,7 @@ async function renderRun(app, slug) {
   app.innerHTML =
     '<p><a href="#/results">&larr; All results</a></p>' +
     '<div class="page-head"><h1 id="runTitle">Run</h1><p class="subtitle" id="runSlug"></p>' +
-      '<div class="btn-row" style="margin-top:8px"><a class="btn primary" id="recreateRunBtn" href="#/?recreate=' + enc(slug) + '">Start new simulation based on these results</a></div></div>' +
+      '<div class="btn-row" style="margin-top:8px"><a class="btn primary" id="recreateRunBtn" href="#/?recreate=' + enc(slug) + '">Start new simulation based on these results</a><button type="button" class="btn" id="runJumpCC">Cell-cycle phase line graphs</button></div></div>' +
     '<div id="runStatus" class="status-box" style="display:none"></div>' +
     '<section class="card"><h2>Metadata</h2><div id="metaTable"><p class="muted">Loading metadata…</p></div></section>' +
     '<section class="card"><h2>Time series</h2>' +
@@ -4959,27 +4959,7 @@ async function renderRun(app, slug) {
       '<canvas id="runInputChart" class="main-chart" width="980" height="300"></canvas>' +
       '<div id="runInputLegend" class="legend-row"></div>' +
       '<div id="runInputStatus" class="chart-note"></div></section>' +
-    '<section class="card hidden-section" id="autoAnalysesCard"><h2>Predefined analyses <span id="aaNote" class="muted" style="font-size:13px;font-weight:400"></span></h2>' +
-      '<div id="aaStatus" class="status-box" style="display:none"></div>' +
-      '<div id="aaBody" class="hidden-section"><div id="aaList" class="aa-list"></div>' +
-      '<div class="btn-row"><a class="btn" id="aaNotebookLink" href="/api/runs/' + enc(slug) + '/analysis_notebook.ipynb?include=analyses" download>Export analysis notebook (.ipynb)</a></div></div></section>' +
-    '<section class="card" id="lineageCard"><h2>Lineage tree</h2>' +
-      '<div class="toolbar"><label class="field"><span class="lbl">Founder lineage</span><select id="lineageFounder"><option value="all">All founders</option></select></label>' +
-      '<label class="field lineno-height-field" title="Plot height in pixels (or drag the handle in the bottom-right corner of the tree)"><span class="lbl">Tree height (px)</span><input type="number" id="lineageHeight" min="200" max="1600" step="20" value="460"></label>' +
-      '<label class="field cc-inline-field"><span class="lbl">Colour by</span><select id="lineageColourBy" title="Colour the lineage tree by generation or by drawn spatial region"><option value="generation">Generation</option></select></label>' +
-      '<label class="field cc-inline-field"><span class="lbl">Generation colours</span><select id="lineagePalette" class="gen-palette-select" title="Colour palette/gradient for generation colouring"></select></label>' +
-      '<button type="button" id="lineageResetView" class="small" title="Reset zoom and pan to show the full tree">Reset zoom</button>' +
-      '<button type="button" id="lineageExportCsv">Export data (CSV)</button>' +
-      '<span class="export-label">Export plot:</span>' +
-      '<button type="button" id="lineageExportPng">PNG</button><button type="button" id="lineageExportTiff">TIFF</button><button type="button" id="lineageExportSvg">SVG</button></div>' +
-      '<div id="lineageStatus" class="status-box" style="display:none"></div>' +
-      '<div id="lineageInfo" class="chart-note"></div>' +
-      '<div class="lineage-resize-wrap"><canvas id="lineageChart" class="main-chart lineage-chart" width="1100" height="460"></canvas>' +
-        '<div id="lineageResizeHandle" class="lineage-resize-handle" role="separator" aria-label="Drag to resize lineage tree height" title="Drag to resize height (double-click resets)"></div></div>' +
-      '<div id="lineageLegend" class="gradient-legend"><div class="gradient-bar"></div><div class="gradient-labels"><span id="lineageGenMin">generation min</span><span id="lineageGenMax">generation max</span></div></div>' +
-      '<div id="lineageRegionLegend" class="lineage-region-legend hidden-section"></div>' +
-    '</section>' +
-    '<section class="card hidden-section" id="cellCycleCard"><h2>Cell cycle analysis <span class="muted" style="font-size:13px;font-weight:400">phases by Get_CC_transitions switching points</span></h2>' +
+    '<section class="card hidden-section" id="cellCycleCard"><h2>Cell cycle analysis <span class="muted" style="font-size:13px;font-weight:400">phase line graphs, durations and heat map · phases by Get_CC_transitions switching points</span></h2>' +
       '<div id="ccStatus" class="status-box" style="display:none"></div>' +
       '<div id="ccBody" class="hidden-section">' +
         '<div class="toolbar cc-controls">' +
@@ -4994,7 +4974,7 @@ async function renderRun(app, slug) {
         '</div>' +
         '<div id="ccFilterNote" class="chart-note"></div>' +
         '<div id="ccSummaryTiles" class="cc-tiles"></div>' +
-        '<div class="card cc-chart-card" id="ccMarkerCard"><div class="aa-head"><h3>Cell-cycle marker trajectories — synchronised to cell birth (mean ± SD)</h3><div class="aa-actions">' +
+        '<div class="card cc-chart-card" id="ccMarkerCard"><div class="aa-head"><h3>Cell-cycle phase line graphs — marker trajectories synchronised to cell birth (mean ± SD)</h3><div class="aa-actions">' +
           '<label class="inline-check" style="padding-bottom:0"><input type="checkbox" id="ccMarkerSd" checked> ± SD bands</label>' +
           '<button type="button" class="small" data-cc-export="markers" data-fmt="csv">CSV</button>' +
           '<button type="button" class="small" data-cc-export="markers" data-fmt="png">PNG</button>' +
@@ -5035,7 +5015,7 @@ async function renderRun(app, slug) {
               '<div class="cc-panel"><div class="cc-panel-head"><h4 class="cc-panel-title">Mean phase split by group</h4></div><canvas id="ccCmpStackCanvas" class="main-chart" style="width:100%;height:380px"></canvas></div>' +
               '<div class="cc-panel"><div class="cc-panel-head"><h4 class="cc-panel-title" id="ccCmpPhaseTitle">Phase distribution by group</h4></div><canvas id="ccCmpPhaseCanvas" class="main-chart" style="width:100%;height:390px"></canvas></div>' +
             '</div>' +
-            '<div class="cc-panel span-all hidden-section" id="ccCmpMarkerPanel"><div class="cc-panel-head"><h4 class="cc-panel-title">Cell-cycle marker trajectories — overlay by group (mean ± SD)</h4><div class="cc-panel-tools">' +
+            '<div class="cc-panel span-all hidden-section" id="ccCmpMarkerPanel"><div class="cc-panel-head"><h4 class="cc-panel-title">Cell-cycle phase line graphs — overlay by group (mean ± SD)</h4><div class="cc-panel-tools">' +
               '<label class="inline-check"><input type="checkbox" id="ccCmpMarkerSd"> ± SD bands</label>' +
               '<button type="button" class="small" data-cc-cmp-marker-export="csv">CSV</button>' +
               '<button type="button" class="small" data-cc-cmp-marker-export="png">PNG</button>' +
@@ -5057,6 +5037,26 @@ async function renderRun(app, slug) {
           '</div></div><div id="ccHeatTip" class="cc-heat-tip" style="display:none"></div></div>' +
         '<p class="muted" style="font-size:12.5px">Phase colours: M (black), G1 (red), S (green), G2 (light green). Switching points are determined per cell from Cdh1/cycA/cycB/cycE/Mass trajectories following the Get_CC_transitions logic. Restrict the single-selection views above by entering a timeframe and/or choosing a region drawn on the spatial plot, or use the comparison card to compare multiple regions and time windows simultaneously.</p>' +
       '</div></section>' +
+    '<section class="card hidden-section" id="autoAnalysesCard"><h2>Predefined analyses <span id="aaNote" class="muted" style="font-size:13px;font-weight:400"></span></h2>' +
+      '<div id="aaStatus" class="status-box" style="display:none"></div>' +
+      '<div id="aaBody" class="hidden-section"><div id="aaList" class="aa-list"></div>' +
+      '<div class="btn-row"><a class="btn" id="aaNotebookLink" href="/api/runs/' + enc(slug) + '/analysis_notebook.ipynb?include=analyses" download>Export analysis notebook (.ipynb)</a></div></div></section>' +
+    '<section class="card" id="lineageCard"><h2>Lineage tree</h2>' +
+      '<div class="toolbar"><label class="field"><span class="lbl">Founder lineage</span><select id="lineageFounder"><option value="all">All founders</option></select></label>' +
+      '<label class="field lineno-height-field" title="Plot height in pixels (or drag the handle in the bottom-right corner of the tree)"><span class="lbl">Tree height (px)</span><input type="number" id="lineageHeight" min="200" max="1600" step="20" value="460"></label>' +
+      '<label class="field cc-inline-field"><span class="lbl">Colour by</span><select id="lineageColourBy" title="Colour the lineage tree by generation or by drawn spatial region"><option value="generation">Generation</option></select></label>' +
+      '<label class="field cc-inline-field"><span class="lbl">Generation colours</span><select id="lineagePalette" class="gen-palette-select" title="Colour palette/gradient for generation colouring"></select></label>' +
+      '<button type="button" id="lineageResetView" class="small" title="Reset zoom and pan to show the full tree">Reset zoom</button>' +
+      '<button type="button" id="lineageExportCsv">Export data (CSV)</button>' +
+      '<span class="export-label">Export plot:</span>' +
+      '<button type="button" id="lineageExportPng">PNG</button><button type="button" id="lineageExportTiff">TIFF</button><button type="button" id="lineageExportSvg">SVG</button></div>' +
+      '<div id="lineageStatus" class="status-box" style="display:none"></div>' +
+      '<div id="lineageInfo" class="chart-note"></div>' +
+      '<div class="lineage-resize-wrap"><canvas id="lineageChart" class="main-chart lineage-chart" width="1100" height="460"></canvas>' +
+        '<div id="lineageResizeHandle" class="lineage-resize-handle" role="separator" aria-label="Drag to resize lineage tree height" title="Drag to resize height (double-click resets)"></div></div>' +
+      '<div id="lineageLegend" class="gradient-legend"><div class="gradient-bar"></div><div class="gradient-labels"><span id="lineageGenMin">generation min</span><span id="lineageGenMax">generation max</span></div></div>' +
+      '<div id="lineageRegionLegend" class="lineage-region-legend hidden-section"></div>' +
+    '</section>' +
     '<section class="card" id="snapCard"><h2>Snapshots</h2><div id="snapStatus" class="status-box" style="display:none"></div>' +
       '<div id="snapBody" class="hidden-section">' +
         '<div class="player-controls">' +
@@ -5135,6 +5135,13 @@ async function renderRun(app, slug) {
     '<section class="card"><h2>Downloads</h2><div id="downloadsWrap"><p class="muted">Loading…</p></div></section>';
 
   $('#runSlug').textContent = slug;
+  const runJumpCC = $('#runJumpCC');
+  if (runJumpCC) runJumpCC.addEventListener('click', () => {
+    const markerEl = document.querySelector('#ccMarkerCard');
+    const cardEl = document.querySelector('#cellCycleCard');
+    const target = (markerEl && markerEl.offsetParent !== null) ? markerEl : cardEl;
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
   const statusEl = $('#runStatus');
   let meta = null;
   try {
@@ -7212,6 +7219,7 @@ async function renderCompare(app, query) {
         '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpLog"> Log scale (y)</label>' +
         '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpNorm"> Per 100 founders</label>' +
         '<label class="inline-check" style="padding-bottom:8px" title="Overlay treatment start times as dashed vertical lines"><input type="checkbox" id="cmpTreatLine"> Treatment start</label>' +
+        '<button type="button" id="cmpJumpCC">Cell-cycle phase line graphs</button>' +
         '<button type="button" id="cmpShare">Copy share link</button>' +
         '<button type="button" id="cmpExportCsv">Export data (CSV)</button>' +
         '<span class="export-label">Export plot:</span>' +
@@ -7225,6 +7233,31 @@ async function renderCompare(app, query) {
       '</div>' +
       '<div class="chart-note">Move the mouse over the chart to read values at the nearest time. Click a legend entry to show or hide a curve.</div>' +
       '<div id="cmpReadout" class="readout-box cmp-readout">Hover over the chart to see values.</div>' +
+    '</section>' +
+    '<section class="card hidden-section" id="cmpCellCycleCard"><h2>Cell cycle comparison <span class="muted" style="font-size:13px;font-weight:400">phase line graphs and durations by Get_CC_transitions switching points</span></h2>' +
+      '<div class="toolbar cc-controls">' +
+        '<div class="field cc-timeframe-field"><span class="lbl">Timeframe (h)</span><div class="cc-time-inputs"><input type="number" id="cmpCCTimeFrom" step="any" placeholder="start" aria-label="Compare cell-cycle timeframe start"><span>–</span><input type="number" id="cmpCCTimeTo" step="any" placeholder="end" aria-label="Compare cell-cycle timeframe end"></div></div>' +
+        '<button type="button" class="small" id="cmpCCApply">Apply</button>' +
+        '<label class="field cc-inline-field"><span class="lbl">Total cycle plot</span><select id="cmpCCPlotType"><option value="violin" selected>Violin plots</option><option value="box">Box plots</option></select></label>' +
+        '<button type="button" class="small" id="cmpCCExportCsv">Export data (CSV)</button>' +
+      '</div>' +
+      '<div id="cmpCCStatus" class="status-box" style="display:none"></div>' +
+      '<div id="cmpCCBody" class="hidden-section">' +
+        '<div id="cmpCCSummary"></div>' +
+        '<div class="cc-grid">' +
+          '<div class="card cc-chart-card"><div class="aa-head"><h3>Phase split by run</h3></div><canvas id="cmpCCStackCanvas" class="main-chart" style="width:100%;height:360px"></canvas></div>' +
+          '<div class="card cc-chart-card"><div class="aa-head"><h3>Total cell-cycle time by run</h3></div><canvas id="cmpCCPhaseCanvas" class="main-chart" style="width:100%;height:390px"></canvas></div>' +
+        '</div>' +
+        '<div class="card cc-chart-card" id="cmpCCMarkerCard"><div class="aa-head"><h3>Cell-cycle phase line graphs — marker trajectories overlaid by run (mean ± SD)</h3><div class="aa-actions">' +
+          '<label class="inline-check" style="padding-bottom:0"><input type="checkbox" id="cmpCCMarkerSd"> ± SD bands</label>' +
+          '<button type="button" class="small" data-cmp-marker-export="csv">CSV</button>' +
+          '<button type="button" class="small" data-cmp-marker-export="png">PNG</button>' +
+          '<button type="button" class="small" data-cmp-marker-export="tiff">TIFF</button>' +
+          '<button type="button" class="small" data-cmp-marker-export="svg">SVG</button></div></div>' +
+          '<canvas id="cmpCCMarkerCanvas" class="main-chart" style="width:100%;height:430px"></canvas>' +
+          '<div id="cmpCCMarkerLegend" class="legend-row"></div><div id="cmpCCMarkerNote" class="chart-note"></div></div>' +
+        '<div id="cmpCCNote" class="chart-note"></div>' +
+      '</div>' +
     '</section>' +
     '<section class="card" id="cmpLineageCard"><h2>Lineage tree</h2>' +
       '<div class="toolbar"><label class="field"><span class="lbl">Run</span><select id="cmpLineageRun"><option value="">No runs plotted</option></select></label>' +
@@ -7240,33 +7273,15 @@ async function renderCompare(app, query) {
       '<div class="lineage-resize-wrap"><canvas id="cmpLineageChart" class="main-chart lineage-chart" width="1100" height="460"></canvas>' +
         '<div id="cmpLineageResizeHandle" class="lineage-resize-handle" role="separator" aria-label="Drag to resize lineage tree height" title="Drag to resize height (double-click resets)"></div></div>' +
       '<div id="cmpLineageLegend" class="gradient-legend"><div class="gradient-bar"></div><div class="gradient-labels"><span id="cmpLineageGenMin">generation min</span><span id="cmpLineageGenMax">generation max</span></div></div>' +
-    '</section>' +
-    '<section class="card hidden-section" id="cmpCellCycleCard"><h2>Cell cycle comparison <span class="muted" style="font-size:13px;font-weight:400">phase durations by Get_CC_transitions switching points</span></h2>' +
-      '<div class="toolbar cc-controls">' +
-        '<div class="field cc-timeframe-field"><span class="lbl">Timeframe (h)</span><div class="cc-time-inputs"><input type="number" id="cmpCCTimeFrom" step="any" placeholder="start" aria-label="Compare cell-cycle timeframe start"><span>–</span><input type="number" id="cmpCCTimeTo" step="any" placeholder="end" aria-label="Compare cell-cycle timeframe end"></div></div>' +
-        '<button type="button" class="small" id="cmpCCApply">Apply</button>' +
-        '<label class="field cc-inline-field"><span class="lbl">Total cycle plot</span><select id="cmpCCPlotType"><option value="violin" selected>Violin plots</option><option value="box">Box plots</option></select></label>' +
-        '<button type="button" class="small" id="cmpCCExportCsv">Export data (CSV)</button>' +
-      '</div>' +
-      '<div id="cmpCCStatus" class="status-box" style="display:none"></div>' +
-      '<div id="cmpCCBody" class="hidden-section">' +
-        '<div id="cmpCCSummary"></div>' +
-        '<div class="cc-grid">' +
-          '<div class="card cc-chart-card"><div class="aa-head"><h3>Phase split by run</h3></div><canvas id="cmpCCStackCanvas" class="main-chart" style="width:100%;height:360px"></canvas></div>' +
-          '<div class="card cc-chart-card"><div class="aa-head"><h3>Total cell-cycle time by run</h3></div><canvas id="cmpCCPhaseCanvas" class="main-chart" style="width:100%;height:390px"></canvas></div>' +
-        '</div>' +
-        '<div class="card cc-chart-card" id="cmpCCMarkerCard"><div class="aa-head"><h3>Cell-cycle marker trajectories — overlay by run (mean ± SD)</h3><div class="aa-actions">' +
-          '<label class="inline-check" style="padding-bottom:0"><input type="checkbox" id="cmpCCMarkerSd"> ± SD bands</label>' +
-          '<button type="button" class="small" data-cmp-marker-export="csv">CSV</button>' +
-          '<button type="button" class="small" data-cmp-marker-export="png">PNG</button>' +
-          '<button type="button" class="small" data-cmp-marker-export="tiff">TIFF</button>' +
-          '<button type="button" class="small" data-cmp-marker-export="svg">SVG</button></div></div>' +
-          '<canvas id="cmpCCMarkerCanvas" class="main-chart" style="width:100%;height:430px"></canvas>' +
-          '<div id="cmpCCMarkerLegend" class="legend-row"></div><div id="cmpCCMarkerNote" class="chart-note"></div></div>' +
-        '<div id="cmpCCNote" class="chart-note"></div>' +
-      '</div>' +
     '</section>';
 
+  const cmpJumpCCBtn = $('#cmpJumpCC');
+  if (cmpJumpCCBtn) cmpJumpCCBtn.addEventListener('click', () => {
+    const markerEl = document.querySelector('#cmpCCMarkerCard');
+    const cardEl = document.querySelector('#cmpCellCycleCard');
+    const target = (markerEl && markerEl.offsetParent !== null) ? markerEl : cardEl;
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
   const statusEl = $('#cmpStatus');
   const readoutEl = $('#cmpReadout');
   const canvasEl = $('#cmpChart');
