@@ -363,6 +363,53 @@ def tail_file(path, nbytes=262144):
         return ""
 
 
+def _conditions_from_spec(spec, job_id):
+    """Normalise single- or multi-condition job specs into a list of condition dicts."""
+    raw = spec.get("conditions")
+    if isinstance(raw, list) and raw:
+        out = []
+        for i, c in enumerate(raw):
+            if not isinstance(c, dict):
+                c = {}
+            name = str(c.get("name") or ("Condition %d" % (i + 1))).strip() or ("Condition %d" % (i + 1))
+            curves = c.get("curves") if isinstance(c.get("curves"), dict) else {}
+            treatment = c.get("treatment") if isinstance(c.get("treatment"), dict) else {}
+            mutations = c.get("mutations") if isinstance(c.get("mutations"), list) else []
+            out.append({"name": name, "curves": curves, "treatment": treatment, "mutations": mutations})
+        return out, bool(len(out) > 1)
+    cond_name = str(spec.get("condition_name") or "").strip()
+    if not cond_name:
+        cond_name = "Condition 1"
+    return [{
+        "name": cond_name,
+        "curves": spec.get("curves") if isinstance(spec.get("curves"), dict) else {},
+        "treatment": spec.get("treatment") if isinstance(spec.get("treatment"), dict) else {},
+        "mutations": spec.get("mutations") if isinstance(spec.get("mutations"), list) else [],
+    }], False
+
+
+def _single_condition_spec(spec, index):
+    """Return a single-condition job spec derived from a multi-condition job spec."""
+    if not isinstance(spec, dict):
+        return spec
+    conds = spec.get("conditions")
+    if not isinstance(conds, list) or not conds:
+        return spec
+    try:
+        cond = conds[int(index)]
+    except (IndexError, TypeError, ValueError):
+        cond = {}
+    if not isinstance(cond, dict):
+        cond = {}
+    out = dict(spec)
+    out["curves"] = cond.get("curves") if isinstance(cond.get("curves"), dict) else {}
+    out["treatment"] = cond.get("treatment") if isinstance(cond.get("treatment"), dict) else {}
+    out["mutations"] = cond.get("mutations") if isinstance(cond.get("mutations"), list) else []
+    out["condition_name"] = str(cond.get("name") or ("Condition %d" % (int(index) + 1)))
+    out.pop("conditions", None)
+    return out
+
+
 def run_job(job_id):
     status = read_status(job_id)
     if not status:
@@ -373,9 +420,16 @@ def run_job(job_id):
     os.makedirs(outdir, exist_ok=True)
     logpath = os.path.join(jobdir, "job.log")
     cores = status["resources"]["cores"]
+    conditions, multi = _conditions_from_spec(spec, job_id)
+    n_conditions = len(conditions)
     status["status"] = "running"
-    status["progress"] = {"stage": "setup", "fraction": None, "eta_seconds": None,
+    status["progress"] = {"stage": "setup", "fraction": 0.0 if multi else None, "eta_seconds": None,
                           "elapsed_seconds": 0, "detail": "starting…"}
+    if multi:
+        status["condition_results"] = [
+            {"index": i, "name": c["name"], "slug": None, "status": "pending"} for i, c in enumerate(conditions)
+        ]
+        status["result_slugs"] = []
     write_status(job_id, status)
     t_start = time.time()
     env = dict(os.environ, JULIA_NUM_THREADS=str(cores))
@@ -396,157 +450,219 @@ def run_job(job_id):
             env["BCELL_CALLBACKS_FILE"] = _cbk_path
             if "switch" in (_model_manifest.get("callbacks") or {}):
                 env["SPATIAL_RB_CONTINUOUS"] = "1"  # custom Rb switch needs the continuous-callback path
-    if spec.get("mode") == "spatial":
-        cfg_path = build_spatial_config(spec, jobdir, job_id, outdir, signal_parameters=_signal_parameters)
-        cmd = [JULIA_BIN, f"--project={JULIA_DIR}", os.path.join(JULIA_DIR, "src", "spatial.jl"), cfg_path]
-        expected_steps = float(spec.get("duration_h", 72))
-    else:
-        bulk_cfg = {
-            "name": spec.get("name", job_id), "n_founders": int(spec.get("n_founders", 100)),
-            "divCV": float(spec.get("divCV", 0.072)), "duration_h": float(spec.get("duration_h", 144)),
-            "seed": int(spec.get("seed", 123)), "screen": True, "max_gens": 12,
-            "curves": spec.get("curves", {}), "treatment": spec.get("treatment", {}),
-        }
-        if spec.get("store_all_species"):
-            bulk_cfg["store_all_species"] = True
-        elif spec.get("store_species"):
-            bulk_cfg["store_species"] = [str(s) for s in spec["store_species"]]
-        if spec.get("mutations"):
-            bulk_cfg["mutations"] = [[str(p), float(m)] for p, m in spec["mutations"]]
-        if _model_manifest:
-            bulk_cfg["model_modules_dir"] = _model_dir
-            bulk_cfg["model_modules"] = list(_model_manifest.get("modules", []))
-            bulk_cfg["model_linking"] = _model_manifest.get("linking", "linking2023")
-            if _signal_parameters:
-                bulk_cfg["signal_parameters"] = _signal_parameters
-        cfg_path = os.path.join(jobdir, "bulk_config.json")
-        with open(cfg_path, "w") as f:
-            json.dump(bulk_cfg, f, indent=1)
-        cmd = [JULIA_BIN, f"--project={JULIA_DIR}", os.path.join(JULIA_DIR, "tools", "run_bulk.jl"), cfg_path, outdir]
-        expected_steps = float(spec.get("duration_h", 144))
-    log_tail = ""
-    with open(logpath, "w") as logf:
-        proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=JULIA_DIR,
-                                env=env, start_new_session=True)
-        first_obs = None
-        last_disk_check = 0.0
-        total_hint = None
-        while True:
-            rc = proc.poll()
-            now = time.time()
-            elapsed = int(now - t_start)
-            status["progress"]["elapsed_seconds"] = elapsed
-            # --- progress from outputs ---
-            done_steps = None
-            stage = status["progress"]["stage"]
-            log_tail = tail_file(logpath)
-            if spec.get("mode") == "spatial":
-                rundirs = sorted(glob.glob(os.path.join(outdir, f"job-{job_id}_*")))
-                summ = None
-                for rd in rundirs:
-                    sp = os.path.join(rd, "summary.csv")
-                    if os.path.isfile(sp):
-                        summ = sp
-                if summ:
+
+    imported_slugs = []
+    base_name = str(spec.get("name") or "").strip() or (("Multi-condition run") if multi else job_id)
+    for ci, cond in enumerate(conditions):
+        cond_name = cond["name"]
+        cond_spec = _single_condition_spec(dict(spec, conditions=conditions), ci) if multi else dict(spec)
+        if not multi:
+            cond_spec["curves"] = cond["curves"]
+            cond_spec["treatment"] = cond["treatment"]
+            cond_spec["mutations"] = cond["mutations"]
+            cond_spec["condition_name"] = cond_name
+        cond_outdir = os.path.join(outdir, "condition-%d" % (ci + 1)) if multi else outdir
+        os.makedirs(cond_outdir, exist_ok=True)
+        cond_logpath = os.path.join(jobdir, "job-condition-%d.log" % (ci + 1)) if multi else logpath
+        if multi:
+            status["condition_results"][ci]["status"] = "running"
+            status["progress"] = {
+                "stage": "setup",
+                "fraction": float(ci) / n_conditions,
+                "eta_seconds": None,
+                "elapsed_seconds": int(time.time() - t_start),
+                "detail": "condition %d/%d: %s — starting…" % (ci + 1, n_conditions, cond_name),
+            }
+            write_status(job_id, status)
+        if spec.get("mode") == "spatial":
+            cfg_path = build_spatial_config(cond_spec, jobdir, job_id, cond_outdir, signal_parameters=_signal_parameters)
+            cmd = [JULIA_BIN, f"--project={JULIA_DIR}", os.path.join(JULIA_DIR, "src", "spatial.jl"), cfg_path]
+            expected_steps = float(cond_spec.get("duration_h", 72))
+        else:
+            bulk_cfg = {
+                "name": (base_name + (" — " + cond_name if multi else "")),
+                "n_founders": int(cond_spec.get("n_founders", 100)),
+                "divCV": float(cond_spec.get("divCV", 0.072)),
+                "duration_h": float(cond_spec.get("duration_h", 144)),
+                "seed": int(cond_spec.get("seed", 123)), "screen": True, "max_gens": 12,
+                "curves": cond_spec.get("curves", {}),
+                "treatment": cond_spec.get("treatment", {}),
+            }
+            if cond_spec.get("store_all_species"):
+                bulk_cfg["store_all_species"] = True
+            elif cond_spec.get("store_species"):
+                bulk_cfg["store_species"] = [str(x) for x in cond_spec["store_species"]]
+            if cond_spec.get("mutations"):
+                bulk_cfg["mutations"] = [[str(p), float(m)] for p, m in cond_spec["mutations"]]
+            if _model_manifest:
+                bulk_cfg["model_modules_dir"] = _model_dir
+                bulk_cfg["model_modules"] = list(_model_manifest.get("modules", []))
+                bulk_cfg["model_linking"] = _model_manifest.get("linking", "linking2023")
+                if _signal_parameters:
+                    bulk_cfg["signal_parameters"] = _signal_parameters
+            cfg_path = os.path.join(jobdir, "bulk_config.json")
+            with open(cfg_path, "w") as f:
+                json.dump(bulk_cfg, f, indent=1)
+            cmd = [JULIA_BIN, f"--project={JULIA_DIR}", os.path.join(JULIA_DIR, "tools", "run_bulk.jl"), cfg_path, cond_outdir]
+            expected_steps = float(cond_spec.get("duration_h", 144))
+        log_tail = ""
+        with open(cond_logpath, "w") as logf:
+            proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=JULIA_DIR,
+                                    env=env, start_new_session=True)
+            last_disk_check = 0.0
+            total_hint = None
+            while True:
+                rc = proc.poll()
+                now = time.time()
+                elapsed = int(now - t_start)
+                status["progress"]["elapsed_seconds"] = elapsed
+                done_steps = None
+                stage = status["progress"]["stage"]
+                log_tail = tail_file(cond_logpath)
+                if spec.get("mode") == "spatial":
+                    rundirs = sorted(glob.glob(os.path.join(cond_outdir, "job-%s_*" % job_id)))
+                    summ = None
+                    for rd in rundirs:
+                        sp = os.path.join(rd, "summary.csv")
+                        if os.path.isfile(sp):
+                            summ = sp
+                    if summ:
+                        try:
+                            with open(summ) as fh:
+                                done_steps = max(0, sum(1 for _ in fh) - 1)
+                        except OSError:
+                            pass
+                        stage = "running"
+                    elif "screen:" in log_tail or "SCREEN" in log_tail:
+                        stage = "screening"
+                    elif "seeded tumour" in log_tail:
+                        stage = "running"
+                else:
+                    mm = re.findall(r"(?i)step\s+(\d+)\s*/\s*(\d+)", log_tail)
+                    if mm:
+                        done_steps = int(mm[-1][0]); total_hint = int(mm[-1][1]); stage = "running"
+                    elif "SCREEN" in log_tail:
+                        stage = "screening"
+                    if total_hint:
+                        expected_steps = total_hint
+                local_frac = 0.0
+                if done_steps is not None and expected_steps:
+                    local_frac = min(done_steps / expected_steps, 0.99 if rc is None else 1.0)
+                    overall_frac = (ci + local_frac) / n_conditions if multi else local_frac
+                    status["progress"]["fraction"] = overall_frac
+                    if overall_frac > 0.02:
+                        status["progress"]["eta_seconds"] = int(max(0, elapsed * (1.0 - overall_frac) / overall_frac))
+                    status["progress"]["stage"] = stage
+                if multi:
+                    status["progress"]["detail"] = "condition %d/%d: %s%s" % (
+                        ci + 1, n_conditions, cond_name,
+                        (" — " + stage) if stage else "")
+                rss = process_rss_gb(proc.pid) if rc is None else None
+                if rss is not None:
+                    status["resources"]["rss_gb"] = round(rss, 3)
+                if now - last_disk_check > 15:
+                    last_disk_check = now
                     try:
-                        with open(summ) as fh:
-                            done_steps = max(0, sum(1 for _ in fh) - 1)
+                        dgb = dir_size_bytes(jobdir) / 1024 ** 3
+                        status["resources"]["disk_gb"] = round(dgb, 3)
+                        if dgb > JOB_DISK_LIMIT_GB and rc is None:
+                            status["error"] = "disk limit exceeded (%.1f GiB > %s GiB); job terminated" % (dgb, JOB_DISK_LIMIT_GB)
+                            _terminate(proc)
+                            rc = proc.wait()
+                            break
                     except OSError:
                         pass
-                    stage = "running"
-                elif "screen:" in log_tail or "SCREEN" in log_tail:
-                    stage = "screening"
-                elif "seeded tumour" in log_tail:
-                    stage = "running"
-            else:
-                m = re.findall(r"(?i)step\s+(\d+)\s*/\s*(\d+)", log_tail)
-                if m:
-                    done_steps = int(m[-1][0]); total_hint = int(m[-1][1]); stage = "running"
-                elif "SCREEN" in log_tail:
-                    stage = "screening"
-                if total_hint:
-                    expected_steps = total_hint
-            if done_steps is not None and expected_steps:
-                frac = min(done_steps / expected_steps, 0.99 if rc is None else 1.0)
-                status["progress"]["fraction"] = frac
-                if first_obs is None and done_steps > 0:
-                    first_obs = (now, done_steps)
-                if first_obs and now > first_obs[0] + 5 and done_steps > first_obs[1]:
-                    rate = (done_steps - first_obs[1]) / (now - first_obs[0])
-                    if rate > 0:
-                        status["progress"]["eta_seconds"] = int(max(0, (expected_steps - done_steps) / rate))
-                status["progress"]["stage"] = stage
-            # --- resources / guardrails ---
-            rss = process_rss_gb(proc.pid) if rc is None else None
-            if rss is not None:
-                status["resources"]["rss_gb"] = round(rss, 3)
-            if now - last_disk_check > 15:
-                last_disk_check = now
-                try:
-                    dgb = dir_size_bytes(jobdir) / 1024 ** 3
-                    status["resources"]["disk_gb"] = round(dgb, 3)
-                    if dgb > JOB_DISK_LIMIT_GB and rc is None:
-                        status["error"] = f"disk limit exceeded ({dgb:.1f} GiB > {JOB_DISK_LIMIT_GB} GiB); job terminated"
-                        _terminate(proc)
-                        rc = proc.wait()
-                        break
-                except OSError:
-                    pass
-            if rss is not None and rss > MEM_LIMIT_GB and rc is None:
-                status["error"] = f"memory limit exceeded ({rss:.1f} GiB > {MEM_LIMIT_GB} GiB); job terminated"
-                _terminate(proc)
-                rc = proc.wait()
-                break
+                if rss is not None and rss > MEM_LIMIT_GB and rc is None:
+                    status["error"] = "memory limit exceeded (%.1f GiB > %s GiB); job terminated" % (rss, MEM_LIMIT_GB)
+                    _terminate(proc)
+                    rc = proc.wait()
+                    break
+                write_status(job_id, status)
+                if rc is not None:
+                    break
+                time.sleep(5)
+        status["progress"]["elapsed_seconds"] = int(time.time() - t_start)
+        if status.get("error"):
+            status["status"] = "failed"
+            status["progress"]["stage"] = "failed"
+            status["progress"]["detail"] = status["error"]
+            if multi and "condition_results" in status:
+                status["condition_results"][ci]["status"] = "failed"
             write_status(job_id, status)
-            if rc is not None:
-                break
-            time.sleep(5)
-    status["progress"]["elapsed_seconds"] = int(time.time() - t_start)
-    if status.get("error"):
-        status["status"] = "failed"
-        status["progress"]["stage"] = "failed"
-        status["progress"]["detail"] = status["error"]
-        write_status(job_id, status)
-        return
-    if rc != 0:
-        status["status"] = "failed"
-        status["progress"]["stage"] = "failed"
-        status["progress"]["detail"] = f"process exited with code {rc}"
-        status["error"] = status["progress"]["detail"]
-        status["log_tail"] = tail_file(logpath, 20000)
-        write_status(job_id, status)
-        return
-    # --- import result ---
-    status["progress"]["stage"] = "importing"
-    status["progress"]["fraction"] = 1.0
-    write_status(job_id, status)
-    try:
-        slug = f"job-{job_id}"
-        meta_extra = {
-            "title": spec.get("name") or slug,
-            "treatment": (spec.get("treatment") or {}).get("name", "none"),
-            "treatment_start_h": float((spec.get("treatment") or {}).get("start_h", 0)),
-            "n_founders": int(spec.get("n_founders", 0)) or None,
-            "duration_h": float(spec.get("duration_h", 0)) or None,
-        }
-        if spec.get("mode") == "spatial":
-            rundirs = sorted(glob.glob(os.path.join(outdir, f"job-{job_id}_*")),
-                             key=os.path.getmtime)
-            rd = rundirs[-1] if rundirs else None
-            res = importer_mod.import_spatial_run_dir(rd, screened=True, slug_override=slug,
-                                                      meta_extra=meta_extra) if rd else None
+            return
+        if rc != 0:
+            status["status"] = "failed"
+            status["progress"]["stage"] = "failed"
+            fail_msg = "process exited with code %s" % rc
+            if multi:
+                fail_msg = "condition %s: %s" % (cond_name, fail_msg)
+            status["progress"]["detail"] = fail_msg
+            status["error"] = fail_msg
+            if multi and "condition_results" in status:
+                status["condition_results"][ci]["status"] = "failed"
+            status["log_tail"] = tail_file(cond_logpath, 20000)
+            write_status(job_id, status)
+            return
+        # --- import result for this condition ---
+        status["progress"]["stage"] = "importing"
+        if multi:
+            status["progress"]["fraction"] = float(ci + 1) / n_conditions
+            status["progress"]["detail"] = "condition %d/%d: %s — importing result…" % (ci + 1, n_conditions, cond_name)
         else:
-            res = importer_mod.import_bulk_outdir(outdir, meta_extra, slug)
-        importer_mod.build_index()
-        status["result_slug"] = res
-        status["status"] = "done"
-        status["progress"]["stage"] = "done"
-        status["progress"]["detail"] = "complete"
-    except Exception as e:  # noqa: BLE001
-        status["status"] = "failed"
-        status["progress"]["stage"] = "failed"
-        status["error"] = f"import failed: {e}"
-    status["log_tail"] = tail_file(logpath, 20000)
+            status["progress"]["fraction"] = 1.0
+        write_status(job_id, status)
+        try:
+            slug = ("job-%s-c%d" % (job_id, ci + 1)) if multi else ("job-%s" % job_id)
+            meta_extra = {
+                "title": ((base_name + " — " + cond_name) if multi else (spec.get("name") or slug)),
+                "treatment": (cond_spec.get("treatment") or {}).get("name", "none"),
+                "treatment_start_h": float((cond_spec.get("treatment") or {}).get("start_h", 0) or 0),
+                "n_founders": int(cond_spec.get("n_founders", 0)) or None,
+                "duration_h": float(cond_spec.get("duration_h", 0)) or None,
+                "condition_name": cond_name,
+                "job_id": job_id,
+                "condition_index": ci,
+            }
+            if multi:
+                meta_extra["condition"] = cond_name
+                meta_extra["run_group"] = job_id
+                meta_extra["group_title"] = base_name
+            if spec.get("mode") == "spatial":
+                rundirs = sorted(glob.glob(os.path.join(cond_outdir, "job-%s_*" % job_id)), key=os.path.getmtime)
+                rd = rundirs[-1] if rundirs else None
+                res = importer_mod.import_spatial_run_dir(rd, screened=True, slug_override=slug,
+                                                          meta_extra=meta_extra) if rd else None
+            else:
+                res = importer_mod.import_bulk_outdir(cond_outdir, meta_extra, slug)
+            if not res:
+                raise RuntimeError("no imported output produced")
+            importer_mod.build_index()
+            imported_slugs.append(res)
+            if multi:
+                status["result_slugs"] = list(imported_slugs)
+                status["condition_results"][ci]["slug"] = res
+                status["condition_results"][ci]["status"] = "done"
+            status["result_slug"] = imported_slugs[0]
+            status["log_tail"] = tail_file(cond_logpath, 20000)
+            write_status(job_id, status)
+        except Exception as e:  # noqa: BLE001
+            status["status"] = "failed"
+            status["progress"]["stage"] = "failed"
+            fail_msg = "import failed: %s" % e
+            if multi:
+                fail_msg = "condition %s: %s" % (cond_name, fail_msg)
+                status["condition_results"][ci]["status"] = "failed"
+            status["error"] = fail_msg
+            write_status(job_id, status)
+            return
+
+    status["status"] = "done"
+    status["progress"]["stage"] = "done"
+    status["progress"]["fraction"] = 1.0
+    status["progress"]["detail"] = ("all %d conditions complete" % n_conditions) if multi else "complete"
+    status["result_slugs"] = list(imported_slugs)
+    if imported_slugs:
+        status["result_slug"] = imported_slugs[0]
     status["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     write_status(job_id, status)
 
@@ -2212,12 +2328,23 @@ def _load_job_spec(slug):
         jids = os.listdir(JOBS_DIR)
     except OSError:
         jids = []
+    def _spec_for_slug(st, slug, jid):
+        spec = st.get("spec")
+        crs = st.get("condition_results")
+        if isinstance(crs, list):
+            for cr in crs:
+                if isinstance(cr, dict) and cr.get("slug") == slug:
+                    return _single_condition_spec(spec, cr.get("index", 0))
+        return spec
     for jid in jids:
         st = read_status(jid)
         if not st:
             continue
-        if st.get("result_slug") == slug or slug == "job-" + jid:
-            return st.get("spec"), jid
+        if st.get("result_slug") == slug or slug == "job-" + jid or slug in (st.get("result_slugs") or []):
+            return _spec_for_slug(st, slug, jid), jid
+        crs = st.get("condition_results")
+        if isinstance(crs, list) and any(isinstance(cr, dict) and cr.get("slug") == slug for cr in crs):
+            return _spec_for_slug(st, slug, jid), jid
     src = ""
     try:
         mp = os.path.join(RESULTS_DIR, slug, "metadata.json")
@@ -2229,7 +2356,7 @@ def _load_job_spec(slug):
     if m:
         st = read_status(m.group(1))
         if st:
-            return st.get("spec"), m.group(1)
+            return _spec_for_slug(st, slug, m.group(1)), m.group(1)
     return None, None
 
 

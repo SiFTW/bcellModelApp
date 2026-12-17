@@ -2458,7 +2458,7 @@ async function renderHome(app, query) {
         '</div>' +
       '</div></section>' +
 
-    '<section class="card"><h2>Run parameters</h2><div class="grid-form">' +
+    '<section class="card"><h2>Run parameters <span class="muted" style="font-size:13px;font-weight:400">shared by all conditions</span></h2><div class="grid-form">' +
       '<label class="field"><span class="lbl">Job name</span><input type="text" id="jobName" placeholder="Optional name for this run"></label>' +
       '<div class="field"><span class="lbl">Mode</span><div class="radio-group">' +
         '<label><input type="radio" name="mode" value="bulk" checked> Bulk</label>' +
@@ -2474,7 +2474,7 @@ async function renderHome(app, query) {
         '<span class="field-hint">Server enforces a hard cap and leaves cores free for other users.</span></label>' +
     '</div></section>' +
 
-    '<section class="card" id="speciesSection"><h2>Species storage</h2>' +
+    '<section class="card" id="speciesSection"><h2>Species storage <span class="muted" style="font-size:13px;font-weight:400">shared by all conditions</span></h2>' +
       '<label class="inline-check"><input type="checkbox" id="storeAllSpecies"> Store all 282 species</label>' +
       '<p class="muted" style="font-size:12.5px;margin-top:6px">Only stored species can be plotted/coloured later; storing all species makes larger files.</p>' +
       '<div id="speciesStorageWrap">' +
@@ -2483,21 +2483,32 @@ async function renderHome(app, query) {
         '<div id="speciesList" class="species-checklist"><p class="muted">Loading species…</p></div>' +
       '</div></section>' +
 
-    '<section class="card"><h2>Signalling curves</h2>' +
-      '<p class="muted">Each curve has SS and TC sub-curves. Pick a preset or edit points (time in minutes, value). Defaults: TLR = none, BCR = none, NIK = baseline.</p>' +
-      '<div id="curveEditors"></div></section>' +
-
-    '<section class="card"><h2>Treatment</h2><div class="grid-form">' +
-      '<label class="field"><span class="lbl">Treatment preset</span><select id="treatmentPreset"><option value="">None / custom targets</option></select></label>' +
-      '<label class="field"><span class="lbl">Name</span><input type="text" id="treatName" placeholder="Treatment name"></label>' +
-      '<label class="field"><span class="lbl">Start (start_h, hours)</span><input type="number" id="treatStart" value="0" step="any"></label>' +
-    '</div><h3>Targets</h3><div id="treatmentTargets"></div>' +
-      '<div class="btn-row"><button type="button" id="addTargetBtn">+ Add target</button></div></section>' +
-
-    '<section class="card" id="mutationsCard"><h2>Mutations</h2>' +
-      '<p class="muted">Mutations multiply individual parameters from the start of the run (applied after founder screening, independent of treatment timing).</p>' +
-      '<div id="mutationRows"></div>' +
-      '<div class="btn-row"><button type="button" id="addMutation">+ Add mutation</button></div></section>' +
+    '<section class="card" id="conditionsCard"><h2>Conditions <span class="muted" style="font-size:13px;font-weight:400">signalling curves, treatments and mutations are defined per condition; model, run parameters and species storage are shared</span></h2>' +
+      '<div id="conditionTabs" class="condition-tabs" role="tablist" aria-label="Simulation conditions"></div>' +
+      '<div class="condition-panel" id="conditionPanel" role="tabpanel">' +
+        '<label class="field condition-name-field"><span class="lbl">Condition name</span><input type="text" id="conditionName" value="Condition 1" placeholder="e.g. control / rchop" aria-label="Condition name"></label>' +
+        '<div class="condition-subsection" id="conditionCurvesSection">' +
+          '<h3>Signalling curves</h3>' +
+          '<p class="muted">Each curve has SS and TC sub-curves. Pick a preset or edit points (time in minutes, value). Defaults: TLR = none, BCR = none, NIK = baseline.</p>' +
+          '<div id="curveEditors"></div>' +
+        '</div>' +
+        '<div class="condition-subsection" id="conditionTreatmentSection">' +
+          '<h3>Treatment</h3>' +
+          '<div class="grid-form">' +
+            '<label class="field"><span class="lbl">Treatment preset</span><select id="treatmentPreset"><option value="">None / custom targets</option></select></label>' +
+            '<label class="field"><span class="lbl">Name</span><input type="text" id="treatName" placeholder="Treatment name"></label>' +
+            '<label class="field"><span class="lbl">Start (start_h, hours)</span><input type="number" id="treatStart" value="0" step="any"></label>' +
+          '</div><h4>Targets</h4><div id="treatmentTargets"></div>' +
+          '<div class="btn-row"><button type="button" id="addTargetBtn">+ Add target</button></div>' +
+        '</div>' +
+        '<div class="condition-subsection" id="mutationsCard">' +
+          '<h3>Mutations</h3>' +
+          '<p class="muted">Mutations multiply individual parameters from the start of the run (applied after founder screening, independent of treatment timing).</p>' +
+          '<div id="mutationRows"></div>' +
+          '<div class="btn-row"><button type="button" id="addMutation">+ Add mutation</button></div>' +
+        '</div>' +
+      '</div>' +
+    '</section>' +
 
     '<section class="card hidden-section" id="spatialSection"><h2>Spatial arrangement</h2>' +
       '<div class="radio-group" style="margin-bottom:12px">' +
@@ -3239,6 +3250,218 @@ async function renderHome(app, query) {
   const addMutationBtn = $('#addMutation');
   if (addMutationBtn) addMutationBtn.addEventListener('click', () => addMutationRow('', 1));
 
+  /* --- condition tabs: model/parameters/species shared; curves, treatment and mutations per condition --- */
+  const conditionState = {
+    conditions: [{ id: 1, name: 'Condition 1', curves: null, treatment: null, mutations: null }],
+    activeId: 1,
+    seq: 1
+  };
+  function activeCondition() {
+    return conditionState.conditions.find(c => c.id === conditionState.activeId) || conditionState.conditions[0] || null;
+  }
+  function copyJsonValue(x) {
+    if (x === null || x === undefined) return x;
+    try { return JSON.parse(JSON.stringify(x)); } catch (e) { return x; }
+  }
+  function collectConditionCurves() {
+    const out = {};
+    builderCurveOrder.forEach(c => {
+      const ss = editors[c + ':SS'], tc = editors[c + ':TC'];
+      if (!ss || !tc) return;
+      const entry = {};
+      [['SS', ss], ['TC', tc]].forEach(pair => {
+        const ed = pair[1];
+        entry[pair[0]] = {
+          points: deepCopyPoints(ed.points || [[0, 0]]),
+          preset: ed.presetSel ? String(ed.presetSel.value || '') : '',
+          imported: !!ed._importedPointsSet
+        };
+      });
+      out[c] = entry;
+    });
+    return out;
+  }
+  function collectConditionTreatment() {
+    const presetSel = $('#treatmentPreset');
+    const targets = $$('#treatmentTargets .target-row').map(row => {
+      const inp = $('.param-input', row);
+      const p = inp ? String(inp.value || '').trim() : '';
+      const multEl = $('.param-mult', row);
+      return p ? [p, num(multEl ? multEl.value : 1, 1)] : null;
+    }).filter(Boolean);
+    return {
+      preset: presetSel ? String(presetSel.value || '') : '',
+      name: $('#treatName') ? String($('#treatName').value || '').trim() : '',
+      start_h: num(($('#treatStart') || {}).value, 0),
+      targets: targets
+    };
+  }
+  function collectConditionMutations() {
+    return $$('#mutationRows .mutation-row').map(row => {
+      const inp = $('.param-input', row) || $('.mutation-param', row);
+      const p = inp ? String(inp.value || '').trim() : '';
+      const multEl = $('.mutation-mult', row) || $('input[type="number"]', row);
+      return p ? [p, num(multEl ? multEl.value : 1, 1)] : null;
+    }).filter(Boolean);
+  }
+  function snapshotActiveCondition() {
+    const cond = activeCondition();
+    if (!cond) return;
+    const nameEl = $('#conditionName');
+    if (nameEl) {
+      const nm = String(nameEl.value || '').trim();
+      cond.name = nm || ('Condition ' + (conditionState.conditions.indexOf(cond) + 1));
+    }
+    cond.curves = collectConditionCurves();
+    cond.treatment = collectConditionTreatment();
+    cond.mutations = collectConditionMutations();
+  }
+  function renderConditionTabs() {
+    const host = $('#conditionTabs');
+    if (!host) return;
+    host.innerHTML = '';
+    conditionState.conditions.forEach((cond, idx) => {
+      const tab = document.createElement('div');
+      tab.className = 'condition-tab' + (cond.id === conditionState.activeId ? ' active' : '');
+      tab.setAttribute('role', 'presentation');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'condition-tab-label';
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', cond.id === conditionState.activeId ? 'true' : 'false');
+      btn.textContent = String(cond.name || ('Condition ' + (idx + 1)));
+      btn.title = 'Switch to ' + String(cond.name || ('Condition ' + (idx + 1)));
+      btn.addEventListener('click', () => selectCondition(cond.id));
+      tab.appendChild(btn);
+      if (conditionState.conditions.length > 1) {
+        const x = document.createElement('button');
+        x.type = 'button';
+        x.className = 'condition-tab-close';
+        x.textContent = '×';
+        x.title = 'Remove condition';
+        x.setAttribute('aria-label', 'Remove ' + String(cond.name || ('Condition ' + (idx + 1))));
+        x.addEventListener('click', e => { e.stopPropagation(); removeCondition(cond.id); });
+        tab.appendChild(x);
+      }
+      host.appendChild(tab);
+    });
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.id = 'addConditionTab';
+    add.className = 'condition-tab-add';
+    add.textContent = '+ Add condition';
+    add.title = 'Add another condition (copies the current condition settings; shared model/parameters/species stay the same)';
+    add.addEventListener('click', addCondition);
+    host.appendChild(add);
+  }
+  function loadConditionToDom(cond) {
+    if (!cond) return;
+    const nameEl = $('#conditionName');
+    if (nameEl) nameEl.value = String(cond.name || '');
+    const curves = cond.curves && typeof cond.curves === 'object' ? cond.curves : {};
+    builderCurveOrder.slice().forEach(c => removeBuilderCurve(c));
+    const names = Object.keys(curves);
+    ['TLR', 'BCR', 'NIK'].forEach(c => { if (names.indexOf(c) === -1) names.push(c); });
+    names.forEach(c => addBuilderCurve(c));
+    names.forEach(c => {
+      const entry = curves[c] || {};
+      ['SS', 'TC'].forEach(ph => {
+        const ed = editors[c + ':' + ph];
+        if (!ed) return;
+        const saved = entry[ph] || {};
+        const pts = Array.isArray(saved.points) && saved.points.length ? deepCopyPoints(saved.points) : [[0, 0], [100000, 0]];
+        if (saved.imported) {
+          setImportedEditorPoints(ed, pts);
+        } else {
+          ed._importedPointsSet = false;
+          if (ed.presetSel) {
+            if (saved.preset && !Array.from(ed.presetSel.options).some(o => o.value === saved.preset)) {
+              const opt = document.createElement('option');
+              opt.value = saved.preset;
+              opt.textContent = saved.preset;
+              ed.presetSel.appendChild(opt);
+            }
+            const opts = Array.from(ed.presetSel.options);
+            const val = saved.preset || (opts[0] ? opts[0].value : '');
+            if (opts.some(o => o.value === val)) ed.presetSel.value = val;
+          }
+          setEditorPoints(ed, pts);
+        }
+      });
+    });
+    const trt = cond.treatment && typeof cond.treatment === 'object' ? cond.treatment : {};
+    const presetSel = $('#treatmentPreset');
+    if (presetSel) {
+      const want = String(trt.preset || '');
+      presetSel.value = Array.from(presetSel.options).some(o => o.value === want) ? want : '';
+    }
+    if ($('#treatName')) $('#treatName').value = trt.name || '';
+    if ($('#treatStart')) $('#treatStart').value = (trt.start_h !== undefined && trt.start_h !== null) ? trt.start_h : 0;
+    const trtHost = $('#treatmentTargets');
+    if (trtHost) {
+      trtHost.innerHTML = '';
+      const targets = Array.isArray(trt.targets) ? trt.targets : [];
+      targets.forEach(t => { if (Array.isArray(t) && t[0]) addTreatmentRow(resolveParamTargetName(String(t[0])), num(t[1], 1)); });
+      if (!$$('.target-row', trtHost).length) addTreatmentRow('', 1);
+    }
+    const mutHost = $('#mutationRows');
+    if (mutHost) {
+      mutHost.innerHTML = '';
+      (Array.isArray(cond.mutations) ? cond.mutations : []).forEach(m => { if (Array.isArray(m) && m[0]) addMutationRow(String(m[0]), num(m[1], 1)); });
+    }
+    refreshParamAutocompleteContexts();
+    renderConditionTabs();
+  }
+  function selectCondition(id) {
+    if (id === conditionState.activeId) return;
+    if (!conditionState.conditions.some(c => c.id === id)) return;
+    snapshotActiveCondition();
+    conditionState.activeId = id;
+    loadConditionToDom(activeCondition());
+  }
+  function addCondition() {
+    snapshotActiveCondition();
+    const base = activeCondition();
+    conditionState.seq += 1;
+    let name = 'Condition ' + conditionState.seq;
+    let tries = 0;
+    while (conditionState.conditions.some(c => c.name === name) && tries < 100) {
+      conditionState.seq += 1;
+      name = 'Condition ' + conditionState.seq;
+      tries++;
+    }
+    const copy = base
+      ? copyJsonValue({ curves: base.curves || {}, treatment: base.treatment || {}, mutations: base.mutations || [] })
+      : { curves: {}, treatment: {}, mutations: [] };
+    copy.id = conditionState.seq;
+    copy.name = name;
+    conditionState.conditions.push(copy);
+    conditionState.activeId = copy.id;
+    loadConditionToDom(copy);
+  }
+  function removeCondition(id) {
+    if (conditionState.conditions.length <= 1) return;
+    const idx = conditionState.conditions.findIndex(c => c.id === id);
+    if (idx === -1) return;
+    const wasActive = conditionState.conditions[idx].id === conditionState.activeId;
+    conditionState.conditions.splice(idx, 1);
+    if (wasActive) {
+      const next = conditionState.conditions[Math.min(idx, conditionState.conditions.length - 1)];
+      conditionState.activeId = next.id;
+      loadConditionToDom(next);
+    } else {
+      renderConditionTabs();
+    }
+  }
+  const conditionNameInput = $('#conditionName');
+  if (conditionNameInput) conditionNameInput.addEventListener('input', () => {
+    const cond = activeCondition();
+    if (!cond) return;
+    cond.name = String(conditionNameInput.value || '').trim() || cond.name;
+    renderConditionTabs();
+  });
+  renderConditionTabs();
+
   /* --- notebook-sheet model import --- */
   const importState = { analysis: null, content: '', notebookName: '', resolvedModelId: null, applied: false, busy: false, autoJobName: '', uncombined: null, fileMode: 'modules', analyses: [] };
   const importPanel = $('#importModelPanel');
@@ -3423,6 +3646,15 @@ async function renderHome(app, query) {
         added++;
       });
       if (!added) addMutationRow('', 1);
+    }
+    if (cond && cond.name) {
+      const activeCond = activeCondition();
+      if (activeCond) {
+        activeCond.name = String(cond.name);
+        const cnEl = $('#conditionName');
+        if (cnEl) cnEl.value = activeCond.name;
+        renderConditionTabs();
+      }
     }
     importState.applied = true;
   }
@@ -4130,26 +4362,17 @@ async function renderHome(app, query) {
       if ($('#divCVSel').value === 'custom') { divCV = num($('#divCVCustom').value); if (!Number.isFinite(divCV)) throw new Error('Custom divCV must be a number.'); }
       else divCV = num($('#divCVSel').value, 0);
 
-      const curves = {};
-      builderCurveOrder.forEach(c => {
-        if (editors[c + ':SS'] && editors[c + ':TC']) {
-          curves[c] = { SS: cleanPoints(editors[c + ':SS'].points), TC: cleanPoints(editors[c + ':TC'].points) };
-        }
-      });
-
-      const targets = $$('.target-row').map(row => {
-        const inp = $('.param-input', row);
-        const p = inp ? String(inp.value || '').trim() : '';
-        const multEl = $('.param-mult', row);
-        return p ? [p, num(multEl ? multEl.value : 1, 1)] : null;
-      }).filter(Boolean);
-
-      const mutations = $$('.mutation-row').map(row => {
-        const inp = $('.param-input', row) || $('.mutation-param', row);
-        const p = inp ? String(inp.value || '').trim() : '';
-        const multEl = $('.mutation-mult', row) || $('input[type="number"]', row);
-        return p ? [p, num(multEl ? multEl.value : 1, 1)] : null;
-      }).filter(Boolean);
+      snapshotActiveCondition();
+      const conditionPayload = conditionState.conditions.map((c, i) => ({
+        name: String(c.name || ('Condition ' + (i + 1))).trim() || ('Condition ' + (i + 1)),
+        curves: copyJsonValue(c.curves || {}),
+        treatment: copyJsonValue(c.treatment || {}),
+        mutations: copyJsonValue(c.mutations || [])
+      }));
+      const firstCond = conditionPayload[0];
+      const curves = firstCond ? firstCond.curves : {};
+      const mutations = firstCond ? firstCond.mutations : [];
+      const targets = firstCond && firstCond.treatment ? (firstCond.treatment.targets || []) : [];
       const modelSel = $('#modelSelect');
       const modelId = modelSel && modelSel.value ? modelSel.value : 'tf7-combined';
 
@@ -4172,16 +4395,18 @@ async function renderHome(app, query) {
         seed: parseInt($('#seed').value, 10) || 0,
         cores,
         curves,
-        treatment: { name: $('#treatName').value.trim(), start_h: num($('#treatStart').value, 0), targets },
-        arrangement
+        treatment: firstCond && firstCond.treatment ? { name: firstCond.treatment.name || '', start_h: firstCond.treatment.start_h || 0, targets } : { name: '', start_h: 0, targets: [] },
+        arrangement,
+        condition_name: firstCond ? firstCond.name : 'Condition 1'
       };
+      if (conditionPayload.length > 1) payload.conditions = conditionPayload;
       if (importState.analyses && importState.analyses.length && importState.resolvedModelId === modelId) {
         payload.sheet_analyses = importState.analyses;
       }
       if ($('#storeAllSpecies') && $('#storeAllSpecies').checked) payload.store_all_species = true;
       else payload.store_species = allSpecies.length ? allSpecies.filter(n => selectedSpecies.has(n)) : Array.from(selectedSpecies);
       btn.disabled = true;
-      setStatus(statusEl, 'Submitting job…', 'info');
+      setStatus(statusEl, 'Submitting job' + (conditionPayload.length > 1 ? ' with ' + conditionPayload.length + ' conditions' : '') + '…', 'info');
       const data = await fetchJSON('/api/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       const id = data && (data.id !== undefined ? data.id : data.job_id);
       if (id === undefined || id === null || id === '') throw new Error('Server accepted the job but returned no id: ' + JSON.stringify(data));
@@ -6568,7 +6793,30 @@ function cmpBuildSets(results) {
       timing: def.start === 0 ? 'throughout' : 'delayed'
     });
   });
-  return bulkSets.concat(spatialSets);
+  const conditionSets = [];
+  const byConditionGroup = new Map();
+  all.forEach(m => {
+    if (!m) return;
+    const gid = String(m.run_group || '').trim();
+    if (!gid) return;
+    if (!byConditionGroup.has(gid)) byConditionGroup.set(gid, []);
+    byConditionGroup.get(gid).push(m);
+  });
+  byConditionGroup.forEach((membersRaw, gid) => {
+    if (!membersRaw || membersRaw.length < 2) return;
+    const members = membersRaw.slice().sort(cmpCompareRuns);
+    const base = String(members[0].group_title || members[0].job_id || gid);
+    const id = 'conditions:' + gid;
+    conditionSets.push({
+      id, type: 'conditions', kind: members[0].kind || '', members,
+      slugs: members.map(m => String(m.slug || '')).filter(Boolean),
+      label: 'Conditions · ' + base, shortLabel: base, titleLabel: base,
+      screened: members.length > 0 && members.every(cmpIsScreened),
+      divCV: cmpModeDivCV(members), timing: null, altIds: []
+    });
+  });
+  conditionSets.sort((a, b) => (a.label < b.label ? -1 : (a.label > b.label ? 1 : 0)));
+  return conditionSets.concat(bulkSets, spatialSets);
 }
 async function renderCompare(app, query) {
   const q = query || new URLSearchParams();
@@ -6807,6 +7055,8 @@ async function renderCompare(app, query) {
           suffix = ' (screened)';
         }
         title = 'Cell number — all conditions' + suffix;
+      } else if (set && set.type === 'conditions') {
+        title = 'Cell number — conditions · ' + (set.shortLabel || set.label || (n + ' runs'));
       } else {
         title = 'Cell number — selected runs (' + n + ')';
       }
@@ -7671,6 +7921,19 @@ async function renderJob(app, id) {
       $('#jobNameSub').textContent = job.name || '';
       $('#jobLog').textContent = (job.log_tail !== null && job.log_tail !== undefined && job.log_tail !== '') ? String(job.log_tail) : '(no log output yet)';
       $('#jobProgress').innerHTML = progressBlockHTML(job.progress, job.resources, job.status);
+      const condResults = Array.isArray(job.condition_results) ? job.condition_results : [];
+      const resultSlugs = (Array.isArray(job.result_slugs) && job.result_slugs.length) ? job.result_slugs : (job.result_slug ? [job.result_slug] : []);
+      let resultCell = '—';
+      if (resultSlugs.length > 1 || condResults.length > 1) {
+        resultCell = '<ul class="job-result-list">' + condResults.map(cr => {
+          const nm = esc(cr.name || ('Condition ' + ((cr.index !== undefined ? cr.index : 0) + 1)));
+          const st = esc(cr.status || '');
+          if (cr.slug) return '<li>' + nm + ': <a href="#/run/' + enc(cr.slug) + '">' + esc(cr.slug) + '</a> <span class="muted">(' + st + ')</span></li>';
+          return '<li>' + nm + ' <span class="muted">(' + (st || 'pending') + ')</span></li>';
+        }).join('') + '</ul>';
+      } else if (resultSlugs.length === 1) {
+        resultCell = '<a href="#/run/' + enc(resultSlugs[0]) + '">' + esc(resultSlugs[0]) + '</a>';
+      }
       $('#jobMeta').innerHTML = metaTableHTML([
         ['ID', esc(job.id !== undefined ? job.id : id)],
         ['Name', esc(job.name || '—')],
@@ -7679,11 +7942,19 @@ async function renderJob(app, id) {
         ['Created', esc(job.created || '—')],
         ['Queue position', esc(job.queue_position !== null && job.queue_position !== undefined ? job.queue_position : (job.progress && job.progress.queue_position !== null && job.progress.queue_position !== undefined ? job.progress.queue_position : ''))],
         ['Cores', esc(job.resources && job.resources.cores !== null && job.resources.cores !== undefined ? job.resources.cores : '')],
-        ['Result', job.result_slug ? '<a href="#/run/' + enc(job.result_slug) + '">' + esc(job.result_slug) + '</a>' : '—']
+        ['Results', resultCell]
       ]);
-      $('#jobResultLink').innerHTML = job.result_slug
-        ? '<a class="btn primary" href="#/run/' + enc(job.result_slug) + '">View result</a>'
-        : '';
+      let resultLinks = '';
+      if (condResults.length > 1) {
+        resultLinks = condResults.map(cr => cr.slug
+          ? '<a class="btn" href="#/run/' + enc(cr.slug) + '">View ' + esc(cr.name || cr.slug) + '</a>'
+          : '').join('');
+        const slugs = condResults.map(cr => cr.slug).filter(Boolean);
+        if (slugs.length > 1) resultLinks += '<a class="btn primary" href="#/compare?runs=' + enc(slugs.join(',')) + '">Compare conditions</a>';
+      } else if (resultSlugs.length === 1) {
+        resultLinks = '<a class="btn primary" href="#/run/' + enc(resultSlugs[0]) + '">View result</a>';
+      }
+      $('#jobResultLink').innerHTML = resultLinks;
       const active = isActiveJob(job);
       if (active && refreshTimer === null) {
         refreshTimer = trackTimer(setInterval(loadJob, 3000));

@@ -245,6 +245,10 @@ def import_bulk_outdir(outdir, meta_extra, slug):
         "screened": meta_extra.get("screened", True), "has_snapshots": False,
         "series_vars": _series_vars(series), "created": _mtime_iso(outdir),
     }
+    if meta_extra:
+        meta.update({k: v for k, v in meta_extra.items() if k not in ("kind", "source", "created", "series_vars", "has_snapshots", "screened")})
+        meta["kind"] = "bulk"
+        meta["source"] = outdir
     _write_metadata(slug, meta)
     return slug
 
