@@ -7,6 +7,7 @@ const enc = encodeURIComponent;
 const PALETTE = ['#24507a', '#1b7a6e', '#b7791f', '#8e44ad', '#c0392b', '#2e86ab', '#e67e22', '#16a085', '#7d3c98', '#922b21', '#2980b9', '#27ae60'];
 const TYPE_COLORS = {
   tumour: '#c0392b', tumor: '#c0392b', tfh: '#24507a', fdc: '#1b7a6e',
+  'cd40 feeder': '#0e7490', 'cd40-feeder': '#0e7490', 'cd40l feeder': '#0e7490', feeder: '#0e7490',
   macrophage: '#b7791f', fibroblast: '#8e44ad', endothelial: '#2e86ab',
   'b cell': '#24507a', 't cell': '#16a085', stromal: '#7f8c8d'
 };
@@ -4566,6 +4567,14 @@ async function renderHome(app, query) {
   $('#arrPreset').addEventListener('change', e => {
     const a = (cacheArrangements || []).find(x => x && x.name === e.target.value);
     $('#arrPresetDesc').textContent = a ? ([a.dim ? a.dim + 'D' : '', a.description || '', Array.isArray(a.points) ? a.points.length + ' points' : ''].filter(Boolean).join(' — ')) : '';
+    const zSlider = $('#presetZSlider');
+    if (zSlider) {
+      const hasDefaultZ = a && a.default_z !== undefined && a.default_z !== null && Number.isFinite(Number(a.default_z));
+      const zVal = hasDefaultZ ? Number(a.default_z) : 0;
+      zSlider.value = String(zVal);
+      const zLabel = $('#presetZVal');
+      if (zLabel) zLabel.textContent = String(zVal) + ' µm';
+    }
     drawSpatial();
     scheduleBuilderFieldFetch();
   });
@@ -4618,9 +4627,13 @@ async function renderHome(app, query) {
       const mode = currentMode();
       let arrangement;
       if (mode === 'spatial') {
-        arrangement = currentArrKind() === 'custom'
-          ? { kind: 'custom', dim: currentDim(), points: customPoints.map(p => [p[0], p[1], p[2], p[3]]) }
-          : { kind: 'preset', preset: $('#arrPreset').value || '' };
+        if (currentArrKind() === 'custom') {
+          arrangement = { kind: 'custom', dim: currentDim(), points: customPoints.map(p => [p[0], p[1], p[2], p[3]]) };
+        } else {
+          const presetName = $('#arrPreset').value || '';
+          const presetMeta = (cacheArrangements || []).find(x => x && x.name === presetName);
+          arrangement = { kind: 'preset', preset: presetName, dim: (presetMeta && Number(presetMeta.dim)) ? Number(presetMeta.dim) : 2 };
+        }
       } else arrangement = { kind: 'preset', preset: '' };
 
       const payload = {
@@ -4813,7 +4826,9 @@ async function renderHome(app, query) {
   if (results[3].status === 'fulfilled') {
     cacheArrangements = Array.isArray(results[3].value) ? results[3].value : [];
     const sel = $('#arrPreset');
-    sel.innerHTML = cacheArrangements.map(a => '<option value="' + esc(a.name) + '">' + esc(a.name) + '</option>').join('');
+    sel.innerHTML = cacheArrangements.map(a => '<option value="' + esc(a.name) + '">' + esc(a.label || a.name) + '</option>').join('');
+    const defArr = cacheArrangements.find(a => a && a.default) || cacheArrangements[0];
+    if (defArr) sel.value = defArr.name;
     if (cacheArrangements.length) sel.dispatchEvent(new Event('change'));
     const types = deriveStromalTypes(cacheArrangements);
     $('#stromalType').innerHTML = types.map(t => '<option value="' + esc(t) + '">' + esc(t) + '</option>').join('');

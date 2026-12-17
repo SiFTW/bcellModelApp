@@ -99,6 +99,15 @@ TREATMENT_PRESETS = [
     {"name": "nikinh_ven", "start_h": 0, "targets": [["k1_bcl2Exp-linking", 0.1]], "bcr_scale": 1.0, "nik_scale": 0.05, "hazard_h": 0.0, "div_suppress": 0.0},
 ]
 BUILTIN_TREATMENTS = {t["name"] for t in TREATMENT_PRESETS}
+DEFAULT_SPATIAL_PRESET = "cd40_feeder_well3d"
+ARRANGEMENT_META = {
+    "cd40_feeder_well3d": {
+        "label": "CD40 feeder layer + suspension tumour cells (3D)",
+        "description": "Default 3D well-bottom co-culture: CD40 feeder monolayer (CD40L source) at z ≈ -258 µm with suspension tumour cells layered ~24-33 µm above it, inside the CD40 contact-signalling range.",
+        "default": True,
+        "default_z": -240.0,
+    },
+}
 
 
 def clamp_cores(requested):
@@ -459,8 +468,17 @@ def build_spatial_config(spec, jobdir, job_id, outdir, signal_parameters=None):
     curves = _normalize_curves_map(spec.get("curves", {}))
     def pts(sig, phase):
         return (curves.get(sig) or {}).get(phase) or []
-    dim = int(spec.get("arrangement", {}).get("dim", 2)) if spec.get("mode") == "spatial" else 2
-    arr = spec.get("arrangement", {})
+    arr = spec.get("arrangement", {}) if isinstance(spec.get("arrangement", {}), dict) else {}
+    preset_for_dim = str(arr.get("preset") or DEFAULT_SPATIAL_PRESET)
+    if spec.get("mode") == "spatial":
+        if arr.get("dim") is not None and str(arr.get("dim")).strip() != "":
+            dim = int(arr.get("dim"))
+        elif arr.get("kind") != "custom" and ("3d" in preset_for_dim.lower() or "organoid" in preset_for_dim.lower()):
+            dim = 3
+        else:
+            dim = 2
+    else:
+        dim = 2
     cfg = {
         "runname": f"job-{job_id}",
         "outdir": outdir,
@@ -516,8 +534,9 @@ def build_spatial_config(spec, jobdir, job_id, outdir, signal_parameters=None):
                 w.writerow([x, y, z, typ])
         cfg["template_csv"] = tpath
         cfg["archetype"] = "dispersed"
-    elif arr.get("preset"):
-        tfile = os.path.join(JULIA_DIR, "templates", arr["preset"] + ".csv")
+    else:
+        preset_name = str(arr.get("preset") or DEFAULT_SPATIAL_PRESET)
+        tfile = os.path.join(JULIA_DIR, "templates", preset_name + ".csv")
         if os.path.isfile(tfile):
             cfg["template_csv"] = tfile
         cfg["archetype"] = "dispersed"
@@ -3175,7 +3194,7 @@ def generate_repro_zip(slug):
             if _tcfg:
                 cands.append(str(_tcfg))
                 _preset = _cfg_regex_value(cfg_text, "preset")
-                if _preset and _preset in ("dispersed3d", "dispersed_slice2d", "excluded3d", "excluded_slice2d", "follicle_slice2d", "organoid3d"):
+                if _preset and _preset in ("cd40_feeder_well3d", "dispersed3d", "dispersed_slice2d", "excluded3d", "excluded_slice2d", "follicle_slice2d", "organoid3d"):
                     cands.append(os.path.join(JULIA_DIR, "templates", _preset + ".csv"))
             # fallback: infer template name from run name (e.g. follicle2d -> follicle_slice2d)
             _rn = str(_cfg_regex_value(cfg_text, "runname") or "")
@@ -4261,6 +4280,19 @@ def _field_grid(sources, amp, lam_eff, cutoff, xs, ys, z):
     return grid
 
 
+STROMAL_SIGNAL_TYPE_ALIASES = {
+    "cd40 feeder": "Tfh",
+    "cd40-feeder": "Tfh",
+    "cd40l feeder": "Tfh",
+    "feeder": "Tfh",
+}
+
+
+def _signal_stromal_type(typ):
+    s = str(typ or "").strip()
+    return STROMAL_SIGNAL_TYPE_ALIASES.get(s.lower(), s)
+
+
 def compute_fields(points, signals, z, density, dim=2, domain_um=600.0, res=61, pitch=11.0):
     """points: [[x,y,z,type]...]; returns dict with grids per signal contribution + combined dose."""
     import math as _m
@@ -4272,7 +4304,8 @@ def compute_fields(points, signals, z, density, dim=2, domain_um=600.0, res=61, 
     density = max(float(density or 0.0), 1e-12)
     by_type = {}
     for p in points:
-        by_type.setdefault(str(p[3]), []).append((float(p[0]), float(p[1]), float(p[2]) if len(p) > 2 else 0.0))
+        typ = _signal_stromal_type(p[3])
+        by_type.setdefault(typ, []).append((float(p[0]), float(p[1]), float(p[2]) if len(p) > 2 else 0.0))
     fields = {}
     surv = [[1.0] * res for _ in range(res)]
     lam_eff_map = {}
@@ -4285,7 +4318,7 @@ def compute_fields(points, signals, z, density, dim=2, domain_um=600.0, res=61, 
         lam_eff = lam0 if contact else lam0 * _m.sqrt(rho_ref / density)
         cutoff = 2.5 * lam0 if contact else 3.0 * lam_eff
         lam_eff_map[sig["name"]] = lam_eff
-        raw = _field_grid(by_type.get(str(sig["source"]), []), amp, lam_eff, cutoff, xs, ys, float(z))
+        raw = _field_grid(by_type.get(_signal_stromal_type(sig["source"]), []), amp, lam_eff, cutoff, xs, ys, float(z))
         contrib = [[min(1.0, max(0.0, w * (v / (1.0 + v)))) for v in row] for row in raw]
         fields[sig["name"]] = [[round(v, 4) for v in row] for row in contrib]
         for iy in range(res):
@@ -6125,17 +6158,25 @@ def arrangements():
     tdir = os.path.join(JULIA_DIR, "templates")
     if not os.path.isdir(tdir):
         return out
-    for fn in sorted(os.listdir(tdir)):
-        if not fn.endswith(".csv"):
-            continue
+    files = sorted(fn for fn in os.listdir(tdir) if fn.endswith(".csv"))
+    files.sort(key=lambda fn: (0 if fn[:-4] == DEFAULT_SPATIAL_PRESET else 1, fn))
+    for fn in files:
         name = fn[:-4]
         pts = []
         with open(os.path.join(tdir, fn), newline="") as f:
             for row in csv.DictReader(f):
                 pts.append([float(row["x_um"]), float(row["y_um"]), float(row.get("z_um") or 0), row["type"]])
         dim = 3 if ("3d" in name or "organoid" in name) else 2
-        out.append({"name": name, "dim": dim, "description": f"Template {name} ({len(pts)} cells)",
-                    "points": pts})
+        meta = ARRANGEMENT_META.get(name, {})
+        item = {"name": name, "dim": dim,
+                "label": meta.get("label") or name,
+                "description": meta.get("description") or f"Template {name} ({len(pts)} cells)",
+                "points": pts}
+        if meta.get("default"):
+            item["default"] = True
+        if meta.get("default_z") is not None:
+            item["default_z"] = float(meta["default_z"])
+        out.append(item)
     return out
 
 

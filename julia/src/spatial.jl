@@ -168,6 +168,14 @@ struct Stromal
     id::Int; typ::String; pos::Vector{Float64}
 end
 
+# Feeder-layer label used in arrangement templates maps to the model's CD40L source
+# ("Tfh") for signal-field lookup; the original label is kept for snapshots/metadata.
+const STROMAL_SIGNAL_ALIASES = Dict(
+    "cd40 feeder" => "Tfh", "cd40-feeder" => "Tfh",
+    "cd40l feeder" => "Tfh", "feeder" => "Tfh",
+)
+canonical_stromal_type(typ) = get(STROMAL_SIGNAL_ALIASES, lowercase(strip(String(typ))), strip(String(typ)))
+
 # ---------------- seeding ----------------
 function hex_lattice_points(rng, centre, radius, pitch, dim)
     pts = Vector{Float64}[]
@@ -748,7 +756,11 @@ else
 end
 const NEXT_ID = Threads.Atomic{Int}(start_nextid)
 stromal_by_type = Dict{String,Vector{Stromal}}()
-for s in stromal; push!(get!(stromal_by_type, s.typ, Stromal[]), s); end
+for s in stromal
+    push!(get!(stromal_by_type, s.typ, Stromal[]), s)
+    ctyp = canonical_stromal_type(s.typ)
+    ctyp != s.typ && push!(get!(stromal_by_type, ctyp, Stromal[]), s)
+end
 const FDC_LIST = get(stromal_by_type, "FDC", Stromal[])
 
 tlr_global = TLR_NAME == "CpG" ? CpGFunc : zeroFunc
