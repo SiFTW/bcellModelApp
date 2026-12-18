@@ -15,14 +15,14 @@
       html: `
         <p>This portal runs modular multiscale models in <strong>bulk</strong> (well-mixed population) or <strong>spatial</strong> (agent-based 2D/3D) mode. The default model is the TF7 combined B-cell lymphoma model. Results, inputs, cell counts, concentration trajectories and spatial snapshots are stored in the server's results registry.</p>
         <table class="help-doc-table"><thead><tr><th>Control / area</th><th>What it does</th></tr></thead><tbody>
-          <tr><td>New run</td><td>Opens the simulation builder: model, run parameters, stored species, per-condition signalling curves/treatment/mutations, spatial arrangement and submission.</td></tr>
-          <tr><td>Results</td><td>Lists completed runs. Filter/search, select runs and open a run detail page or compare selected runs.</td></tr>
+          <tr><td>New run</td><td>Opens the simulation builder: model, run parameters, stored species, per-condition signalling curves/treatment, spatial arrangement and submission. The <strong>Run type</strong> selector offers Bulk, Spatial and <strong>Cohort</strong> (patient-specific simulations from a cBioPortal dataset).</td></tr>
+          <tr><td>Results</td><td>Lists completed runs with kind and <strong>disk space used</strong> per result. Filter/search, select runs, open run details/cohort results, compare selected runs, or unlock password-protected <strong>Admin: delete results</strong> mode.</td></tr>
           <tr><td>Compare</td><td>Overlays time courses from multiple runs or whole run sets; includes cell-cycle and lineage comparison.</td></tr>
           <tr><td>Model</td><td>Interactive SBGN-style model viewer/editor, custom models, parameter search, module files and file viewer.</td></tr>
-          <tr><td>Jobs</td><td>Queue and status of submitted simulations, progress, logs and links to finished results.</td></tr>
+          <tr><td>Jobs</td><td>Queue and status of submitted simulations, progress, logs, links to finished results and disk usage (result disk / job workspace).</td></tr>
           <tr><td>Help (nav link and ▾ menu)</td><td>Opens this help centre. The Help menu offers <strong>Documentation</strong>, <strong>Tutorials</strong> and <strong>Guided quick start</strong>.</td></tr>
           <tr><td>Documentation tab</td><td>Detailed reference for every input, selector, checkbox, canvas and export button. Use the search box on the left to filter the documentation.</td></tr>
-          <tr><td>Tutorials tab</td><td>Four worked walk-throughs: basic bulk, comparing runs, a 2D follicle with CpG then drug and region comparison, and a 3D CD40 feeder co-culture.</td></tr>
+          <tr><td>Tutorials tab</td><td>Five worked walk-throughs: basic bulk, comparing runs, a 2D follicle with CpG then drug and region comparison, a 3D CD40 feeder co-culture, and a patient cohort run with survival stratification.</td></tr>
           <tr><td>Guided quick start tab</td><td>Starts the interactive tour. It highlights controls in sequence and advances automatically as you enter values or click highlighted buttons until you have submitted a small simulation and opened its result.</td></tr>
         </tbody></table>`
     },
@@ -81,24 +81,41 @@
         </tbody></table>`
     },
     {
-      id: 'conditions', title: 'New run — Conditions, curves, treatment and mutations',
+      id: 'conditions', title: 'New run — Conditions, signalling curves and treatment',
       html: `
-        <p>Each condition tab has its own signalling curves, treatment and mutations; the model, run parameters and species storage are shared. A multi-condition job runs every tab sequentially and imports one result per condition.</p>
+        <p>Each condition tab has its own signalling curves and treatment; the model, run parameters, species storage and cohort dataset are shared. A multi-condition job runs every tab sequentially and imports one result per condition. In <strong>Cohort</strong> run type, the first condition tab's curves and treatment are applied to every patient in the cohort.</p>
         <table class="help-doc-table"><thead><tr><th>Field / button</th><th>What it does</th></tr></thead><tbody>
-          <tr><td>Condition tabs / + Add condition / ×</td><td>Switch between conditions, add another condition tab, edit its name by double-clicking or using the name box, and close a tab. <strong>+ Add condition</strong> adds an independent condition to the same job.</td></tr>
+          <tr><td>Condition tabs / + Add condition / ×</td><td>Switch between conditions, add another condition tab, edit its name using the name box, and close a tab. <strong>+ Add condition</strong> adds an independent condition to the same job.</td></tr>
           <tr><td>Condition name</td><td>Name for the active condition, used in result titles, Compare sets and condition tabs.</td></tr>
           <tr><td>Curve cards (TLR, BCR, NIK and imported signals)</td><td>Each signalling input has <strong>SS</strong> (steady-state/pre-stimulation) and <strong>TC</strong> (time-course) sub-curves. Preset selects a named shape (e.g. none, CpG, BCR, NIK baseline); the table/plot below shows and edits the actual points.</td></tr>
           <tr><td>Preset (per curve)</td><td>Loads a named preset's points for that curve sub-type. Editing points changes the curve from the preset; selecting a preset overwrites current points.</td></tr>
           <tr><td>t_min / value point table</td><td>Editable curve points. <code>t_min</code> is time in minutes from simulation start and <code>value</code> is the input amplitude. Linear interpolation is used between points and the end values are held beyond the range.</td></tr>
           <tr><td>Remove (point row)</td><td>Deletes that point from the curve; at least one point remains.</td></tr>
           <tr><td>+ Add point</td><td>Appends a new point after the last one so you can extend or shape the curve.</td></tr>
-          <tr><td>Treatment preset</td><td>Loads a built-in treatment (none, venetoclax, rchop, rchop_ven, pola_rchp, nikhinh, nikhinh_ven), filling its name, start time and parameter targets.</td></tr>
+          <tr><td>Treatment preset</td><td>Loads a built-in treatment (none, venetoclax, rchop, rchop_ven, pola_rchp, nikinh, nikinh_ven), filling its name, start time and parameter targets.</td></tr>
           <tr><td>Name (treatment)</td><td>Name of the treatment recorded in result metadata; typing a custom name with custom targets is allowed.</td></tr>
           <tr><td>Start (start_h, hours)</td><td>Time in hours at which treatment starts. Before start no treatment scaling is applied; at/after start the targets take effect. In spatial runs a delayed treatment is applied at the first step at or after this time.</td></tr>
           <tr><td>Targets rows</td><td>Parameter name/autocomplete field and multiplier. A multiplier scales that parameter (e.g. 0.1 reduces a rate to 10%). Context text shows reactions using the parameter; <strong>Remove</strong> deletes the target row.</td></tr>
           <tr><td>+ Add target</td><td>Adds another parameter target to the treatment.</td></tr>
-          <tr><td>Mutations rows</td><td>Parameter name/autocomplete and multiplier applied from the start of the run to all founders (after founder screening, independent of treatment timing). <strong>Remove</strong> deletes a mutation row.</td></tr>
-          <tr><td>+ Add mutation</td><td>Adds another mutation parameter/multiplier pair.</td></tr>
+          <tr><td>Individual mutations</td><td>The legacy per-condition individual-mutation rows were replaced by the patient-oriented cohort workflow. To apply patient-specific mutations, choose <strong>Run type = Cohort</strong>, upload/load a cBioPortal dataset and map mutations to parameters in the cohort table below the Conditions card. Legacy job specs that still contain mutations remain supported by the engines.</td></tr>
+        </tbody></table>`
+    },
+    {
+      id: 'cohort', title: 'New run — Patient cohort simulation (cBioPortal, OncoKB, muts2params)',
+      html: `
+        <p>Select <strong>Run type = Cohort</strong>. Cohort runs treat every patient in an uploaded cBioPortal dataset as a separate bulk simulation using the shared model and run parameters above, plus patient-specific parameter multipliers derived from their mutations via an editable <code>muts2params</code> table. All patients are simulated sequentially inside <strong>one long job/result</strong> (result kind <code>cohort</code>, progress shows patient index/total). The first condition tab's signalling curves and treatment apply to every patient; the same seed is used for every patient so differences reflect patient genetics.</p>
+        <table class="help-doc-table"><thead><tr><th>Control</th><th>What it does</th></tr></thead><tbody>
+          <tr><td>Upload .tar.gz / Upload &amp; unpack</td><td>Uploads a cBioPortal study archive (for example <code>dlbcl_dfci_2018.tar.gz</code>). The server safely unpacks it and parses clinical patient/sample tables, MAF mutations, <code>data_sv.txt</code> structural variants and optional <code>data_cna.txt</code> matrices, preserving paired sample/patient identifiers and all clinical columns. Mutation rows are read from the archive; silent/non-coding rows are counted but not simulated.</td></tr>
+          <tr><td>Existing dataset select / Load dataset</td><td>Load a previously uploaded parsed dataset from the server without uploading again.</td></tr>
+          <tr><td>OncoKB filtering (optional)</td><td>Tick <strong>Use OncoKB filtering</strong> and enter an OncoKB API key to annotate protein-changing variants and keep only <em>Oncogenic</em> / <em>Likely Oncogenic</em> variants. The API key is required for annotation and is never stored. Choose the scope: <strong>Genes present in muts2params table</strong> (recommended; fewer API calls) or <strong>All coding variants</strong>. Responses are cached per dataset. Errors such as a rejected key or network failure are shown clearly and do not fabricate annotations.</td></tr>
+          <tr><td>Annotate &amp; apply filter / Remove filter</td><td>Annotate with OncoKB and activate or deactivate the oncogenic filter. Removing the filter restores all functional variants while keeping cached annotations.</td></tr>
+          <tr><td>Dataset summary tiles</td><td>Shows study name/citation, patient and sample counts, functional mutation rows, unique variants, structural variants, assigned/unassigned variant counts, detected clinical survival metrics and OncoKB status.</td></tr>
+          <tr><td>muts2params table</td><td>Defaults to the Norris et al. <code>muts2Params</code> table (263 rows from SiFTW/norrisEtAl Figure 3). Rows have Type, Gene, Alteration, Parameter, Amount, Effect, Source and Remove. Type, Gene, Alteration and Parameter use autocomplete text inputs (datalists from model parameters, table entries and dataset variants). Edit values inline or click <strong>+ Add mapping row</strong>. Parameter <code>0</code> marks a variant as explicitly neutral. <strong>Save mappings</strong> persists edits and immediately recalculates active unassigned variants; unsaved edits are also saved automatically before submitting or applying OncoKB.</td></tr>
+          <tr><td>Filter table / Reset to Norris table / Save mappings</td><td>Filter edits by gene/alteration/parameter; reset the whole dataset table to bundled Norris defaults; save edited rows. Saved row values persist per dataset.</td></tr>
+          <tr><td>Unassigned mutations table</td><td>All active variants not matched by the current table, ordered by dataset frequency (patients carrying the variant first, then mutation rows) so common mutations are assigned first. Shows inferred GOF/LOF effect and source (local heuristic or OncoKB), patient/row counts and OncoKB status. <strong>Assign</strong> adds a prefilled row to the top of the table with a suggested amount (1.5 for GOF, 0.5 for LOF) and focuses the autocomplete parameter field. <strong>Load more unassigned</strong> pages through the frequency-ordered list.</td></tr>
+          <tr><td>Effect inference</td><td>For each variant the UI shows an inferred gain-of-function / loss-of-function effect: OncoKB mutation effect when annotated, otherwise a transparent local heuristic (truncating/splice variants → LOF; CNA AMP → GOF, HETLOSS → LOF; curated B-cell GOF/LOF gene sets for missense/fusions; unknown otherwise). Table rows also display the direction implied by the mapped amount (&gt;1 GOF, &lt;1 LOF).</td></tr>
+          <tr><td>Patients / clinical annotations preview</td><td>Shows the first 25 paired patients with unique sample IDs, parsed survival times/status for detected metrics (e.g. OS, PFS from <code>*_MONTHS</code>/<code>*_STATUS</code> columns), mutation counts and effective parameter multiplier counts.</td></tr>
+          <tr><td>Patient multiplier grouping (Norris pipeline)</td><td>For each patient, unique active variant mappings produce <code>(parameter, amount)</code> pairs. Repeated identical pairs are counted <em>n</em> and contribute <code>amount^n</code>; factors for the same parameter from different amounts multiply together. Neutral (parameter 0) and unassigned variants have no effect. Multipliers are passed to the bulk engine as <code>mutations</code> and applied to every founder after screening.</td></tr>
         </tbody></table>`
     },
     {
@@ -138,7 +155,8 @@
       html: `
         <table class="help-doc-table"><thead><tr><th>Control</th><th>What it does</th></tr></thead><tbody>
           <tr><td>Search</td><td>Filters the results table by title, slug, condition or treatment.</td></tr>
-          <tr><td>Kind</td><td>Filters by bulk or spatial results.</td></tr>
+          <tr><td>Kind</td><td>Filters by bulk, spatial or cohort results.</td></tr>
+          <tr><td>Disk used</td><td>Total disk space used by each result directory in <code>data/results/&lt;slug&gt;</code> (human-readable, with exact byte count on hover). Also shown in Jobs and on the result/cohort page.</td></tr>
           <tr><td>Condition</td><td>Filters by condition name recorded in result metadata.</td></tr>
           <tr><td>Select all shown / Deselect all</td><td>Ticks or unticks all currently displayed results for comparison.</td></tr>
           <tr><td>Compare selected</td><td>Enabled when at least two results are selected; opens Compare with those runs loaded.</td></tr>
@@ -146,7 +164,22 @@
           <tr><td>Result title / slug</td><td>Opens the run detail page.</td></tr>
           <tr><td>Kind, Condition, Treatment, Founders, Replicates, divCV, Duration, Snapshots</td><td>Metadata summary. Replicates marks multi-replicate results and legacy single-replicate results.</td></tr>
           <tr><td>Repro .zip</td><td>Downloads a self-contained reproduction package (Julia notebook, model files, config/template for spatial runs).</td></tr>
-          <tr><td>Recreate</td><td>Opens New run pre-populated with that result's model, mode, parameters, curves, treatment/mutations and arrangement.</td></tr>
+          <tr><td>Recreate</td><td>Opens New run pre-populated with that result's model, mode, parameters, curves, treatment and arrangement (and loaded cohort dataset for cohort results).</td></tr>
+          <tr><td>Admin: delete results</td><td>Password-protected admin control. Clicking opens a password prompt; a successful check via <code>/api/admin/verify</code> enables an Admin column with per-result <strong>Delete</strong> buttons. Each delete asks for confirmation and sends <code>DELETE /api/results/&lt;slug&gt;</code> with the admin password, permanently removing the result directory and updating the results index/disk display. The server password is set by <code>BCELLAPP_ADMIN_PASSWORD</code> (default documented in README; change it in deployments).</td></tr>
+        </tbody></table>`
+    },
+    {
+      id: 'cohort-result', title: 'Cohort result page — survival stratification, Kaplan–Meier and regression',
+      html: `
+        <p>Opening a cohort result (<code>#/run/cohort-…</code>) shows its metadata/disk usage, per-patient clinical table, survival stratification builder, Kaplan–Meier plots and regression analysis instead of the single-run time-series page.</p>
+        <table class="help-doc-table"><thead><tr><th>Control</th><th>What it does</th></tr></thead><tbody>
+          <tr><td>Summary tiles / downloads</td><td>Shows patient/completion counts, founders per patient, duration, seed and result disk usage. Downloads include derived metrics CSV, clinical/survival CSV, patient parameter multipliers CSV, mean cohort cell-count series CSV and the cohort reproduction package (.zip containing metadata, patient configs, tables and README).</td></tr>
+          <tr><td>Patients table / Search patients</td><td>Lists every patient with paired sample IDs, status/error, survival time/status for all detected clinical survival metrics, mutation counts, mapped-parameter count, clinical fields and output storage status.</td></tr>
+          <tr><td>Survival metric</td><td>Selects from survival metrics detected in the uploaded clinical data (for example OS and PFS); each entry shows valid patient and event counts. Days/years columns are converted to months.</td></tr>
+          <tr><td>Strata rules / + Add rule / Remove</td><td>One or more rules split patients by a model metric (protein average/peak/final/AUC abundance or cell-count features): above/below cohort average, above/below median, or a custom numeric threshold with ≥/&gt;/≤/&lt;. Combining multiple rules creates the strata as combinations of each rule (e.g. cMyc high · CDH1 low), for custom multi-protein thresholds.</td></tr>
+          <tr><td>Update plot &amp; statistics</td><td>Recomputes strata and draws Kaplan–Meier step curves with censor ticks, per-stratum colours, median survival, RMST, max follow-up, log-rank χ²/df/p and pairwise hazard ratio (stratum 2 vs 1) with 95% CI for two groups. Missing rule metric values exclude the patient from strata (count shown).</td></tr>
+          <tr><td>Regression analysis / Run predictor regression</td><td>Fits a univariate Cox proportional-hazards model (Breslow ties) for every derived model metric against the selected survival metric, standardized per SD. The ranked table shows HR per SD with 95% CI, z, p, Benjamini–Hochberg q-value, concordance index and n/events; filter by group or text, show top 100 or all.</td></tr>
+          <tr><td>Multivariable Cox</td><td>Select predictors in the regression table and click <strong>Fit multivariable Cox with selected predictors</strong> (up to 12). Shows coefficients, HRs per SD with CIs/p-values, model concordance and likelihood-ratio test.</td></tr>
         </tbody></table>`
     },
     {
@@ -224,8 +257,8 @@
       id: 'jobs-model', title: 'Jobs page and Model page',
       html: `
         <table class="help-doc-table"><thead><tr><th>Control</th><th>What it does</th></tr></thead><tbody>
-          <tr><td>Jobs table / Refresh</td><td>Lists queued, running and finished jobs with queue position, status, mode, resources, progress and result links. Job detail auto-refreshes while active.</td></tr>
-          <tr><td>Progress block / Log / View result</td><td>Shows stage, percentage, ETA, elapsed time and resource usage; log tails the Julia run; View result opens the imported run result when complete.</td></tr>
+          <tr><td>Jobs table / Refresh</td><td>Lists queued, running and finished jobs with queue position, status, mode, resources, progress, result links and a <strong>Disk used</strong> column (result directory size when a result exists, otherwise job workspace size).</td></tr>
+          <tr><td>Progress block / Log / View result</td><td>Shows stage, percentage, ETA, elapsed time and resource usage (memory/disk); cohort jobs show patient i/N and current patient ID in the detail line. Log tails the Julia run; View result opens the imported result when complete.</td></tr>
           <tr><td>Model diagram — Model select / View diagram / Edit / save as new model…</td><td>Choose the model to view. View loads interactive SBGN overview/module maps. Edit mode allows inspecting/editing reactions, rate laws, parameters and saving an adjusted copy as a new named model.</td></tr>
           <tr><td>Custom models list</td><td>Shows saved custom models and lets you inspect/manage them.</td></tr>
           <tr><td>Search parameters / Parameters table</td><td>Filters the full parameter table (name, value, distribute flag).</td></tr>
@@ -246,7 +279,7 @@
           <li>Under <strong>Run parameters</strong>, set <strong>Job name</strong> to <code>Bulk CpG tutorial</code>, keep <strong>Mode = Bulk</strong>, set <strong>Founders</strong> to <code>100</code> (or <code>20</code> for a faster run), <strong>Duration</strong> to <code>72</code> hours, <strong>Seed</strong> <code>123</code>, <strong>Replicates</strong> <code>1</code>, and <strong>CPU cores</strong> to a value suitable for the machine. Leave <strong>Screen founders</strong> off (the bulk default).</li>
           <li>Under <strong>Species storage</strong>, leave the defaults; ensure <code>RelAnp50n</code> is ticked (it is in the default stored list). If you are not sure, use <strong>Search species</strong>, type <code>RelAnp50n</code>, and tick it.</li>
           <li>Under <strong>Conditions</strong>, name the condition <code>CpG 72h</code>. In the <strong>TLR</strong> curve card, find the <strong>TC</strong> sub-curve (second sub-curve) and set its <strong>Preset</strong> to <code>CpG</code>. This gives a TLR input of 1 from 0 to 72 h then 0. Leave BCR <code>none</code> and NIK <code>baseline</code>.</li>
-          <li>Leave <strong>Treatment</strong> as none and <strong>Mutations</strong> empty. Click <strong>Submit run</strong> at the bottom.</li>
+          <li>Leave <strong>Treatment</strong> as none. Click <strong>Submit run</strong> at the bottom.</li>
           <li>You are taken to the <strong>Job</strong> page. Wait for the progress to finish; the log tail shows the solver steps. When finished click <strong>View result</strong>.</li>
           <li>On the run detail page open <strong>Time series</strong>. Click the <strong>Variable</strong> text box, type <code>RelAnp50n</code> and select <code>RelAnp50n (mean ± SD)</code>. The plot shows the population mean with a shaded ± SD band across cells.</li>
           <li>Try the controls: tick <strong>Log scale (y)</strong>; change <strong>Values</strong> to <strong>Fold change from t=0</strong>; note the chart starts at x = −1 with a one-hour pre-stimulus steady-state lead-in and t = 0 is the initial condition. Hover the chart to read values and use <strong>Export data (CSV)</strong> or the PNG/TIFF/SVG plot buttons.</li>
@@ -254,16 +287,16 @@
         <div class="help-callout">If you want to see the response from time zero, compare absolute and fold-change modes. Fold change divides each value and its SD band by the value at t = 0.</div>`
     },
     {
-      id: 'tut-compare', title: 'Tutorial 2 — Compare two bulk simulations (condition or mutation)', meta: 'Approx. 8 minutes · Bulk · Compare page',
+      id: 'tut-compare', title: 'Tutorial 2 — Compare two bulk simulations (condition or treatment)', meta: 'Approx. 8 minutes · Bulk · Compare page',
       html: `
-        <p><strong>Goal:</strong> create two comparable bulk runs and overlay them so differences in signalling, treatment or mutations are visible.</p>
+        <p><strong>Goal:</strong> create two comparable bulk runs and overlay them so differences in signalling or treatment are visible.</p>
         <h3>Part A — run two bulk simulations</h3>
         <ol class="help-step-list">
-          <li>Run the first simulation as in Tutorial 1: name it <code>Bulk CpG control</code>, Mode <strong>Bulk</strong>, duration 72 h, seed 123, TLR TC preset <code>CpG</code>, no treatment/mutations. Submit and wait for the result.</li>
+          <li>Run the first simulation as in Tutorial 1: name it <code>Bulk CpG control</code>, Mode <strong>Bulk</strong>, duration 72 h, seed 123, TLR TC preset <code>CpG</code>, no treatment. Submit and wait for the result.</li>
           <li>Click <a href="#/">New run</a> again and use the same model, founders, duration, seed and TLR <code>CpG</code> curve for the second simulation.</li>
-          <li>Name it <code>Bulk CpG + R-CHOP</code>. Under <strong>Conditions → Treatment</strong>, set <strong>Treatment preset</strong> to <code>rchop</code> and <strong>Start</strong> to <code>24</code> hours. (This applies the R-CHOP parameter targets from 24 h.) Alternatively, add a mutation: under <strong>Mutations</strong> click <strong>+ Add mutation</strong>, start typing <code>k1_bcl2Exp-linking</code> in the parameter field, accept it, and set the multiplier to <code>0.1</code>; name the run <code>Bulk CpG + BCL2 mutation</code>.</li>
+          <li>Name it <code>Bulk CpG + R-CHOP</code>. Under <strong>Conditions → Treatment</strong>, set <strong>Treatment preset</strong> to <code>rchop</code> and <strong>Start</strong> to <code>24</code> hours. (This applies the R-CHOP parameter targets from 24 h.) For a second condition instead, click <strong>+ Add condition</strong> and configure each condition tab's curves/treatment separately; a multi-condition job creates one result per condition and a <strong>Conditions · …</strong> set that can be plotted together. Patient-specific mutations are handled by Run type <strong>Cohort</strong> (see Tutorial 5).</li>
           <li>Submit the second run and wait for it to finish.</li>
-          <li><strong>Shortcut for multiple conditions:</strong> in one job you can instead click <strong>+ Add condition</strong> and configure each condition tab's curves/treatment/mutations separately. A multi-condition job creates one result per condition and a <strong>Conditions · …</strong> set that can be plotted together.</li>
+          <li><strong>Shortcut for multiple conditions:</strong> in one job you can instead click <strong>+ Add condition</strong> and configure each condition tab's curves/treatment separately. A multi-condition job creates one result per condition and a <strong>Conditions · …</strong> set that can be plotted together.</li>
         </ol>
         <h3>Part B — overlay and compare</h3>
         <ol class="help-step-list">
@@ -286,7 +319,7 @@
           <li>Under <strong>Conditions</strong>, name the condition <code>CpG 144h then R-CHOP 144h</code>. In the <strong>TLR</strong> card set the <strong>TC</strong> Preset to <code>CpG</code>. The preset ends at 72 h, so edit the TC point table to keep CpG on for 144 hours (minutes = hours × 60): use points
             <code>(0, 1)</code>, <code>(8640, 1)</code>, <code>(8641, 0)</code>, <code>(17280, 0)</code>.
             You can edit the existing rows or use <strong>+ Add point</strong> and <strong>Remove</strong> to match these four rows. Leave TLR SS at zero/none, BCR TC <code>none</code>, NIK <code>baseline</code>.</li>
-          <li>In the same condition's <strong>Treatment</strong> section choose <strong>Treatment preset</strong> <code>rchop</code>. Set <strong>Start (start_h)</strong> to <code>144</code> hours. This applies R-CHOP from 144 h to the end of the 288 h run. Leave mutations empty unless your comparison requires them.</li>
+          <li>In the same condition's <strong>Treatment</strong> section choose <strong>Treatment preset</strong> <code>rchop</code>. Set <strong>Start (start_h)</strong> to <code>144</code> hours. This applies R-CHOP from 144 h to the end of the 288 h run. (Individual mutations are configured through the cohort workflow instead of per-condition rows.)</li>
           <li>Click <strong>Submit run</strong>, wait on the Job page until finished, then click <strong>View result</strong>.</li>
         </ol>
         <h3>Part B — play the 2D spatial result and select regions</h3>
@@ -308,11 +341,28 @@
           <li>Open <a href="#/">New run</a>, set <strong>Job name</strong> to <code>3D CD40 feeder co-culture</code>, choose <strong>Mode = Spatial</strong>, set <strong>Founders</strong> to <code>100</code>, <strong>Duration</strong> to <code>72</code> or <code>144</code> hours, <strong>Seed</strong> <code>123</code>, and suitable <strong>CPU cores</strong>. Leave spatial founder screening enabled.</li>
           <li>Under <strong>Spatial arrangement</strong>, the default <strong>Arrangement preset</strong> is already <code>CD40 feeder layer + suspension tumour cells (3D)</code>. It contains 131 <code>CD40 feeder</code> cells forming a flat monolayer on the simulation bottom boundary at <code>z = −300 µm</code> (so there is no space for tumour cells underneath) and 900 candidate tumour positions at about <code>z = −275…−269 µm</code>, directly above and within the 37.5 µm CD40 contact range.</li>
           <li>Inspect the <strong>3D preview</strong>: drag to rotate it; the <strong>z layer</strong> slider defaults to <code>−285 µm</code> for this preset so both layers are visible. Tick <strong>Show cytokine fields</strong> and choose <code>CD40</code> to see the CD40 signal field. If you move the z slice far from the feeder/tumour layers the field reads 0.00 and a note appears explaining why; move the slider back toward −300…−260 µm. The top-down preview and legend show <code>CD40 feeder (131)</code> and <code>tumour (900)</code>.</li>
-          <li>Under <strong>Conditions</strong> choose the signalling you want: for example name it <code>CD40 only</code>, leave TLR and BCR none, and keep NIK baseline; or add CpG/BCR using the curve presets. Optionally set a treatment start time and mutations. The feeder layer supplies short-range CD40 signal through the model's Tfh/CD40L source mapping.</li>
+          <li>Under <strong>Conditions</strong> choose the signalling you want: for example name it <code>CD40 only</code>, leave TLR and BCR none, and keep NIK baseline; or add CpG/BCR using the curve presets. Optionally set a treatment start time. The feeder layer supplies short-range CD40 signal through the model's Tfh/CD40L source mapping.</li>
           <li>Submit the run and wait for completion. On <strong>View result</strong>, note that the run is 3D: the Snapshots canvas supports drag-to-rotate and has a <strong>Focal plane z</strong> slider. Use <strong>Colouring</strong> and <strong>Cytokine overlay</strong> to inspect the feeder/tumour layers and NIK response.</li>
           <li>Scroll to <strong>Time series</strong> to plot concentrations; the chart starts with a 1 h steady-state lead-in at −1 and can be switched between absolute values and fold change from t = 0. Click a species node in the <strong>Model diagram</strong> to inspect its own concentration curve (also with fold-change option) and click reaction arrows to inspect flux.</li>
         </ol>
         <div class="help-callout">CD40 is modelled as a short-range contact signal (λ = 15 µm, cutoff 37.5 µm), not a long-range secreted cytokine. The feeder monolayer sits at the simulation bottom boundary; the tumour cells begin within the contact range above it.</div>`
+    },
+    {
+      id: 'tut-cohort', title: 'Tutorial 5 — Patient cohort simulation: cBioPortal upload, OncoKB and survival stratification', meta: 'Approx. 12 minutes plus cohort run time · Cohort · cBioPortal + KM/Cox',
+      html: `
+        <p><strong>Goal:</strong> upload a cBioPortal dataset (for example the DFCI DLBCL archive), map mutations to model parameters, simulate every patient as one cohort run, and stratify survival by model-predicted protein abundances.</p>
+        <ol class="help-step-list">
+          <li>Open <a href="#/">New run</a>, choose <strong>Run type = Cohort</strong> under Run parameters, and name the job (e.g. <code>DFCI DLBCL cohort</code>). Set <strong>Founders</strong> (often 1–20 for a quick cohort scan), <strong>Duration</strong> in hours, <strong>Seed</strong> (default 123; reused for each patient), and CPU cores. Cohort runs use the bulk engine per patient; choose signalling curves and optional treatment under <strong>Conditions</strong> as usual (the first condition applies to all patients).</li>
+          <li>In the <strong>Patient cohort simulation</strong> card, upload a cBioPortal <code>.tar.gz</code> (for example <code>dlbcl_dfci_2018.tar.gz</code>) and click <strong>Upload &amp; unpack</strong>. The server parses the archive and shows patient/sample counts, functional mutation rows, unique variants, structural variants and clinical survival metrics (OS, PFS, …). Use the existing-dataset selector to reload a dataset later.</li>
+          <li>Review the <strong>muts2params</strong> table (defaults to the Norris et al. table). Use the table filter to find a gene/alteration, edit the <strong>Parameter</strong> cell using its autocomplete input (e.g. <code>k1_bcl2Exp-linking</code>) and <strong>Amount</strong> multiplier, then click <strong>Save mappings</strong>. Rows with amount &gt; 1 act as GOF/activating and &lt; 1 as LOF/reducing; parameter <code>0</code> marks a variant neutral.</li>
+          <li>Look at <strong>Unassigned mutations</strong>. They are ordered by dataset frequency (most patients first). Click <strong>Assign</strong> on common variants, type a parameter into the autocomplete field, choose an amount (suggested 1.5 for GOF, 0.5 for LOF based on inferred effect), and save. Repeat for the variants relevant to your model; you do not need to map all passenger mutations.</li>
+          <li>Optionally tick <strong>Use OncoKB filtering</strong>, enter your OncoKB API key, choose annotate scope (genes in the table is faster; all coding variants filters the full unassigned list), and click <strong>Annotate &amp; apply filter</strong>. Oncogenic/Likely Oncogenic variants are kept and others excluded; inferred effects use OncoKB where available and the local heuristic otherwise. Use <strong>Remove filter</strong> to restore all variants without losing cached annotations.</li>
+          <li>Click <strong>Submit run</strong> and follow the job on the Job page. The progress detail shows <code>patient i/N: patient_id</code> and step progress. When done click <strong>View result</strong>.</li>
+          <li>On the cohort result page, inspect the patient table and downloads. In <strong>Survival stratification &amp; Kaplan–Meier</strong> choose a <strong>Survival metric</strong> (e.g. OS or PFS), keep or add rules (e.g. protein <code>Average cMyc</code> split above/below cohort average, or add a second protein rule with a custom threshold), and click <strong>Update plot &amp; statistics</strong>. Inspect the KM curves, log-rank p-value, hazard ratio and median survival table.</li>
+          <li>Under <strong>Regression analysis</strong> click <strong>Run predictor regression</strong> to rank all model-derived predictors by univariate Cox HR per SD, p and BH q-value. Tick up to a few top predictors and click <strong>Fit multivariable Cox with selected predictors</strong> to see adjusted HRs and model concordance.</li>
+          <li>Back on Results, note the <strong>Disk used</strong> column, and try the password-protected <strong>Admin: delete results</strong> button only if you need to free space.</li>
+        </ol>
+        <div class="help-callout">OncoKB is optional: datasets and local GOF/LOF inference work without a key. The OncoKB API key is required only when OncoKB annotation/filtering is enabled and is not stored in the dataset. A full 135-patient cohort can take a long time because patients run sequentially; start with fewer founders or a shorter duration to test.</div>`
     }
   ];
 
@@ -362,7 +412,7 @@
       { id: 'quickstart', label: 'Guided quick start', html: quickStartHTML() }
     ];
     app.innerHTML =
-      '<div class="help-hero"><div><h1>Help centre</h1><p>Documentation for every control in the portal, four step-by-step tutorials and an interactive guided quick start that takes you from New run to viewing results.</p></div>' +
+      '<div class="help-hero"><div><h1>Help centre</h1><p>Documentation for every control in the portal, five step-by-step tutorials and an interactive guided quick start that takes you from New run to viewing results.</p></div>' +
       '<div class="btn-row" style="margin:0"><button type="button" class="btn primary" data-start-tour>Start guided quick start</button></div></div>' +
       '<div class="help-tabs" role="tablist" aria-label="Help sections">' +
         docsTabs.map(t => '<button type="button" class="help-tab-btn' + (t.id === tab ? ' active' : '') + '" role="tab" aria-selected="' + (t.id === tab ? 'true' : 'false') + '" data-help-tab="' + t.id + '">' + t.label + '</button>').join('') +

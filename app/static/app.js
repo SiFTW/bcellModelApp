@@ -2658,9 +2658,11 @@ async function renderHome(app, query) {
 
     '<section class="card"><h2>Run parameters <span class="muted" style="font-size:13px;font-weight:400">shared by all conditions</span></h2><div class="grid-form">' +
       '<label class="field"><span class="lbl">Job name</span><input type="text" id="jobName" placeholder="Optional name for this run"></label>' +
-      '<div class="field"><span class="lbl">Mode</span><div class="radio-group">' +
+      '<div class="field"><span class="lbl">Run type</span><div class="radio-group">' +
         '<label><input type="radio" name="mode" value="bulk" checked> Bulk</label>' +
-        '<label><input type="radio" name="mode" value="spatial"> Spatial</label></div></div>' +
+        '<label><input type="radio" name="mode" value="spatial"> Spatial</label>' +
+        '<label><input type="radio" name="mode" value="cohort"> Cohort</label></div>' +
+        '<span class="field-hint">Cohort simulates every patient in an uploaded cBioPortal dataset using patient-specific mutations mapped to model parameters.</span></div>' +
       '<label class="field"><span class="lbl">Founders (n_founders)</span><input type="number" id="nFounders" value="100" min="1" step="1"></label>' +
       '<div class="field"><span class="lbl">Division CV (divCV)</span><select id="divCVSel">' +
         '<option value="0">0</option><option value="0.072" selected>0.072</option><option value="custom">Custom…</option></select>' +
@@ -2685,7 +2687,7 @@ async function renderHome(app, query) {
         '<div id="speciesList" class="species-checklist"><p class="muted">Loading species…</p></div>' +
       '</div></section>' +
 
-    '<section class="card" id="conditionsCard"><h2>Conditions <span class="muted" style="font-size:13px;font-weight:400">signalling curves, treatments and mutations are defined per condition; model, run parameters and species storage are shared</span></h2>' +
+    '<section class="card" id="conditionsCard"><h2>Conditions <span class="muted" style="font-size:13px;font-weight:400">signalling curves and treatments are defined per condition; model, run parameters and species storage are shared</span></h2>' +
       '<div id="conditionTabs" class="condition-tabs" role="tablist" aria-label="Simulation conditions"></div>' +
       '<div class="condition-panel" id="conditionPanel" role="tabpanel">' +
         '<label class="field condition-name-field"><span class="lbl">Condition name</span><input type="text" id="conditionName" value="Condition 1" placeholder="e.g. control / rchop" aria-label="Condition name"></label>' +
@@ -2703,13 +2705,12 @@ async function renderHome(app, query) {
           '</div><h4>Targets</h4><div id="treatmentTargets"></div>' +
           '<div class="btn-row"><button type="button" id="addTargetBtn">+ Add target</button></div>' +
         '</div>' +
-        '<div class="condition-subsection" id="mutationsCard">' +
-          '<h3>Mutations</h3>' +
-          '<p class="muted">Mutations multiply individual parameters from the start of the run (applied after founder screening, independent of treatment timing).</p>' +
-          '<div id="mutationRows"></div>' +
-          '<div class="btn-row"><button type="button" id="addMutation">+ Add mutation</button></div>' +
-        '</div>' +
       '</div>' +
+    '</section>' +
+
+    '<section class="card hidden-section" id="cohortSection"><h2>Patient cohort simulation <span class="muted" style="font-size:13px;font-weight:400">cBioPortal dataset · patient-specific mutations → model parameters · one long cohort run</span></h2>' +
+      '<p class="muted" style="font-size:12.5px">Upload a cBioPortal archive (for example <code>dlbcl_dfci_2018.tar.gz</code>) to simulate all patients as one cohort run using the model, run parameters, species storage, signalling curves and treatment configured above. Each patient receives the union of their mapped mutation parameter multipliers (Norris et al. grouping: repeated parameter/amount factors are raised to their count and multiplied). The first condition tab\'s curves and treatment apply to every patient.</p>' +
+      '<div id="cohortBuilderHost"><p class="muted">Loading cohort builder…</p></div>' +
     '</section>' +
 
     '<section class="card hidden-section" id="spatialSection"><h2>Spatial arrangement</h2>' +
@@ -2777,6 +2778,9 @@ async function renderHome(app, query) {
     '</form>';
 
   const statusEl = $('#builderStatus');
+  if (window.initCohortBuilder && $('#cohortBuilderHost')) {
+    try { window.CohortBuilder = window.initCohortBuilder($('#cohortBuilderHost'), {}); } catch (e) { /* shown on use */ }
+  }
 
   /* --- curve editors --- */
   function drawPreview(editor) {
@@ -4335,9 +4339,19 @@ async function renderHome(app, query) {
   /* --- mode / divCV / spatial toggles --- */
   function currentMode() { const r = $('input[name="mode"]:checked'); return r ? r.value : 'bulk'; }
   $$('input[name="mode"]').forEach(r => r.addEventListener('change', () => {
-    $('#spatialSection').classList.toggle('hidden-section', currentMode() !== 'spatial');
+    const mode = currentMode();
+    $('#spatialSection').classList.toggle('hidden-section', mode !== 'spatial');
+    const cs = $('#cohortSection');
+    if (cs) cs.classList.toggle('hidden-section', mode !== 'cohort');
+    const cards = $('#conditionsCard');
+    if (cards) {
+      const st = $('h2 span', cards);
+      if (st) st.textContent = mode === 'cohort'
+        ? 'signalling curves and treatment are shared by every patient in the cohort run'
+        : 'signalling curves and treatments are defined per condition; model, run parameters and species storage are shared';
+    }
     const sf = $('#screenFounders');
-    if (sf && sf.dataset.auto !== '0') sf.checked = currentMode() === 'spatial';
+    if (sf && sf.dataset.auto !== '0') sf.checked = mode === 'spatial';
     drawSpatial();
     scheduleBuilderFieldFetch();
   }));
@@ -4819,6 +4833,16 @@ async function renderHome(app, query) {
       const modelId = modelSel && modelSel.value ? modelSel.value : 'tf7-combined';
 
       const mode = currentMode();
+      if (mode === 'cohort') {
+        if (!window.CohortBuilder) throw new Error('Cohort builder is unavailable.');
+        const verr = window.CohortBuilder.validate();
+        if (verr) throw new Error(verr);
+        if (window.CohortBuilder.isDirty && window.CohortBuilder.isDirty()) {
+          setStatus(statusEl, 'Saving mutations-to-parameters mappings before submitting…', 'info');
+          const saved = await window.CohortBuilder.flush();
+          if (!saved) throw new Error('Could not save mutations-to-parameters mappings. Check the cohort builder status.');
+        }
+      }
       let arrangement;
       if (mode === 'spatial') {
         if (currentArrKind() === 'custom') {
@@ -4833,13 +4857,14 @@ async function renderHome(app, query) {
       const payload = {
         name: $('#jobName').value.trim(),
         model_id: modelId,
-        mutations,
+        mutations: mode === 'cohort' ? [] : mutations,
         mode,
+        run_type: mode,
         n_founders: nFounders,
         divCV,
         duration_h: durationH,
         seed: parseInt($('#seed').value, 10) || 0,
-        replicates: Math.max(1, parseInt($('#replicates') ? $('#replicates').value : '1', 10) || 1),
+        replicates: mode === 'cohort' ? 1 : Math.max(1, parseInt($('#replicates') ? $('#replicates').value : '1', 10) || 1),
         cores,
         screen: $('#screenFounders') ? !!$('#screenFounders').checked : (mode === 'spatial'),
         curves,
@@ -4848,6 +4873,7 @@ async function renderHome(app, query) {
         condition_name: firstCond ? firstCond.name : 'Condition 1'
       };
       if (mode === 'spatial') payload.snapshot_cap_mb = snapshotCapValueMB();
+      if (mode === 'cohort') payload.cohort_dataset_id = window.CohortBuilder.getDatasetId();
       if (conditionPayload.length > 1) payload.conditions = conditionPayload;
       if (importState.analyses && importState.analyses.length && importState.resolvedModelId === modelId) {
         payload.sheet_analyses = importState.analyses;
@@ -4879,7 +4905,8 @@ async function renderHome(app, query) {
       if (modelSel) { modelSel.value = modelId; updateModelInfo(); }
       await loadParamContextForModel(modelId, cacheParams || []);
       refreshParamAutocompleteContexts();
-      const mode = cfg.mode === 'spatial' ? 'spatial' : 'bulk';
+      const rtype = String(cfg.run_type || cfg.mode || 'bulk').toLowerCase();
+      const mode = rtype === 'spatial' ? 'spatial' : (rtype === 'cohort' ? 'cohort' : 'bulk');
       const modeRadio = $('input[name="mode"][value="' + mode + '"]');
       if (modeRadio) { modeRadio.checked = true; modeRadio.dispatchEvent(new Event('change')); }
       $('#jobName').value = cfg.job_name || '';
@@ -4999,6 +5026,10 @@ async function renderHome(app, query) {
       drawSpatial();
       scheduleBuilderFieldFetch();
       updateSnapshotEstimate();
+      if (mode === 'cohort' && window.CohortBuilder && cfg.cohort_dataset_id) {
+        try { await window.CohortBuilder.setDataset(String(cfg.cohort_dataset_id)); }
+        catch (e) { warnings.push('Could not load cohort dataset "' + cfg.cohort_dataset_id + '".'); }
+      }
       let txt = 'Loaded all settings from result "' + (cfg.title || cfg.slug) + '". Press “Submit run” to recreate the identical simulation, or adjust input curves, mutations or other options first.';
       if (warnings.length) txt += ' Notes: ' + warnings.join(' ');
       if (notice) setStatus(notice, txt, warnings.length ? 'info' : 'success');
@@ -5083,20 +5114,30 @@ async function renderHome(app, query) {
 /* ---------- 2. Previous results ---------- */
 const compareSet = new Set();
 async function renderResults(app) {
+  const fmtDisk = b => (typeof window.fmtBytes === 'function' ? window.fmtBytes(b) : (b == null ? '—' : (Number(b) / 1048576).toFixed(1) + ' MB'));
   app.innerHTML =
-    '<div class="page-head"><h1>Previous results</h1><p class="subtitle">Browse completed runs, filter by kind or condition, and select runs to compare.</p></div>' +
+    '<div class="page-head"><h1>Previous results</h1><p class="subtitle">Browse completed runs, filter by kind or condition, inspect disk usage, select runs to compare, or authenticate as admin to delete results.</p></div>' +
     '<section class="card"><div class="toolbar">' +
       '<label class="field grow"><span class="lbl">Search</span><input type="search" id="resSearch" placeholder="Title, slug, condition, treatment…"></label>' +
-      '<label class="field"><span class="lbl">Kind</span><select id="resKind"><option value="">All kinds</option><option value="bulk">bulk</option><option value="spatial">spatial</option></select></label>' +
+      '<label class="field"><span class="lbl">Kind</span><select id="resKind"><option value="">All kinds</option><option value="bulk">bulk</option><option value="spatial">spatial</option><option value="cohort">cohort</option></select></label>' +
       '<label class="field"><span class="lbl">Condition</span><select id="resCondition"><option value="">All conditions</option></select></label>' +
     '</div>' +
-    '<div class="btn-row" style="margin-top:0"><button type="button" id="resSelectAll">Select all shown</button><button type="button" id="resDeselectAll">Deselect all</button><button id="compareBtn" class="primary" disabled>Compare selected</button><span id="compareCount" class="muted">0 selected</span></div>' +
+    '<div class="btn-row" style="margin-top:0"><button type="button" id="resSelectAll">Select all shown</button><button type="button" id="resDeselectAll">Deselect all</button><button id="compareBtn" class="primary" disabled>Compare selected</button><span id="compareCount" class="muted">0 selected</span>' +
+      '<button type="button" id="resAdminBtn" class="danger-ghost" title="Password-protected result deletion">Admin: delete results</button><span id="resAdminState" class="muted"></span></div>' +
     '<div id="resStatus" class="status-box" style="display:none"></div>' +
     '<div id="resTableWrap" class="table-wrap"><p class="muted">Loading results…</p></div></section>';
 
   const statusEl = $('#resStatus');
   let all = [];
   let displayedSlugs = [];
+  let adminPassword = null;
+  let adminUnlocked = false;
+  function fmtKind(k) { return k ? '<span class="badge ' + esc(k) + '">' + esc(k) + '</span>' : '—'; }
+  function updateAdminUi() {
+    const btn = $('#resAdminBtn'), st = $('#resAdminState');
+    if (btn) btn.textContent = adminUnlocked ? 'Exit admin mode' : 'Admin: delete results';
+    if (st) st.textContent = adminUnlocked ? 'Admin mode active — delete buttons are shown in the table.' : '';
+  }
   function updateCompareBtn() {
     $('#compareBtn').disabled = compareSet.size < 2;
     $('#compareCount').textContent = compareSet.size + ' selected' + (compareSet.size === 1 ? ' (select at least 2 to compare)' : '');
@@ -5112,15 +5153,13 @@ async function renderResults(app) {
       cb.checked = compareSet.has(slug);
     });
   }
-  const resSelectAllBtn = $('#resSelectAll');
-  if (resSelectAllBtn) resSelectAllBtn.addEventListener('click', () => {
+  $('#resSelectAll').addEventListener('click', () => {
     if (!displayedSlugs.length) return;
     displayedSlugs.forEach(slug => compareSet.add(slug));
     syncCompareChecks();
     updateCompareBtn();
   });
-  const resDeselectAllBtn = $('#resDeselectAll');
-  if (resDeselectAllBtn) resDeselectAllBtn.addEventListener('click', () => {
+  $('#resDeselectAll').addEventListener('click', () => {
     if (!displayedSlugs.length) return;
     displayedSlugs.forEach(slug => compareSet.delete(slug));
     syncCompareChecks();
@@ -5134,7 +5173,7 @@ async function renderResults(app) {
       if (kind && r.kind !== kind) return false;
       if (cond && String(r.condition || '') !== cond) return false;
       if (q) {
-        const hay = [r.slug, r.title, r.kind, r.condition, r.treatment, r.source].join(' ').toLowerCase();
+        const hay = [r.slug, r.title, r.kind, r.condition, r.treatment, r.source, r.dataset_name].join(' ').toLowerCase();
         if (hay.indexOf(q) === -1) return false;
       }
       return true;
@@ -5142,24 +5181,66 @@ async function renderResults(app) {
     displayedSlugs = filtered.map(r => String(r.slug || '')).filter(Boolean);
     const wrap = $('#resTableWrap');
     if (!filtered.length) { wrap.innerHTML = '<p class="muted">No results match the current filters.</p>'; return; }
-    wrap.innerHTML = '<table class="data"><thead><tr><th>Compare</th><th>Run</th><th>Kind</th><th>Condition</th><th>Treatment</th><th class="num">Founders</th><th>Replicates</th><th class="num">divCV</th><th class="num">Duration (h)</th><th>Snapshots</th><th>Repro</th><th>New run</th></tr></thead><tbody>' +
+    wrap.innerHTML = '<table class="data"><thead><tr><th>Compare</th><th>Run</th><th>Kind</th><th>Condition</th><th>Treatment</th><th class="num">Founders</th><th>Replicates</th><th class="num">divCV</th><th class="num">Duration (h)</th><th>Snapshots</th><th class="num" title="Disk space used by this result directory">Disk used</th><th>Repro</th><th>New run</th>' + (adminUnlocked ? '<th>Admin</th>' : '') + '</tr></thead><tbody>' +
       filtered.map(r => {
         const slug = String(r.slug || '');
         return '<tr><td><input type="checkbox" class="cmp-check" data-slug="' + esc(slug) + '"' + (compareSet.has(slug) ? ' checked' : '') + ' aria-label="Select ' + esc(slug) + ' for compare"></td>' +
           '<td><a class="results-table-title" href="#/run/' + enc(slug) + '">' + esc(r.title || slug) + '</a>' + (r.title && slug !== r.title ? '<br><small class="muted">' + esc(slug) + '</small>' : '') + '</td>' +
-          '<td>' + (r.kind ? '<span class="badge ' + esc(r.kind) + '">' + esc(r.kind) + '</span>' : '—') + '</td>' +
+          '<td>' + fmtKind(r.kind) + '</td>' +
           '<td>' + esc(r.condition || '—') + '</td><td>' + esc(r.treatment || '—') + '</td>' +
           '<td class="num">' + esc(fmt(r.n_founders)) + '</td><td>' + esc(replicateText(r, true)) + '</td><td class="num">' + esc(fmt(r.divCV)) + '</td><td class="num">' + esc(fmt(r.duration_h)) + '</td>' +
           '<td>' + (r.has_snapshots ? 'yes' : 'no') + '</td>' +
-          '<td>' + (slug ? '<a href="/api/results/' + enc(slug) + '/repro.zip" download="reproduce_' + esc(slug) + '.zip" title="Download self-contained JupyterHub reproduction package (.zip)">Repro .zip</a>' : '—') + '</td>' +
-          '<td>' + (slug ? '<a href="#/?recreate=' + enc(slug) + '" title="Start a new simulation populated from this result">Recreate</a>' : '—') + '</td></tr>';
+          '<td class="num" title="' + esc((Number(r.disk_bytes) || 0) + ' bytes') + '">' + esc(fmtDisk(r.disk_bytes)) + '</td>' +
+          '<td>' + (slug ? '<a href="/api/results/' + enc(slug) + '/repro.zip" download="reproduce_' + esc(slug) + '.zip" title="Download self-contained reproduction package (.zip)">Repro .zip</a>' : '—') + '</td>' +
+          '<td>' + (slug ? '<a href="#/?recreate=' + enc(slug) + '" title="Start a new simulation populated from this result">Recreate</a>' : '—') + '</td>' +
+          (adminUnlocked ? '<td><button type="button" class="small danger-ghost res-delete-btn" data-slug="' + esc(slug) + '" data-title="' + esc(r.title || slug) + '">Delete</button></td>' : '') + '</tr>';
       }).join('') + '</tbody></table>';
     $$('.cmp-check', wrap).forEach(cb => cb.addEventListener('change', () => {
       const slug = cb.getAttribute('data-slug');
       if (cb.checked) compareSet.add(slug); else compareSet.delete(slug);
       updateCompareBtn();
     }));
+    $$('.res-delete-btn', wrap).forEach(btn => btn.addEventListener('click', async () => {
+      const slug = btn.getAttribute('data-slug');
+      const title = btn.getAttribute('data-title') || slug;
+      if (!adminPassword) { setStatus(statusEl, 'Admin password is missing; unlock admin mode again.', 'error'); return; }
+      if (!confirm('Delete result "' + title + '" (' + slug + ')? This permanently removes its files from server disk and cannot be undone.')) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/results/' + enc(slug), { method: 'DELETE', headers: { 'X-Admin-Password': adminPassword } });
+        const txt = await res.text();
+        let data = null; try { data = JSON.parse(txt); } catch (e) { /* ignore */ }
+        if (!res.ok) {
+          if (res.status === 403) { adminUnlocked = false; adminPassword = null; updateAdminUi(); }
+          throw new Error((data && data.error) || txt || ('HTTP ' + res.status));
+        }
+        all = all.filter(r => String(r.slug) !== slug);
+        compareSet.delete(slug);
+        if (compareSet.size < 2) compareSet.clear();
+        renderTable(); updateCompareBtn();
+        setStatus(statusEl, 'Deleted result ' + slug + '.', 'success');
+      } catch (e) {
+        setStatus(statusEl, 'Could not delete result: ' + (e && e.message ? e.message : e), 'error');
+      } finally { btn.disabled = false; }
+    }));
   }
+  $('#resAdminBtn').addEventListener('click', async () => {
+    if (adminUnlocked) {
+      adminUnlocked = false; adminPassword = null;
+      updateAdminUi(); renderTable();
+      setStatus(statusEl, 'Admin mode exited.', 'info');
+      return;
+    }
+    try {
+      const pw = await window.askAdminPassword('Admin: delete results', 'Enter the admin password to reveal result deletion controls. Default password is set with BCELLAPP_ADMIN_PASSWORD on the server.');
+      if (!pw) return;
+      adminPassword = pw; adminUnlocked = true;
+      updateAdminUi(); renderTable();
+      setStatus(statusEl, 'Admin mode enabled. Use the Delete button on a result row to remove that result permanently.', 'info');
+    } catch (e) {
+      setStatus(statusEl, 'Admin authentication failed: ' + (e && e.message ? e.message : e), 'error');
+    }
+  });
   ['resSearch'].forEach(id => $('#' + id).addEventListener('input', renderTable));
   ['resKind', 'resCondition'].forEach(id => $('#' + id).addEventListener('change', renderTable));
 
@@ -5168,6 +5249,7 @@ async function renderResults(app) {
     all = Array.isArray(data) ? data : [];
     const conds = Array.from(new Set(all.map(r => r.condition).filter(c => c !== null && c !== undefined && c !== ''))).sort();
     $('#resCondition').innerHTML = '<option value="">All conditions</option>' + conds.map(c => '<option value="' + esc(c) + '">' + esc(c) + '</option>').join('');
+    updateAdminUi();
     renderTable(); updateCompareBtn();
   } catch (err) {
     setStatus(statusEl, 'Could not load results: ' + err.message, 'error');
@@ -5179,6 +5261,13 @@ async function renderResults(app) {
 async function renderRun(app, slug) {
   /* Invalidate any previous snapshot-player prefetch/stats chains on route change. */
   playerRenderGeneration++;
+  try {
+    const preMeta = await fetchJSON('/api/results/' + enc(slug));
+    if (preMeta && String(preMeta.kind || '').toLowerCase() === 'cohort' && typeof window.renderCohortResult === 'function') {
+      await window.renderCohortResult(app, slug, preMeta);
+      return;
+    }
+  } catch (e) { /* fall through to the standard run view */ }
   app.innerHTML =
     '<p><a href="#/results">&larr; All results</a></p>' +
     '<div class="page-head"><h1 id="runTitle">Run</h1><p class="subtitle" id="runSlug"></p>' +
@@ -8739,15 +8828,21 @@ async function renderJobs(app) {
       }
       setStatus($('#jobsStatus'), '', '');
       if (!jobs.length) { $('#jobsTableWrap').innerHTML = '<p class="muted">No jobs yet. <a href="#/">Submit a run</a>.</p>'; return; }
+      const fmtD = b => (typeof window.fmtBytes === 'function' ? window.fmtBytes(b) : (b == null ? '—' : (Number(b) / 1048576).toFixed(1) + ' MB'));
       $('#jobsTableWrap').innerHTML =
-        '<table class="data"><thead><tr><th>Job</th><th>Name</th><th>Mode</th><th>Status</th><th style="min-width:190px">Progress</th><th>Created</th><th>Result</th></tr></thead><tbody>' +
-        jobs.map(j => '<tr><td><a href="#/job/' + enc(j.id) + '">' + esc(j.id) + '</a></td>' +
+        '<table class="data"><thead><tr><th>Job</th><th>Name</th><th>Mode</th><th>Status</th><th style="min-width:190px">Progress</th><th>Created</th><th>Result</th><th class="num" title="Disk space used by the result (or job workspace before a result exists)">Disk used</th></tr></thead><tbody>' +
+        jobs.map(j => {
+          const disk = (j.result_disk_bytes !== null && j.result_disk_bytes !== undefined) ? j.result_disk_bytes : j.disk_bytes;
+          const diskTitle = (j.result_disk_bytes !== null && j.result_disk_bytes !== undefined) ? 'Result directory disk usage' : 'Job workspace disk usage';
+          return '<tr><td><a href="#/job/' + enc(j.id) + '">' + esc(j.id) + '</a></td>' +
           '<td>' + (j.name ? '<a href="#/job/' + enc(j.id) + '">' + esc(j.name) + '</a>' : '—') + '</td>' +
           '<td>' + (j.mode ? '<span class="badge ' + esc(j.mode) + '">' + esc(j.mode) + '</span>' : '—') + '</td>' +
           '<td>' + statusBadge(j.status) + '</td>' +
           '<td>' + progressMiniHTML(j) + '</td>' +
           '<td>' + esc(j.created || '—') + '</td>' +
-          '<td>' + (j.result_slug ? '<a href="#/run/' + enc(j.result_slug) + '">View result</a>' : '—') + '</td></tr>').join('') +
+          '<td>' + (j.result_slug ? '<a href="#/run/' + enc(j.result_slug) + '">View result</a>' : '—') + '</td>' +
+          '<td class="num" title="' + esc(diskTitle + ' (' + (Number(disk) || 0) + ' bytes)') + '">' + esc(fmtD(disk)) + '</td></tr>';
+        }).join('') +
         '</tbody></table>';
     } catch (err) {
       setStatus($('#jobsStatus'), 'Could not load jobs: ' + err.message, 'error');
@@ -8792,6 +8887,7 @@ async function renderJob(app, id) {
       } else if (resultSlugs.length === 1) {
         resultCell = '<a href="#/run/' + enc(resultSlugs[0]) + '">' + esc(resultSlugs[0]) + '</a>';
       }
+      const fmtD = b => (typeof window.fmtBytes === 'function' ? window.fmtBytes(b) : (b == null ? '—' : (Number(b) / 1048576).toFixed(1) + ' MB'));
       $('#jobMeta').innerHTML = metaTableHTML([
         ['ID', esc(job.id !== undefined ? job.id : id)],
         ['Name', esc(job.name || '—')],
@@ -8800,6 +8896,8 @@ async function renderJob(app, id) {
         ['Created', esc(job.created || '—')],
         ['Queue position', esc(job.queue_position !== null && job.queue_position !== undefined ? job.queue_position : (job.progress && job.progress.queue_position !== null && job.progress.queue_position !== undefined ? job.progress.queue_position : ''))],
         ['Cores', esc(job.resources && job.resources.cores !== null && job.resources.cores !== undefined ? job.resources.cores : '')],
+        ['Job workspace disk', esc(fmtD(job.disk_bytes)) + (job.disk_bytes != null ? ' <span class="muted">(' + Number(job.disk_bytes).toLocaleString() + ' bytes)</span>' : '')],
+        ['Result disk used', job.result_disk_bytes != null ? esc(fmtD(job.result_disk_bytes)) + ' <span class="muted">(' + Number(job.result_disk_bytes).toLocaleString() + ' bytes)</span>' : '—'],
         ['Results', resultCell]
       ]);
       let resultLinks = '';

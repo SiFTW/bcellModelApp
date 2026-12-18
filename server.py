@@ -17,8 +17,10 @@ Resource guardrails (protect other users of the machine):
 Progress: the worker polls output files (summary/series row counts, STEP log
 lines) and estimates fraction + ETA, exposed at GET /api/jobs/<id>.
 """
+import base64
 import csv
 import glob
+import hmac
 import io
 import json
 import os
@@ -49,6 +51,10 @@ try:
     import diagram_analysis as diagram_analysis_mod
 except Exception:
     diagram_analysis_mod = None
+try:
+    import cohort as cohort_mod
+except Exception:
+    cohort_mod = None
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -67,6 +73,8 @@ MAX_CORES = max(1, min(MAX_CORES_HARD, CPU - 4 if CPU > 8 else CPU))
 MEM_LIMIT_GB = float(os.environ.get("BCELLAPP_MEM_LIMIT_GB", "20"))
 JOB_DISK_LIMIT_GB = float(os.environ.get("BCELLAPP_JOB_DISK_GB", "10"))
 JOBS_DISK_LIMIT_GB = float(os.environ.get("BCELLAPP_JOBS_DISK_GB", "200"))
+# Password for admin-only result deletion. Override with BCELLAPP_ADMIN_PASSWORD.
+ADMIN_PASSWORD = os.environ.get("BCELLAPP_ADMIN_PASSWORD", "bcell-admin")
 
 import importer as importer_mod  # noqa: E402
 
@@ -143,6 +151,50 @@ def dir_size_bytes(path):
             except OSError:
                 pass
     return total
+
+
+_disk_size_cache = {}
+_disk_size_lock = threading.Lock()
+
+
+def _dir_disk_bytes_cached(path, anchor=None):
+    """Directory size with a light cache keyed by an anchor file's mtime/size."""
+    try:
+        st = os.stat(path)
+        key = None
+        if anchor:
+            ast = os.stat(anchor)
+            key = (path, ast.st_mtime_ns, ast.st_size)
+        else:
+            key = (path, st.st_mtime_ns)
+        with _disk_size_lock:
+            hit = _disk_size_cache.get(key)
+        if hit is not None:
+            return hit
+        total = dir_size_bytes(path)
+        with _disk_size_lock:
+            if len(_disk_size_cache) > 4000:
+                _disk_size_cache.clear()
+            _disk_size_cache[key] = total
+        return total
+    except OSError:
+        return 0
+
+
+def _attach_result_disk(entries):
+    if not isinstance(entries, list):
+        return entries
+    for ent in entries:
+        if not isinstance(ent, dict):
+            continue
+        slug = ent.get("slug")
+        if slug and slug_ok(slug):
+            d = os.path.join(RESULTS_DIR, slug)
+            if os.path.isdir(d):
+                ent["disk_bytes"] = _dir_disk_bytes_cached(d, os.path.join(d, "metadata.json"))
+            else:
+                ent["disk_bytes"] = 0
+    return entries
 
 
 def process_rss_gb(pid):
@@ -626,6 +678,227 @@ def _single_condition_spec(spec, index):
     return out
 
 
+def _run_cohort_job(job_id, spec, jobdir, outdir, logpath, env, status, t_start,
+                    base_name, base_seed, model_manifest, model_dir, signal_parameters):
+    """Run every patient of a cohort dataset sequentially and import one cohort result."""
+    if cohort_mod is None:
+        raise RuntimeError("cohort module unavailable")
+    dsid = str(spec.get("cohort_dataset_id") or spec.get("dataset_id") or "").strip()
+    if not dsid:
+        raise ValueError("cohort_dataset_id is required for a cohort run")
+    ds = cohort_mod.load_dataset(dsid)
+    if not ds:
+        raise ValueError("unknown cohort dataset: " + dsid)
+    _pids = spec.get("cohort_patient_ids") or spec.get("patient_ids")
+    if not isinstance(_pids, list) or not _pids:
+        _pids = None
+    ds, patients = cohort_mod.dataset_patients_for_simulation(dsid, _pids)
+    if not patients:
+        raise ValueError("cohort dataset has no patients to simulate")
+    conditions, multi = _conditions_from_spec(spec, job_id)
+    cond = conditions[0] if conditions else {"name": "Cohort", "curves": {}, "treatment": {}, "mutations": []}
+    cond_spec = _single_condition_spec(dict(spec, conditions=conditions), 0) if multi else dict(spec)
+    cond_spec["curves"] = cond.get("curves") or {}
+    cond_spec["treatment"] = cond.get("treatment") or {}
+    cond_spec["condition_name"] = cond.get("name") or "Cohort"
+    cond_spec["mutations"] = cond.get("mutations") or []
+    screen_on = _spec_bool(cond_spec.get("screen"), False)
+    cores = status["resources"]["cores"]
+    env_local = dict(env, JULIA_NUM_THREADS=str(cores))
+    if model_manifest and model_dir:
+        env_local["BCELL_MODEL_MODULES_DIR"] = model_dir
+        env_local["BCELL_MODEL_MODULES"] = ",".join(model_manifest.get("modules", []))
+        env_local["BCELL_MODEL_LINKING"] = model_manifest.get("linking", "linking2023")
+    patients_root = os.path.join(outdir, "patients")
+    cfg_root = os.path.join(jobdir, "cohort_configs")
+    logs_root = os.path.join(outdir, "patient_logs")
+    os.makedirs(patients_root, exist_ok=True)
+    os.makedirs(cfg_root, exist_ok=True)
+    os.makedirs(logs_root, exist_ok=True)
+    try:
+        poll_sleep = max(0.1, float(os.environ.get("BCELLAPP_COHORT_POLL", "2")))
+    except Exception:
+        poll_sleep = 2.0
+    total = len(patients)
+    patient_outputs = []
+    legacy_muts = []
+    for m in cond_spec.get("mutations") or []:
+        if isinstance(m, (list, tuple)) and len(m) >= 2:
+            try:
+                legacy_muts.append((str(m[0]), float(m[1])))
+            except (TypeError, ValueError):
+                pass
+    completed = 0
+    status["progress"].update({
+        "stage": "setup", "fraction": 0.0, "eta_seconds": None,
+        "detail": "cohort: %d patients queued" % total,
+        "cohort_total": total, "cohort_completed": 0,
+    })
+    write_status(job_id, status)
+    for idx, pat in enumerate(patients):
+        pid = str(pat.get("patient_id") or ("patient-%d" % (idx + 1)))
+        psafe = "%04d-%s" % (idx + 1, re.sub(r"[^A-Za-z0-9_.-]+", "_", pid)[:80])
+        pdir = os.path.join(patients_root, psafe)
+        os.makedirs(pdir, exist_ok=True)
+        logp = os.path.join(logs_root, ("patient-%s.log" % psafe))
+        mods = dict(pat.get("param_mods") or {})
+        for lp, lm in legacy_muts:
+            mods[lp] = float(mods.get(lp, 1.0)) * float(lm)
+        bulk_cfg = {
+            "name": base_name + " — " + pid,
+            "n_founders": int(cond_spec.get("n_founders", 100)),
+            "divCV": float(cond_spec.get("divCV", 0.072)),
+            "duration_h": float(cond_spec.get("duration_h", 144)),
+            "seed": int(base_seed),
+            "screen": screen_on, "max_gens": 12,
+            "curves": _normalize_curves_map(cond_spec.get("curves", {})),
+            "treatment": cond_spec.get("treatment", {}),
+        }
+        if cond_spec.get("store_all_species"):
+            bulk_cfg["store_all_species"] = True
+        elif cond_spec.get("store_species"):
+            bulk_cfg["store_species"] = [str(x) for x in cond_spec["store_species"]]
+        if mods:
+            bulk_cfg["mutations"] = [[str(p_), float(v_)] for p_, v_ in sorted(mods.items())]
+        if model_manifest:
+            bulk_cfg["model_modules_dir"] = model_dir
+            bulk_cfg["model_modules"] = list(model_manifest.get("modules", []))
+            bulk_cfg["model_linking"] = model_manifest.get("linking", "linking2023")
+            if signal_parameters:
+                bulk_cfg["signal_parameters"] = signal_parameters
+        cfg_path = os.path.join(cfg_root, "patient-%04d.json" % (idx + 1))
+        with open(cfg_path, "w") as f:
+            json.dump(bulk_cfg, f, indent=1)
+        cmd = [JULIA_BIN, f"--project={JULIA_DIR}", os.path.join(JULIA_DIR, "tools", "run_bulk.jl"), cfg_path, pdir]
+        expected_steps = max(1.0, float(cond_spec.get("duration_h", 144)))
+        status["progress"].update({
+            "stage": "running", "cohort_patient_index": idx + 1,
+            "cohort_current_patient": pid, "cohort_completed": completed,
+            "detail": "patient %d/%d: %s — starting…" % (idx + 1, total, pid),
+        })
+        write_status(job_id, status)
+        rc = None
+        err_msg = None
+        with open(logp, "w") as logf:
+            logf.write("=== patient %d/%d %s ===\n" % (idx + 1, total, pid))
+            logf.flush()
+            proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=JULIA_DIR,
+                                    env=env_local, start_new_session=True)
+            last_disk_check = 0.0
+            while True:
+                rc = proc.poll()
+                now = time.time()
+                elapsed = int(now - t_start)
+                status["progress"]["elapsed_seconds"] = elapsed
+                log_tail = tail_file(logp)
+                done_steps = None
+                mm = re.findall(r"(?i)step\s+(\d+)\s*/\s*(\d+)", log_tail)
+                if mm:
+                    done_steps = int(mm[-1][0])
+                    try:
+                        expected_steps = float(mm[-1][1])
+                    except Exception:
+                        pass
+                local_frac = 0.0
+                if done_steps is not None and expected_steps:
+                    local_frac = min(done_steps / expected_steps, 0.99 if rc is None else 1.0)
+                overall_frac = (idx + local_frac) / total
+                status["progress"]["fraction"] = overall_frac if rc is None else min(1.0, (idx + (1.0 if rc == 0 else local_frac)) / total)
+                if overall_frac > 0.01 and rc is None:
+                    status["progress"]["eta_seconds"] = int(max(0, elapsed * (1.0 - overall_frac) / overall_frac))
+                step_txt = ((" — step %d/%d" % (done_steps, int(expected_steps))) if done_steps is not None else "")
+                status["progress"]["detail"] = "patient %d/%d: %s%s" % (idx + 1, total, pid, step_txt)
+                rss = process_rss_gb(proc.pid) if rc is None else None
+                if rss is not None:
+                    status["resources"]["rss_gb"] = round(rss, 3)
+                if now - last_disk_check > 15:
+                    last_disk_check = now
+                    try:
+                        dgb = dir_size_bytes(jobdir) / 1024 ** 3
+                        status["resources"]["disk_gb"] = round(dgb, 3)
+                        if dgb > JOB_DISK_LIMIT_GB and rc is None:
+                            err_msg = "disk limit exceeded (%.1f GiB > %s GiB); job terminated" % (dgb, JOB_DISK_LIMIT_GB)
+                            _terminate(proc)
+                            rc = proc.wait()
+                            break
+                    except OSError:
+                        pass
+                if rss is not None and rss > MEM_LIMIT_GB and rc is None:
+                    err_msg = "memory limit exceeded (%.1f GiB > %s GiB); job terminated" % (rss, MEM_LIMIT_GB)
+                    _terminate(proc)
+                    rc = proc.wait()
+                    break
+                write_status(job_id, status)
+                if rc is not None:
+                    break
+                time.sleep(poll_sleep)
+        ok = (rc == 0 and not err_msg)
+        if ok:
+            completed += 1
+        else:
+            tail = tail_file(logp, 4000)
+            err_msg = err_msg or ("patient %s: process exited with code %s" % (pid, rc))
+            try:
+                with open(logpath, "a") as lf:
+                    lf.write("\n=== patient %d/%d %s FAILED: %s ===\n%s\n" % (idx + 1, total, pid, err_msg, tail))
+            except OSError:
+                pass
+        patient_outputs.append({
+            "patient_id": pid, "ok": ok, "outdir": pdir, "log_path": logp, "error": err_msg,
+            "param_mods": dict(pat.get("param_mods") or {}),
+            "details": pat.get("assigned_mutations") or [],
+            "sample_ids": pat.get("sample_ids") or [],
+            "mutation_count": pat.get("mutation_count", 0),
+            "unassigned_mutation_count": pat.get("unassigned_mutation_count", 0),
+        })
+        if err_msg and ("disk limit exceeded" in err_msg or "memory limit exceeded" in err_msg):
+            status["status"] = "failed"
+            status["progress"]["stage"] = "failed"
+            status["progress"]["detail"] = err_msg
+            status["error"] = err_msg
+            write_status(job_id, status)
+            return
+    n_done = sum(1 for po in patient_outputs if po.get("ok"))
+    if n_done == 0:
+        err = "all %d patient simulations failed" % total
+        status["status"] = "failed"
+        status["progress"]["stage"] = "failed"
+        status["progress"]["detail"] = err
+        status["error"] = err
+        status["log_tail"] = tail_file(logpath, 20000)
+        write_status(job_id, status)
+        return
+    status["progress"].update({
+        "stage": "importing", "fraction": 0.99,
+        "detail": "importing cohort result (%d/%d patients completed)…" % (n_done, total),
+    })
+    write_status(job_id, status)
+    spec2 = dict(cond_spec)
+    spec2["_job_id"] = job_id
+    spec2["_screen"] = screen_on
+    spec2["model_id"] = spec.get("model_id", "tf7-combined")
+    slug, meta = cohort_mod.import_cohort_result(ds, patient_outputs, spec2, slug="cohort-" + job_id)
+    importer_mod.build_index()
+    # Stored result now contains per-patient series/metrics; remove duplicate raw bulk output.
+    try:
+        shutil.rmtree(patients_root, ignore_errors=True)
+    except Exception:
+        pass
+    status["status"] = "done"
+    status["progress"].update({
+        "stage": "done", "fraction": 1.0, "eta_seconds": 0,
+        "cohort_completed": completed, "cohort_total": total,
+        "detail": "cohort complete — %d/%d patients simulated" % (completed, total),
+    })
+    status["result_slug"] = slug
+    status["result_slugs"] = [slug]
+    status["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    status["log_tail"] = tail_file(logpath, 20000)
+    if completed < total:
+        status["warning"] = "%d patient simulation(s) failed; see the cohort result for details." % (total - completed)
+    write_status(job_id, status)
+
+
 def run_job(job_id):
     status = read_status(job_id)
     if not status:
@@ -653,6 +926,9 @@ def run_job(job_id):
     _normalize_spec_curves(spec)
     status["spec"] = spec
     conditions, multi = _conditions_from_spec(spec, job_id)
+    if str(spec.get("mode") or "").lower() == "cohort" or str(spec.get("run_type") or "").lower() == "cohort":
+        conditions = conditions[:1]
+        multi = False
     n_conditions = len(conditions)
     status["status"] = "running"
     status["progress"] = {"stage": "setup", "fraction": 0.0 if multi else None, "eta_seconds": None,
@@ -694,6 +970,18 @@ def run_job(job_id):
     except (TypeError, ValueError):
         base_seed = 123
     total_units = max(1, n_conditions * n_rep)
+    if str(spec.get("mode") or "").lower() == "cohort" or str(spec.get("run_type") or "").lower() == "cohort":
+        try:
+            _run_cohort_job(job_id, spec, jobdir, outdir, logpath, env, status, t_start,
+                            base_name, base_seed, _model_manifest, _model_dir, _signal_parameters)
+        except Exception as e:  # noqa: BLE001
+            status["status"] = "failed"
+            status["progress"]["stage"] = "failed"
+            status["progress"]["detail"] = "cohort run failed: %s" % e
+            status["error"] = "cohort run failed: %s" % e
+            status["log_tail"] = tail_file(logpath, 20000)
+            write_status(job_id, status)
+        return
     for ci, cond in enumerate(conditions):
         cond_name = cond["name"]
         cond_spec = _single_condition_spec(dict(spec, conditions=conditions), ci) if multi else dict(spec)
@@ -1040,7 +1328,7 @@ class Handler(BaseHTTPRequestHandler):
                 html = open(p, encoding="utf-8").read()
                 # Cache-bust local assets by mtime so a browser that kept an old SPA bundle
                 # reloads the matching JS/CSS after server updates.
-                for fn in ("style.css", "overnight.css", "help.css", "analysis_ui.js", "model_graph_ui.js", "app.js", "help_ui.js"):
+                for fn in ("style.css", "overnight.css", "help.css", "analysis_ui.js", "model_graph_ui.js", "cohort_ui.js", "app.js", "help_ui.js"):
                     try:
                         ver = int(os.path.getmtime(os.path.join(STATIC_DIR, fn)))
                     except OSError:
@@ -1072,6 +1360,8 @@ class Handler(BaseHTTPRequestHandler):
                                 if isinstance(ent, dict):
                                     ent["replicates"] = _meta_replicates(ent)
                                     ent.setdefault("single_replicate", ent["replicates"] == 1)
+                                    ent.setdefault("run_type", ent.get("kind", ""))
+                            _attach_result_disk(entries)
                         return self._json(entries)
                     except Exception:
                         return self._send(200, open(idx, "rb").read())
@@ -1083,6 +1373,66 @@ class Handler(BaseHTTPRequestHandler):
                 if err or payload is None:
                     return self._err(404, err or "unknown run")
                 return self._json(payload)
+            # ---- patient cohort dataset & result routes ----
+            if cohort_mod is not None:
+                if path == "/api/cohort/muts2params":
+                    qs = urllib.parse.parse_qs(u.query)
+                    dsid_q = qs.get("dataset_id", [""])[0] or None
+                    return self._json(cohort_mod.get_table_public(dsid_q))
+                if path == "/api/cohort/datasets":
+                    return self._json(cohort_mod.list_datasets())
+                m = re.match(r"^/api/cohort/datasets/([^/]+)/muts2params$", path)
+                if m:
+                    dsid = urllib.parse.unquote(m.group(1))
+                    if not cohort_mod.valid_dataset_id(dsid) or not cohort_mod.load_dataset(dsid):
+                        return self._err(404, "unknown cohort dataset")
+                    return self._json(cohort_mod.get_table_public(dsid))
+                m = re.match(r"^/api/cohort/datasets/([^/]+)$", path)
+                if m:
+                    dsid = urllib.parse.unquote(m.group(1))
+                    if not cohort_mod.valid_dataset_id(dsid) or not cohort_mod.load_dataset(dsid):
+                        return self._err(404, "unknown cohort dataset")
+                    qs = urllib.parse.parse_qs(u.query)
+                    try:
+                        limit = int(qs.get("unassigned_limit", ["400"])[0])
+                        offset = int(qs.get("unassigned_offset", ["0"])[0])
+                    except (TypeError, ValueError):
+                        return self._err(400, "invalid unassigned pagination")
+                    include_all = qs.get("include_all_unassigned", ["0"])[0] in ("1", "true", "yes")
+                    try:
+                        return self._json(cohort_mod.dataset_public(dsid, unassigned_limit=limit, unassigned_offset=offset,
+                                                                   include_all_unassigned=include_all))
+                    except Exception as e:  # noqa: BLE001
+                        return self._err(500, "could not load cohort dataset: %s" % e)
+                m = re.match(r"^/api/results/([^/]+)/cohort/file/(.+)$", path)
+                if m:
+                    slug = urllib.parse.unquote(m.group(1))
+                    rel = urllib.parse.unquote(m.group(2))
+                    rdir = os.path.join(RESULTS_DIR, slug)
+                    if not slug_ok(slug) or not os.path.isdir(rdir):
+                        return self._err(404, "unknown cohort result")
+                    base = os.path.realpath(rdir)
+                    target = os.path.realpath(os.path.join(rdir, rel))
+                    if not target.startswith(base + os.sep) or not os.path.isfile(target):
+                        return self._err(404, "file not found")
+                    try:
+                        if os.path.getsize(target) > 64 * 1024 * 1024:
+                            return self._err(413, "file too large to stream through this endpoint")
+                        data = open(target, "rb").read()
+                    except OSError:
+                        return self._err(404, "file not found")
+                    ctype = "text/csv" if target.endswith(".csv") else ("application/json" if target.endswith(".json") else "text/plain; charset=utf-8")
+                    return self._send(200, data, ctype, filename=os.path.basename(target))
+                m = re.match(r"^/api/results/([^/]+)/cohort$", path)
+                if m:
+                    slug = urllib.parse.unquote(m.group(1))
+                    payload = cohort_mod.cohort_payload(slug)
+                    if not payload:
+                        return self._err(404, "unknown cohort result")
+                    rdir = os.path.join(RESULTS_DIR, slug)
+                    payload["metadata"]["disk_bytes"] = _dir_disk_bytes_cached(rdir, os.path.join(rdir, "metadata.json"))
+                    payload["disk_bytes"] = payload["metadata"]["disk_bytes"]
+                    return self._json(payload)
             m = re.match(r"^/api/results/([^/]+)$", path)
             if m:
                 slug = m.group(1)
@@ -1103,12 +1453,28 @@ class Handler(BaseHTTPRequestHandler):
                             meta["dim"] = int(mdim.group(1))
                 meta["replicates"] = _meta_replicates(meta)
                 meta.setdefault("single_replicate", meta["replicates"] == 1)
+                meta.setdefault("run_type", meta.get("kind", ""))
+                meta["disk_bytes"] = _dir_disk_bytes_cached(os.path.join(RESULTS_DIR, slug),
+                                                             os.path.join(RESULTS_DIR, slug, "metadata.json"))
                 return self._json(meta)
             m = re.match(r"^/api/results/([^/]+)/repro\.zip$", path)
             if m:
                 slug = urllib.parse.unquote(m.group(1))
                 if not slug_ok(slug):
                     return self._err(404, "unknown run")
+                _mp = os.path.join(RESULTS_DIR, slug, "metadata.json")
+                _meta = None
+                try:
+                    _meta = json.load(open(_mp)) if os.path.isfile(_mp) else None
+                except Exception:
+                    _meta = None
+                if isinstance(_meta, dict) and str(_meta.get("kind", "")).lower() == "cohort":
+                    if cohort_mod is None:
+                        return self._err(500, "cohort module unavailable")
+                    data = cohort_mod.generate_cohort_repro_zip(slug)
+                    if data is None:
+                        return self._err(404, "could not build cohort reproduction package")
+                    return self._send(200, data, "application/zip", filename=f"reproduce_{slug}.zip")
                 data, err = generate_repro_zip(slug)
                 if err or data is None:
                     return self._err(404, err or "could not build reproduction package")
@@ -1512,15 +1878,54 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/arrangements":
                 return self._json(arrangements())
             if path == "/api/jobs":
-                return self._json(list_jobs())
+                jobs = list_jobs()
+                for st in jobs:
+                    jid = st.get("id")
+                    jd = os.path.join(JOBS_DIR, jid) if jid else ""
+                    if jd and os.path.isdir(jd):
+                        if st.get("status") in ("done", "failed", "cancelled"):
+                            st["disk_bytes"] = _dir_disk_bytes_cached(jd, os.path.join(jd, "status.json"))
+                        else:
+                            _dgb = (st.get("resources") or {}).get("disk_gb")
+                            st["disk_bytes"] = int(float(_dgb) * 1024 ** 3) if _dgb else dir_size_bytes(jd)
+                    _rslugs = [x for x in (st.get("result_slugs") or []) if isinstance(x, str) and slug_ok(x)]
+                    if st.get("result_slug") and slug_ok(st.get("result_slug")) and st.get("result_slug") not in _rslugs:
+                        _rslugs.append(st.get("result_slug"))
+                    _rd_total = 0
+                    _rd_any = False
+                    for _rs in _rslugs:
+                        _rdir = os.path.join(RESULTS_DIR, _rs)
+                        if os.path.isdir(_rdir):
+                            _rd_any = True
+                            _rd_total += _dir_disk_bytes_cached(_rdir, os.path.join(_rdir, "metadata.json"))
+                    st["result_disk_bytes"] = _rd_total if _rd_any else None
+                return self._json(jobs)
             m = re.match(r"^/api/jobs/([^/]+)$", path)
             if m:
-                st = read_status(m.group(1))
+                jid = m.group(1)
+                st = read_status(jid)
                 if not st:
                     return self._err(404, "unknown job")
+                jd, _ = job_paths(jid)
                 if st.get("status") == "running":
-                    jd, _ = job_paths(m.group(1))
                     st["log_tail"] = tail_file(os.path.join(jd, "job.log"), 20000)
+                if os.path.isdir(jd):
+                    if st.get("status") in ("done", "failed", "cancelled"):
+                        st["disk_bytes"] = _dir_disk_bytes_cached(jd, os.path.join(jd, "status.json"))
+                    else:
+                        _dgb = (st.get("resources") or {}).get("disk_gb")
+                        st["disk_bytes"] = int(float(_dgb) * 1024 ** 3) if _dgb else dir_size_bytes(jd)
+                _rslugs = [x for x in (st.get("result_slugs") or []) if isinstance(x, str) and slug_ok(x)]
+                if st.get("result_slug") and slug_ok(st.get("result_slug")) and st.get("result_slug") not in _rslugs:
+                    _rslugs.append(st.get("result_slug"))
+                _rd_total = 0
+                _rd_any = False
+                for _rs in _rslugs:
+                    _rdir = os.path.join(RESULTS_DIR, _rs)
+                    if os.path.isdir(_rdir):
+                        _rd_any = True
+                        _rd_total += _dir_disk_bytes_cached(_rdir, os.path.join(_rdir, "metadata.json"))
+                st["result_disk_bytes"] = _rd_total if _rd_any else None
                 return self._json(st)
             return self._err(404, "not found")
         except BrokenPipeError:
@@ -1535,6 +1940,103 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         path = u.path
         try:
+            # ---- cohort dataset upload / editing / OncoKB / analysis ----
+            if cohort_mod is not None:
+                if path == "/api/cohort/upload":
+                    try:
+                        body = self._read_json(cap=int(cohort_mod.MAX_UPLOAD_BYTES * 1.5) + 1024 * 1024)
+                    except ValueError as e:
+                        return self._err(413, str(e))
+                    if not isinstance(body, dict):
+                        return self._err(400, "invalid upload payload")
+                    filename = str(body.get("filename") or "dataset.tar.gz")
+                    b64 = body.get("content_b64") or body.get("data") or ""
+                    if not isinstance(b64, str) or not b64.strip():
+                        return self._err(400, "content_b64 is required")
+                    try:
+                        if "," in b64[:80] and b64[:80].lower().startswith("data:"):
+                            b64 = b64.split(",", 1)[1]
+                        raw = base64.b64decode(b64, validate=False)
+                    except Exception:
+                        return self._err(400, "content_b64 is not valid base64")
+                    try:
+                        ds = cohort_mod.create_dataset_from_tar(filename, raw)
+                    except ValueError as e:
+                        return self._err(400, str(e))
+                    except Exception as e:  # noqa: BLE001
+                        return self._err(500, "could not parse cBioPortal archive: %s" % e)
+                    return self._json(cohort_mod.dataset_public(ds["id"], unassigned_limit=400))
+                m = re.match(r"^/api/cohort/datasets/([^/]+)/muts2params$", path)
+                if m:
+                    dsid = urllib.parse.unquote(m.group(1))
+                    if not cohort_mod.valid_dataset_id(dsid) or not cohort_mod.load_dataset(dsid):
+                        return self._err(404, "unknown cohort dataset")
+                    try:
+                        body = self._read_json(cap=20 * 1024 * 1024)
+                    except ValueError as e:
+                        return self._err(400, str(e))
+                    if not isinstance(body, dict):
+                        return self._err(400, "invalid table payload")
+                    try:
+                        cohort_mod.update_dataset_table(dsid, rows=body.get("rows"), reset=bool(body.get("reset")))
+                    except ValueError as e:
+                        return self._err(400, str(e))
+                    return self._json(cohort_mod.dataset_public(dsid, unassigned_limit=int(body.get("unassigned_limit", 400) or 400)))
+                m = re.match(r"^/api/cohort/datasets/([^/]+)/oncokb$", path)
+                if m:
+                    dsid = urllib.parse.unquote(m.group(1))
+                    if not cohort_mod.valid_dataset_id(dsid) or not cohort_mod.load_dataset(dsid):
+                        return self._err(404, "unknown cohort dataset")
+                    try:
+                        body = self._read_json(cap=1024 * 1024)
+                    except ValueError as e:
+                        return self._err(400, str(e))
+                    if not isinstance(body, dict):
+                        return self._err(400, "invalid OncoKB payload")
+                    try:
+                        if body.get("action") == "filter" or body.get("toggle_only"):
+                            cohort_mod.set_oncokb_filter(dsid, bool(body.get("active")))
+                        elif body.get("disable"):
+                            cohort_mod.set_oncokb_filter(dsid, False)
+                        else:
+                            api_key = str(body.get("api_key") or "").strip()
+                            if not api_key:
+                                return self._err(400, "An OncoKB API key is required.")
+                            cohort_mod.annotate_oncokb(
+                                dsid, api_key,
+                                scope=str(body.get("scope") or "mapped"),
+                                apply_filter=bool(body.get("apply_filter", True)),
+                                base_url=os.environ.get("ONCOKB_API_BASE", "https://www.oncokb.org/api/v1"))
+                    except PermissionError as e:
+                        return self._err(401, str(e))
+                    except ValueError as e:
+                        return self._err(400, str(e))
+                    except RuntimeError as e:
+                        return self._err(502, str(e))
+                    return self._json(cohort_mod.dataset_public(dsid, unassigned_limit=int(body.get("unassigned_limit", 400) or 400)))
+                m = re.match(r"^/api/results/([^/]+)/cohort/analysis$", path)
+                if m:
+                    slug = urllib.parse.unquote(m.group(1))
+                    try:
+                        body = self._read_json(cap=2 * 1024 * 1024)
+                    except ValueError as e:
+                        return self._err(400, str(e))
+                    try:
+                        out = cohort_mod.cohort_analysis(slug, body if isinstance(body, dict) else {})
+                    except KeyError:
+                        return self._err(404, "unknown cohort result")
+                    except Exception as e:  # noqa: BLE001
+                        return self._err(500, "cohort analysis failed: %s" % e)
+                    return self._json(out)
+                if path == "/api/admin/verify":
+                    try:
+                        body = self._read_json(cap=64 * 1024)
+                    except Exception:
+                        return self._err(400, "invalid password payload")
+                    pw = body.get("password") if isinstance(body, dict) else ""
+                    if ADMIN_PASSWORD and pw is not None and hmac.compare_digest(str(pw), str(ADMIN_PASSWORD)):
+                        return self._json({"ok": True})
+                    return self._err(403, "invalid admin password")
             if cellcycle_mod is not None:
                 m = re.match(r"^/api/runs/([^/]+)/lineage/regions$", path)
                 if m:
@@ -1876,6 +2378,18 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/jobs":
                 body = self._read_json()
                 try:
+                    _mode_req = str(body.get("mode") or "").lower()
+                    _rtype_req = str(body.get("run_type") or "").lower()
+                    if _mode_req == "cohort" or _rtype_req == "cohort":
+                        if cohort_mod is None:
+                            return self._err(500, "cohort module unavailable")
+                        _dsid = str(body.get("cohort_dataset_id") or body.get("dataset_id") or "").strip()
+                        if not _dsid or not cohort_mod.valid_dataset_id(_dsid) or not cohort_mod.load_dataset(_dsid):
+                            return self._err(400, "cohort_dataset_id must reference an uploaded cohort dataset")
+                        body["mode"] = "cohort"
+                        body["run_type"] = "cohort"
+                        body["cohort_dataset_id"] = _dsid
+                        body["replicates"] = 1
                     try:
                         _rep = int(body.get("replicates", 1) or 1)
                     except (TypeError, ValueError):
@@ -1923,7 +2437,9 @@ class Handler(BaseHTTPRequestHandler):
                 cores = clamp_cores(body.get("cores", 8))
                 status = {
                     "id": job_id, "status": "queued", "name": body.get("name", "untitled run"),
-                    "mode": body.get("mode", "bulkGuided"), "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    "mode": body.get("mode", "bulkGuided"),
+                    "run_type": body.get("run_type") or body.get("mode", "bulkGuided"),
+                    "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
                     "spec": body,
                     "progress": {"stage": "queued", "fraction": None, "eta_seconds": None,
                                  "elapsed_seconds": 0, "detail": "waiting in queue"},
@@ -1946,8 +2462,55 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
 
+    def _admin_password_ok(self):
+        pw = self.headers.get("X-Admin-Password", "") or ""
+        if not pw:
+            try:
+                n = int(self.headers.get("Content-Length", 0) or 0)
+                if 0 < n <= 64 * 1024:
+                    raw = self.rfile.read(n)
+                    body = json.loads(raw.decode("utf-8") or "{}")
+                    if isinstance(body, dict):
+                        pw = str(body.get("password") or body.get("admin_password") or "")
+            except Exception:
+                pw = ""
+        return bool(ADMIN_PASSWORD) and hmac.compare_digest(str(pw), str(ADMIN_PASSWORD))
+
     def do_DELETE(self):
         u = urllib.parse.urlparse(self.path)
+        try:
+            m = re.match(r"^/api/results/([^/]+)$", u.path)
+            if m:
+                if not self._admin_password_ok():
+                    return self._err(403, "admin password required or invalid")
+                slug = urllib.parse.unquote(m.group(1))
+                if not slug_ok(slug):
+                    return self._err(400, "invalid result id")
+                rdir = os.path.join(RESULTS_DIR, slug)
+                if not os.path.isdir(rdir):
+                    return self._err(404, "unknown result")
+                shutil.rmtree(rdir)
+                with _disk_size_lock:
+                    _disk_size_cache.clear()
+                try:
+                    importer_mod.build_index()
+                except Exception:
+                    pass
+                return self._json({"ok": True, "deleted": slug})
+            m = re.match(r"^/api/cohort/datasets/([^/]+)$", u.path)
+            if m:
+                if not self._admin_password_ok():
+                    return self._err(403, "admin password required or invalid")
+                dsid = urllib.parse.unquote(m.group(1))
+                if cohort_mod is None or not cohort_mod.valid_dataset_id(dsid):
+                    return self._err(404, "unknown cohort dataset")
+                ddir = cohort_mod.dataset_dir(dsid)
+                if not os.path.isdir(ddir):
+                    return self._err(404, "unknown cohort dataset")
+                shutil.rmtree(ddir)
+                return self._json({"ok": True, "deleted": dsid})
+        except Exception as e:  # noqa: BLE001
+            return self._err(500, str(e))
         m = re.match(r"^/api/drafts/([^/]+)$", u.path)
         if m:
             with _model_drafts_lock:
@@ -2817,6 +3380,8 @@ def recreate_payload(slug):
             "ok": True, "slug": slug, "title": meta.get("title") or slug,
             "job_name": str(spec.get("name") or meta.get("title") or slug),
             "model_id": model_id, "mode": mode,
+            "run_type": str(spec.get("run_type") or mode),
+            "cohort_dataset_id": str(spec.get("cohort_dataset_id") or spec.get("dataset_id") or meta.get("dataset_id") or ""),
             "n_founders": int(spec.get("n_founders", meta.get("n_founders") or 100) or 100),
             "divCV": float(spec.get("divCV", meta.get("divCV") if meta.get("divCV") is not None else 0.072) or 0.0),
             "duration_h": float(spec.get("duration_h", meta.get("duration_h") or 144.0) or 144.0),

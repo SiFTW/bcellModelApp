@@ -13,3 +13,6 @@ julia/outputs/
 __pycache__/
 
 data/models/
+
+# runtime cohort datasets (uploaded/parsed)
+data/cohort/datasets/
