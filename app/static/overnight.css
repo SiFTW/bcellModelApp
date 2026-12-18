@@ -1052,6 +1052,7 @@ svg.sbgn-svg {
   height: auto;
   min-width: 0;
   max-width: none;
+  overflow: visible;
   user-select: none;
   -webkit-user-select: none;
   font-family: inherit;

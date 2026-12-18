@@ -248,10 +248,11 @@
       const yCasp = (zMito ? zMito.y + zMito.h : 60) + gap;
       const zCasp = addZone('Caspase cascade & cell death', rightX, yCasp, rightW, 3, casp, { fill: '#f3eff7', stroke: '#8b6bb8', label: '#5b3f86' }, 360);
     } else {
-      // generic spacious structured grid
-      W = 1800;
-      const cols = Math.max(2, Math.ceil(Math.sqrt(Math.max(1, names.length) * 0.9)));
-      addZone(mname || 'Species', 60, 60, W - 120, cols, names.slice(), baseStyle);
+      // generic structured grid sized to the module (avoid huge sparse zones for small modules)
+      const cols = Math.min(4, Math.max(2, Math.ceil(Math.sqrt(Math.max(1, names.length)))));
+      const zoneW = Math.max(640, Math.min(1300, cols * 300 + 52));
+      W = Math.max(900, zoneW + 120);
+      addZone(mname || 'Species', 60, 60, zoneW, cols, names.slice(), baseStyle);
     }
     // place any remaining species in a fallback zone
     const left = names.filter(n => !used.has(n));
