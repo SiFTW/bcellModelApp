@@ -933,7 +933,9 @@
         boxes.push(p);
       });
       const allKnown = !boxes.some(p => p.fallback);
-      let ex = 280, ey = knownCount ? Math.max(bottomY + 180, ...boxes.map(b => (b.fallback ? 0 : b.y + b.h)) + 70) : 150, ecol = 0;
+      let maxKnownBottom = 0;
+      boxes.forEach(b => { if (!b.fallback) maxKnownBottom = Math.max(maxKnownBottom, b.y + b.h); });
+      let ex = 280, ey = knownCount ? Math.max(bottomY + 180, maxKnownBottom + 70) : 150, ecol = 0;
       boxes.forEach(p => {
         if (!p.fallback) return;
         p.x = ex; p.y = ey; p.w = 360; p.h = 118;
@@ -958,7 +960,7 @@
       }
       const bottomBoxes = boxes.filter(p => !p.fallback).map(p => p.y + p.h);
       if (linkPos) bottomBoxes.push(linkPos.y + linkPos.h);
-      if (boxes.some(p => p.fallback)) bottomBoxes.push(ey + 150);
+      if (boxes.some(p => p.fallback)) bottomBoxes.push(Math.max(...boxes.filter(p => p.fallback).map(p => p.y + p.h)));
       const H = Math.max(1180, 132 + fates.length * 38 + 48, 124 + inputs.length * 96 + 50, (bottomBoxes.length ? Math.max.apply(null, bottomBoxes) : 0) + 56);
 
       const svg = [];
