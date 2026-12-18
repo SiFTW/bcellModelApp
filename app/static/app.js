@@ -5227,6 +5227,7 @@ async function renderRun(app, slug) {
       '<div id="lineageRegionLegend" class="lineage-region-legend hidden-section"></div>' +
     '</section>' +
     '<section class="card" id="snapCard"><h2>Snapshots</h2><div id="snapStatus" class="status-box" style="display:none"></div>' +
+      '<div id="snapStrideNote" class="chart-note hidden-section"></div>' +
       '<div id="snapBody" class="hidden-section">' +
         '<div class="player-controls">' +
           '<button type="button" id="playBtn" class="primary">Play</button>' +
@@ -5797,6 +5798,15 @@ async function renderRun(app, slug) {
   const steps = Array.isArray(framesMeta.steps) ? framesMeta.steps : [];
   const fields = Array.isArray(framesMeta.fields) ? framesMeta.fields : [];
   const types = Array.isArray(framesMeta.types) ? framesMeta.types : [];
+  const snapStrideN = Math.max(1, Number(meta.snapshot_stride || framesMeta.snapshot_stride || 1) || 1);
+  const snapStrideNoteEl = $('#snapStrideNote');
+  if (snapStrideNoteEl && snapStrideN > 1 && steps.length) {
+    snapStrideNoteEl.textContent = 'Snapshot storage: this result keeps ' + steps.length +
+      ' stored frame' + (steps.length === 1 ? '' : 's') + ' sampled every ' + snapStrideN +
+      ' simulated hour' + (snapStrideN === 1 ? '' : 's') + ' from the hourly spatial run, because the full snapshot table exceeded the 120 MiB result-snapshot cap. ' +
+      'The Time series plot uses every hourly summary point; snapshot-based tools (player, regions, cell-cycle snapshots) use these stored frames.';
+    snapStrideNoteEl.classList.remove('hidden-section');
+  }
   if (!steps.length) {
     $('#snapNone').classList.remove('hidden-section');
     startCellCycleSection({ getRegions: () => [], getRegionSpec: () => null });

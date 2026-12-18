@@ -158,6 +158,8 @@ would exceed ~120 MB).
 
 ## Divergences from the upstream spatial engine copy
 
+Spatial result snapshots are capped at 120 MiB when imported; larger spatial runs are stored with a time stride (for example every 25th hourly frame) so the result remains downloadable, and the Snapshots card shows a note giving the stored frame count and stride. Time-series summaries always keep every hourly point; reduce founders or stored species if you need denser stored snapshots.
+
 `julia/src/spatial.jl` is a copy of `spatialBcellModel/src/spatial.jl` with
 marked patches (`APP-COPY PATCH`): custom input-curve point lists from
 the job config (`tlr_ss_points`, `tlr_tc_points`, `bcr_*`, `nik_*`) override
