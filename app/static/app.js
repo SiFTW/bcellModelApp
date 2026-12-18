@@ -1125,6 +1125,8 @@ function buildLineageLayout(data, founderFilter) {
   /* divCV=0 runs record only ONE representative daughter per division (the other
      daughter is identical and folded into cellsRepresented). Mirror that daughter's
      subtree so both branches of every division are visible on the tree. */
+  const divNodes = Array.from(byId.values()).filter(n => n.fate === 1);
+  const representativeSingleDaughter = divNodes.length > 0 && divNodes.every(n => n.children.length === 1);
   let ghostId = -1, cloneCount = 0;
   const cloneSubtree = n => {
     const c = { id: ghostId--, parent: n.parent, founder: n.founder, gen: n.gen, tb: n.tb, te: n.te,
@@ -1136,7 +1138,7 @@ function buildLineageLayout(data, founderFilter) {
   const countClones = x => { cloneCount++; x.children.forEach(countClones); };
   const expand = n => {
     n.children.forEach(expand);
-    if (n.children.length === 1 && n.fate === 1) {
+    if (representativeSingleDaughter && n.children.length === 1 && n.fate === 1) {
       const sib = cloneSubtree(n.children[0]);
       n.children.push(sib);
       countClones(sib);
@@ -1466,8 +1468,12 @@ function lineageGenerationSeries(data, times) {
     const id = Number(n[0]), p = Number(n[1] || 0);
     if (p && p !== id && ids.has(p)) childCount.set(p, (childCount.get(p) || 0) + 1);
   });
-  let weighted = false;
-  nodes.forEach(n => { if (Number(n[6]) === 1 && (childCount.get(Number(n[0])) || 0) === 1) weighted = true; });
+  // Only folded representative lineages (divCV=0 imports) store one daughter per
+  // division for every division node. A normal event/snapshot lineage can have a
+  // few division nodes with one recorded child (e.g. a daughter alive at the end),
+  // so never trigger exponential weighting from a single such node.
+  const divNodes = nodes.filter(n => Number(n[6]) === 1);
+  const weighted = divNodes.length > 0 && divNodes.every(n => (childCount.get(Number(n[0])) || 0) === 1);
   const genSet = new Set();
   nodes.forEach(n => genSet.add(Number(n[3])));
   const gens = Array.from(genSet).sort((a, b) => a - b);
