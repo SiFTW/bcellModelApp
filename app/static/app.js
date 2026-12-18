@@ -496,17 +496,11 @@ function niceTicks(min, max, count) {
 }
 
 /* ---------- mean ± SD variable pairing helpers ---------- */
-/* Hide sd_X companion variables when mean_X is available (SD is drawn as a shaded band). */
+/* Never offer SD-only variables: SD is shown as a mean ± SD shaded error band.
+   Replicate SD columns (rep_sd_*) and cell SD columns (sd_*) are paired with their
+   mean/primary variable instead of being plotted as standalone lines. */
 function seriesVarPairs(vars) {
-  const arr = (vars || []).map(v => String(v));
-  const set = new Set(arr);
-  const dropped = new Set();
-  arr.forEach(v => {
-    if (/^rep_sd_/.test(v)) { dropped.add(v); return; }
-    const m = /^sd_(.+)$/.exec(v);
-    if (m && set.has('mean_' + m[1])) dropped.add(v);
-  });
-  return arr.filter(v => !dropped.has(v));
+  return (vars || []).map(v => String(v)).filter(v => !/^rep_sd_/.test(v) && !/^sd_/.test(v));
 }
 function sdColumnFor(varName, columns) {
   const m = /^mean_(.+)$/.exec(String(varName || ''));
@@ -519,20 +513,16 @@ function repSdColumnFor(varName, columns) {
   return Array.isArray(columns) && columns.indexOf(cand) !== -1 ? cand : null;
 }
 function seriesDisplayBase(varName) {
-  const s = String(varName === null || varName === undefined ? '' : varName);
-  let m = /^mean_(.+)$/.exec(s);
-  if (m) return m[1];
-  m = /^sd_(.+)$/.exec(s);
-  if (m) return m[1];
-  m = /^rep_sd_mean_(.+)$/.exec(s);
-  if (m) return m[1];
+  let s = String(varName === null || varName === undefined ? '' : varName);
+  s = s.replace(/^rep_sd_mean_/, '').replace(/^rep_sd_/, '').replace(/^mean_/, '').replace(/^sd_/, '');
   return s;
 }
 function seriesFriendlyLabel(varName, hasSd) {
   const s = String(varName === null || varName === undefined ? '' : varName);
   const m = /^mean_(.+)$/.exec(s);
   if (m) return m[1] + (hasSd ? ' (mean ± SD)' : ' (mean)');
-  return seriesDisplayBase(s);
+  const base = seriesDisplayBase(s);
+  return hasSd ? (base + ' (mean ± SD)') : base;
 }
 function resolveSeriesVarName(text, vars, columns) {
   const list = (Array.isArray(vars) && vars.length ? vars : (columns || []).filter(c => c !== 'time_h' && c !== 'time'))
@@ -2724,6 +2714,18 @@ async function renderHome(app, query) {
         '<label class="inline-check"><input type="checkbox" id="showCytokineFields"> Show cytokine fields</label>' +
         '<label class="field"><span class="lbl">Cytokine field</span><select id="builderFieldSignal"><option value="__dose">Combined NIK dose</option></select></label>' +
       '</div>' +
+      '<div class="grid-form" style="margin-bottom:4px">' +
+        '<label class="field" for="snapshotCap"><span class="lbl">Snapshot storage cap (spatial)</span><select id="snapshotCap">' +
+          '<option value="120" selected>Default — up to 120 MB</option>' +
+          '<option value="300">More frames — up to 300 MB</option>' +
+          '<option value="600">Dense frames — up to 600 MB</option>' +
+          '<option value="1200">Very dense — up to 1.2 GB</option>' +
+          '<option value="2400">Maximum practical — up to 2.4 GB</option>' +
+          '<option value="custom">Custom cap…</option>' +
+        '</select></label>' +
+        '<label class="field hidden-section" id="snapshotCapCustomWrap" for="snapshotCapCustom"><span class="lbl">Custom cap (MB)</span><input type="number" id="snapshotCapCustom" min="60" max="4096" step="10" value="500"><span class="field-hint">Allowed range 60–4096 MB.</span></label>' +
+      '</div>' +
+      '<p class="muted" id="snapshotCapEstimate" style="font-size:12.5px;margin:0 0 10px"></p>' +
       '<div id="arrPresetWrap"><label class="field" style="max-width:520px"><span class="lbl">Arrangement preset</span><select id="arrPreset"><option value="">(loading…)</option></select></label>' +
         '<p class="muted" id="arrPresetDesc" style="margin-top:8px"></p>' +
         '<div id="presetPreviewWrap" class="preset-preview-wrap" style="margin-top:10px">' +
@@ -4340,6 +4342,51 @@ async function renderHome(app, query) {
   });
   function currentArrKind() { const r = $('input[name="arrKind"]:checked'); return r ? r.value : 'preset'; }
   function currentDim() { const r = $('input[name="arrDim"]:checked'); return r ? Number(r.value) : 2; }
+  function snapshotCapValueMB() {
+    const sel = $('#snapshotCap');
+    if (!sel) return 120;
+    let v;
+    if (sel.value === 'custom') {
+      const inp = $('#snapshotCapCustom');
+      v = num(inp ? inp.value : NaN, 500);
+    } else {
+      v = num(sel.value, 120);
+    }
+    if (!Number.isFinite(v)) v = 120;
+    return Math.round(clamp(v, 60, 4096));
+  }
+  function updateSnapshotCapField() {
+    const sel = $('#snapshotCap');
+    const wrap = $('#snapshotCapCustomWrap');
+    if (sel && wrap) wrap.classList.toggle('hidden-section', sel.value !== 'custom');
+    updateSnapshotEstimate();
+  }
+  function updateSnapshotEstimate() {
+    const el = $('#snapshotCapEstimate');
+    if (!el) return;
+    const capMB = snapshotCapValueMB();
+    const nfRaw = parseInt(($('#nFounders') || {}).value, 10);
+    const founders = (Number.isFinite(nfRaw) && nfRaw >= 1) ? nfRaw : 100;
+    const durRaw = num(($('#durationH') || {}).value, 72);
+    const dur = (Number.isFinite(durRaw) && durRaw > 0) ? durRaw : 72;
+    const storeAll = !!($('#storeAllSpecies') && $('#storeAllSpecies').checked);
+    const speciesCount = storeAll ? Math.max(282, allSpecies.length || 282) : Math.max(selectedSpecies.size, 8);
+    const cols = speciesCount + 10; // metadata columns + cell-cycle markers
+    const rowBytes = cols * 14 + 80; // rough CSV bytes per alive tumour cell row
+    const maxCells = 4000;
+    const avgCells = Math.min(maxCells, Math.max(founders, founders * 2.5));
+    const frames = Math.max(1, Math.floor(dur)) + 1;
+    const rawBytes = avgCells * rowBytes * frames;
+    const capBytes = capMB * 1024 * 1024;
+    const stride = Math.max(1, Math.floor(rawBytes / capBytes) + 1);
+    const storedFrames = Math.floor(Math.floor(dur) / stride) + 1;
+    const fmtBytes = b => b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(2) + ' GB' : b >= 1024 ** 2 ? (b / 1024 ** 2).toFixed(0) + ' MB' : (b / 1024).toFixed(0) + ' KB';
+    let txt = 'Rough estimate per simulation condition/replicate: full hourly snapshots ~' + fmtBytes(rawBytes) + ' (~' + frames + ' frames, ~' + avgCells + ' average cells, ' + cols + ' columns). ' +
+      'Stored result snapshots capped at ' + capMB + ' MB (~' + storedFrames + ' of ' + frames + ' frames, estimated stride ~' + stride + ' h). ' +
+      'Estimates depend on cell growth and condition; larger caps store more frames but make result files and the snapshot player slower to load.';
+    if (capMB > 1000) txt += ' Large snapshot caps are intended for local analysis; check available server disk.';
+    el.textContent = txt;
+  }
   $$('input[name="arrKind"]').forEach(r => r.addEventListener('change', () => {
     const custom = currentArrKind() === 'custom';
     $('#arrPresetWrap').classList.toggle('hidden-section', custom);
@@ -4361,6 +4408,13 @@ async function renderHome(app, query) {
     scheduleBuilderFieldFetch();
   });
   $('#stromalType').innerHTML = DEFAULT_STROMAL_TYPES.map(t => '<option value="' + esc(t) + '">' + esc(t) + '</option>').join('');
+  const snapCapSelectEl = $('#snapshotCap');
+  if (snapCapSelectEl) snapCapSelectEl.addEventListener('change', updateSnapshotCapField);
+  const snapCapCustomEl = $('#snapshotCapCustom');
+  if (snapCapCustomEl) snapCapCustomEl.addEventListener('input', updateSnapshotEstimate);
+  const durationEstEl = $('#durationH');
+  if (durationEstEl) { durationEstEl.addEventListener('input', updateSnapshotEstimate); durationEstEl.addEventListener('change', updateSnapshotEstimate); }
+  updateSnapshotCapField();
 
   /* --- species storage selector --- */
   function updateSpeciesCount() {
@@ -4385,6 +4439,7 @@ async function renderHome(app, query) {
       $$('.species-check', host).forEach(cb => cb.addEventListener('change', () => {
         if (cb.checked) selectedSpecies.add(cb.value); else selectedSpecies.delete(cb.value);
         updateSpeciesCount();
+        updateSnapshotEstimate();
       }));
     }
     updateSpeciesCount();
@@ -4396,10 +4451,10 @@ async function renderHome(app, query) {
     wrap.classList.toggle('hidden-section', !!all.checked);
     $$('input, button', wrap).forEach(el => { el.disabled = !!all.checked; });
   }
-  $('#storeAllSpecies').addEventListener('change', syncStoreAllToggle);
+  $('#storeAllSpecies').addEventListener('change', () => { syncStoreAllToggle(); updateSnapshotEstimate(); });
   $('#speciesFilter').addEventListener('input', renderSpeciesList);
-  $('#speciesSelectAll').addEventListener('click', () => { allSpecies.forEach(n => selectedSpecies.add(n)); renderSpeciesList(); });
-  $('#speciesSelectNone').addEventListener('click', () => { selectedSpecies.clear(); renderSpeciesList(); });
+  $('#speciesSelectAll').addEventListener('click', () => { allSpecies.forEach(n => selectedSpecies.add(n)); renderSpeciesList(); updateSnapshotEstimate(); });
+  $('#speciesSelectNone').addEventListener('click', () => { selectedSpecies.clear(); renderSpeciesList(); updateSnapshotEstimate(); });
   renderSpeciesList();
   syncStoreAllToggle();
 
@@ -4721,8 +4776,8 @@ async function renderHome(app, query) {
   if (builderFieldSelEl) builderFieldSelEl.addEventListener('change', () => { updateBuilderFieldLegend(); drawSpatial(); });
   const nFoundersEl = $('#nFounders');
   if (nFoundersEl) {
-    nFoundersEl.addEventListener('input', scheduleBuilderFieldFetch);
-    nFoundersEl.addEventListener('change', scheduleBuilderFieldFetch);
+    nFoundersEl.addEventListener('input', () => { scheduleBuilderFieldFetch(); updateSnapshotEstimate(); });
+    nFoundersEl.addEventListener('change', () => { scheduleBuilderFieldFetch(); updateSnapshotEstimate(); });
   }
   renderPointsList(); drawSpatial();
 
@@ -4786,6 +4841,7 @@ async function renderHome(app, query) {
         arrangement,
         condition_name: firstCond ? firstCond.name : 'Condition 1'
       };
+      if (mode === 'spatial') payload.snapshot_cap_mb = snapshotCapValueMB();
       if (conditionPayload.length > 1) payload.conditions = conditionPayload;
       if (importState.analyses && importState.analyses.length && importState.resolvedModelId === modelId) {
         payload.sheet_analyses = importState.analyses;
@@ -4895,7 +4951,18 @@ async function renderHome(app, query) {
         targets.forEach(t => { if (Array.isArray(t) && t[0]) addTreatmentRow(resolveParamTargetName(String(t[0])), num(t[1], 1)); });
         if (!$$('.target-row', trtHost).length) addTreatmentRow('', 1);
       }
-      // spatial arrangement
+      // spatial arrangement + snapshot storage cap
+      const capRaw = cfg.snapshot_cap_mb;
+      if (capRaw !== undefined && capRaw !== null && Number.isFinite(Number(capRaw))) {
+        const capVal = Math.round(clamp(Number(capRaw), 60, 4096));
+        const capSel = $('#snapshotCap');
+        if (capSel) {
+          const match = Array.from(capSel.options).find(o => o.value !== 'custom' && Math.abs(Number(o.value) - capVal) < 1);
+          if (match) capSel.value = match.value;
+          else { capSel.value = 'custom'; const ci = $('#snapshotCapCustom'); if (ci) ci.value = capVal; }
+          updateSnapshotCapField();
+        }
+      }
       if (mode === 'spatial') {
         const arr = cfg.arrangement && typeof cfg.arrangement === 'object' ? cfg.arrangement : { kind: 'preset', preset: '' };
         if (arr.kind === 'custom') {
@@ -4925,6 +4992,7 @@ async function renderHome(app, query) {
       }
       drawSpatial();
       scheduleBuilderFieldFetch();
+      updateSnapshotEstimate();
       let txt = 'Loaded all settings from result "' + (cfg.title || cfg.slug) + '". Press “Submit run” to recreate the identical simulation, or adjust input curves, mutations or other options first.';
       if (warnings.length) txt += ' Notes: ' + warnings.join(' ');
       if (notice) setStatus(notice, txt, warnings.length ? 'info' : 'success');
@@ -4992,6 +5060,7 @@ async function renderHome(app, query) {
 
   Object.keys(editors).forEach(k => drawPreview(editors[k]));
   drawSpatial();
+  updateSnapshotEstimate();
   if (errors.length) setStatus(statusEl, 'Some preset data could not be loaded (defaults are in use):\n' + errors.join('\n'), 'error');
   const recreateSlug = query && typeof query.get === 'function' ? query.get('recreate') : '';
   if (recreateSlug) {
@@ -5413,7 +5482,7 @@ async function renderRun(app, slug) {
       const vResolved = resolveSeriesVarName(vInput, vars, columns);
       const v = vResolved || vInput;
       const varLabel = vResolved ? seriesFriendlyLabel(v, hasSdForVar(v)) : vInput;
-      const vi = columns.indexOf(v);
+      const vi = vResolved ? columns.indexOf(vResolved) : -1;
       const cellSdName = sdColumnFor(v, columns);
       const repSdName = repSdColumnFor(v, columns);
       const hasChoice = runReplicates > 1 && !!cellSdName && !!repSdName;
@@ -5444,7 +5513,9 @@ async function renderRun(app, slug) {
         });
       }
       const mainView = applyValuePresentation(pts, (sdi !== -1 && bands.some(b => b)) ? bands : null, foldMode);
-      let noteTxt = vi === -1 ? 'Variable “' + (varLabel || vInput) + '” is not present in this series.' :
+      let noteTxt = vi === -1 ? (/^(rep_sd_|sd_)/.test(vInput)
+        ? '“' + vInput + '” is a standard-deviation column; choose its variable to plot the mean with a ± SD error band.'
+        : 'Variable “' + (varLabel || vInput) + '” is not present in this series.') :
         (rows.length + ' time points · variable ' + varLabel +
           (sdi !== -1 ? ' · shaded band = ± SD ' + (sdKind === 'replicate' ? 'across ' + runReplicates + ' replicates' : 'across cells') : '') +
           ' · ' + (runReplicates > 1 ? runReplicates + ' replicates' : 'single replicate'));
@@ -5599,10 +5670,11 @@ async function renderRun(app, slug) {
       const rawText = selEl ? selEl.value : '';
       const state = runExportState;
       if (!state) return { error: 'No series data to export' };
-      const v = resolveSeriesVarName(rawText, state.vars || [], state.columns) || rawText;
+      const vResolved = resolveSeriesVarName(rawText, state.vars || [], state.columns);
+      const v = vResolved || rawText;
       const baseLabel = seriesDisplayBase(v);
-      const vi = state.columns.indexOf(v);
-      if (vi === -1) return { error: 'Variable “' + rawText + '” is not present in this series.' };
+      const vi = vResolved ? state.columns.indexOf(vResolved) : -1;
+      if (vi === -1) return { error: 'Variable “' + rawText + '” is not present in this series (SD-only columns are shown as error bands on their mean variable).' };
       const errModeEl = $('#runErrMode');
       const sdName = chosenErrorColumn(v, state.columns, errModeEl ? errModeEl.value : 'replicate', state.replicates || 1);
       const sdi = sdName ? state.columns.indexOf(sdName) : -1;
@@ -5801,9 +5873,11 @@ async function renderRun(app, slug) {
   const snapStrideN = Math.max(1, Number(meta.snapshot_stride || framesMeta.snapshot_stride || 1) || 1);
   const snapStrideNoteEl = $('#snapStrideNote');
   if (snapStrideNoteEl && snapStrideN > 1 && steps.length) {
+    const snapCapLabel = (meta.snapshot_cap_mb !== undefined && meta.snapshot_cap_mb !== null && Number(meta.snapshot_cap_mb) > 0)
+      ? (Number(meta.snapshot_cap_mb) + ' MB') : '120 MiB';
     snapStrideNoteEl.textContent = 'Snapshot storage: this result keeps ' + steps.length +
       ' stored frame' + (steps.length === 1 ? '' : 's') + ' sampled every ' + snapStrideN +
-      ' simulated hour' + (snapStrideN === 1 ? '' : 's') + ' from the hourly spatial run, because the full snapshot table exceeded the 120 MiB result-snapshot cap. ' +
+      ' simulated hour' + (snapStrideN === 1 ? '' : 's') + ' from the hourly spatial run, because the full snapshot table exceeded the ' + snapCapLabel + ' result-snapshot cap. ' +
       'The Time series plot uses every hourly summary point; snapshot-based tools (player, regions, cell-cycle snapshots) use these stored frames.';
     snapStrideNoteEl.classList.remove('hidden-section');
   }
@@ -7709,7 +7783,10 @@ async function renderCompare(app, query) {
   function cmpCurrentVar() {
     const text = varSel ? String(varSel.value || '') : '';
     const r = resolveSeriesVarName(text, cmpVarVars, null);
-    return r || text.trim() || urlVar || 'n_tumour';
+    if (r) return r;
+    const fallback = text.trim() || urlVar || '';
+    if (fallback && !/^(rep_sd_|sd_)/.test(fallback)) return fallback;
+    return 'n_tumour';
   }
   function syncCmpVarInput(canonical) {
     if (!varSel) return;

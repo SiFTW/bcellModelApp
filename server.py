@@ -914,6 +914,8 @@ def run_job(job_id):
                 "replicate_seeds": [base_seed + rk for rk in range(n_rep)],
                 "seed": base_seed,
             }
+            if spec.get("mode") == "spatial":
+                meta_extra["snapshot_cap_mb"] = importer_mod.normalize_snapshot_cap_mb(spec.get("snapshot_cap_mb"))
             if multi:
                 meta_extra["condition"] = cond_name
                 meta_extra["run_group"] = job_id
@@ -1038,7 +1040,7 @@ class Handler(BaseHTTPRequestHandler):
                 html = open(p, encoding="utf-8").read()
                 # Cache-bust local assets by mtime so a browser that kept an old SPA bundle
                 # reloads the matching JS/CSS after server updates.
-                for fn in ("style.css", "overnight.css", "analysis_ui.js", "model_graph_ui.js", "app.js"):
+                for fn in ("style.css", "overnight.css", "help.css", "analysis_ui.js", "model_graph_ui.js", "app.js", "help_ui.js"):
                     try:
                         ver = int(os.path.getmtime(os.path.join(STATIC_DIR, fn)))
                     except OSError:
@@ -1887,6 +1889,8 @@ class Handler(BaseHTTPRequestHandler):
                             body["parameter_aliases"] = _aliases
                         _ensure_spec_signal_curves(body, _manifest_signal_parameters(_man))
                     _normalize_spec_curves(body)
+                    if str(body.get("mode", "")).lower() == "spatial":
+                        body["snapshot_cap_mb"] = importer_mod.normalize_snapshot_cap_mb(body.get("snapshot_cap_mb"))
                     _analyses = body.get("sheet_analyses") if isinstance(body.get("sheet_analyses"), list) else None
                     if _analyses is None and _man and isinstance(_man.get("sheet_analyses"), list):
                         _analyses = _man.get("sheet_analyses")
@@ -2819,6 +2823,7 @@ def recreate_payload(slug):
             "seed": int(spec.get("seed", 123) if spec.get("seed") is not None else 123),
             "replicates": max(1, int(spec.get("replicates", meta.get("replicates", 1)) or 1)),
             "cores": int(spec.get("cores", 8) or 8),
+            "snapshot_cap_mb": importer_mod.normalize_snapshot_cap_mb(spec.get("snapshot_cap_mb", meta.get("snapshot_cap_mb"))),
             "screen": _spec_bool(spec.get("screen"), True),
             "curves": curves, "mutations": muts, "treatment": treatment,
             "arrangement": arrangement,
@@ -2845,6 +2850,7 @@ def recreate_payload(slug):
         "seed": int(meta.get("seed", 123) if meta.get("seed") is not None else 123),
         "replicates": _meta_replicates(meta),
         "cores": 8,
+        "snapshot_cap_mb": importer_mod.normalize_snapshot_cap_mb(meta.get("snapshot_cap_mb")),
         "screen": bool(meta.get("screened", True)) if meta.get("screened") is not None else True,
         "curves": {}, "mutations": [], "treatment": {},
         "arrangement": {"kind": "preset", "preset": ""},

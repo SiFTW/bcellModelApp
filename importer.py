@@ -17,6 +17,19 @@ import time
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
 RESULTS_ROOT = os.path.join(APP_ROOT, "data", "results")
 SNAPSHOT_CAP_BYTES = 120 * 1024 * 1024
+DEFAULT_SNAPSHOT_CAP_MB = 120
+MIN_SNAPSHOT_CAP_MB = 60
+MAX_SNAPSHOT_CAP_MB = 4096
+
+
+def normalize_snapshot_cap_mb(value, default=DEFAULT_SNAPSHOT_CAP_MB):
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        v = float(default)
+    if not math.isfinite(v):
+        v = float(default)
+    return int(round(max(MIN_SNAPSHOT_CAP_MB, min(MAX_SNAPSHOT_CAP_MB, v))))
 
 
 def slugify(s):
@@ -163,12 +176,13 @@ def _parse_config_txt(path):
     return cfg
 
 
-def _stride_copy_snapshots(src, dst):
+def _stride_copy_snapshots(src, dst, cap_mb=None):
+    cap_bytes = normalize_snapshot_cap_mb(cap_mb) * 1024 * 1024
     size = os.path.getsize(src)
-    if size <= SNAPSHOT_CAP_BYTES:
+    if size <= cap_bytes:
         shutil.copy(src, dst)
         return 1
-    stride = int(size / SNAPSHOT_CAP_BYTES) + 1
+    stride = int(size / cap_bytes) + 1
     with open(src, newline="") as fin, open(dst, "w", newline="") as fout:
         r = csv.reader(fin)
         w = csv.writer(fout)
@@ -602,9 +616,10 @@ def import_spatial_run_dir(run_dir, screened, slug_override=None, title=None, me
             shutil.rmtree(tmp_stats_dir, ignore_errors=True)
     has_snap = os.path.isfile(os.path.join(run_dir, "snapshots.csv"))
     snap_stride = 1
+    snap_cap_mb = normalize_snapshot_cap_mb((meta_extra or {}).get("snapshot_cap_mb"))
     if has_snap:
         snap_stride = _stride_copy_snapshots(os.path.join(run_dir, "snapshots.csv"),
-                                             os.path.join(d, "snapshots.csv"))
+                                             os.path.join(d, "snapshots.csv"), cap_mb=snap_cap_mb)
     tim = _parse_kv(os.path.join(run_dir, "timing.txt"))
     cfg = _parse_config_txt(os.path.join(run_dir, "config.txt"))
     runname = cfg.get("runname") or tim.get("runname") or os.path.basename(run_dir.rstrip("/"))
@@ -622,7 +637,7 @@ def import_spatial_run_dir(run_dir, screened, slug_override=None, title=None, me
         "n_founders": int(float(cfg.get("n_tumour", 0) or 0)) or None,
         "duration_h": float(cfg.get("duration_h", tmax)),
         "source": run_dir, "screened": bool(screened),
-        "has_snapshots": has_snap, "snapshot_stride": snap_stride,
+        "has_snapshots": has_snap, "snapshot_stride": snap_stride, "snapshot_cap_mb": snap_cap_mb,
         "series_vars": _series_vars(summary),
         "created": _mtime_iso(run_dir),
         "replicates": 1,
@@ -970,8 +985,9 @@ def import_spatial_replicate_dirs(run_dirs, screened, slug_override=None, title=
             shutil.copy(sp, os.path.join(d, name))
     has_snap = os.path.isfile(os.path.join(first, "snapshots.csv"))
     snap_stride = 1
+    snap_cap_mb = normalize_snapshot_cap_mb(meta_extra.get("snapshot_cap_mb"))
     if has_snap:
-        snap_stride = _stride_copy_snapshots(os.path.join(first, "snapshots.csv"), os.path.join(d, "snapshots.csv"))
+        snap_stride = _stride_copy_snapshots(os.path.join(first, "snapshots.csv"), os.path.join(d, "snapshots.csv"), cap_mb=snap_cap_mb)
     _aggregate_named_csv(rep_dirs, "summary.csv", os.path.join(d, "series.csv"), count_source="summary.csv", count_col="n_tumour")
     shutil.copy(os.path.join(d, "series.csv"), os.path.join(d, "summary.csv"))
     if any(os.path.isfile(os.path.join(rd, "species_series.csv")) for rd in rep_dirs):
@@ -998,7 +1014,7 @@ def import_spatial_replicate_dirs(run_dirs, screened, slug_override=None, title=
         "duration_h": float(cfg.get("duration_h", tmax)),
         "source": os.path.dirname(first) if len(run_dirs) > 1 else first,
         "screened": bool(screened),
-        "has_snapshots": has_snap, "snapshot_stride": snap_stride,
+        "has_snapshots": has_snap, "snapshot_stride": snap_stride, "snapshot_cap_mb": snap_cap_mb,
         "series_vars": _series_vars(os.path.join(d, "series.csv")),
         "created": _mtime_iso(first),
         "replicates": int(reps),
