@@ -10,7 +10,9 @@ Type=simple
 WorkingDirectory=%h/bcellModelApp
 # Local token / sandbox overrides (never committed).
 EnvironmentFile=-%h/.config/bcell-model-app.env
-ExecStart=/usr/bin/python3 %h/bcellModelApp/sandbox/spawner.py
+# Activate the docker group for the spawner even if the long-running user
+# manager started before this account was added to the docker group.
+ExecStart=/usr/bin/sg docker -c "exec /usr/bin/python3 %h/bcellModelApp/sandbox/spawner.py"
 Environment=PYTHONUNBUFFERED=1
 Restart=always
 RestartSec=5
