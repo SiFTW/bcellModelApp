@@ -1,6 +1,7 @@
 """Unit tests for the isolated Julia sandbox archive, spawner and client."""
 import base64
 import io
+import queue
 import json
 import os
 import shutil
@@ -22,7 +23,8 @@ if APP_ROOT not in sys.path:
 from sandbox import common  # noqa: E402
 import server  # noqa: E402
 from sandbox import spawner  # noqa: E402
-from sandbox.client import SandboxClient, SandboxError, SandboxPool, SandboxProcess  # noqa: E402
+from sandbox.client import (SandboxClient, SandboxError, SandboxPool, SandboxProcess,
+                            SandboxUnavailableError)  # noqa: E402
 
 
 def _tar_with(entries):
@@ -586,8 +588,41 @@ class PoolTests(unittest.TestCase):
 
     def test_all_workers_unavailable_raises(self):
         pool = self._pool(FakeWorker("a", health_error="down"), FakeWorker("b", health_error="down"))
-        with self.assertRaises(SandboxError):
+        with self.assertRaises(SandboxUnavailableError):
             SandboxProcess(pool, "bulk", {"bulk_config.json": b"{}"}, {}, _LogSink(), timeout_s=60)
+
+    def test_all_workers_lost_midrun_raises_unavailable(self):
+        a = FakeWorker("a")
+        pool = self._pool(a)
+        p = SandboxProcess(pool, "bulk", {"bulk_config.json": b"{}"}, {}, _LogSink(),
+                           timeout_s=60, cpus=2, mem_limit_mb=512)
+        a.statuses[p.sandbox_id] = SandboxError("lost", status_code=404)
+        with self.assertRaises(SandboxUnavailableError):
+            p.poll()
+
+    def test_requeue_inflight_jobs_on_startup(self):
+        tmp = tempfile.mkdtemp(prefix="requeue-test-")
+        old_jobs, old_q = server.JOBS_DIR, server.job_queue
+        try:
+            server.JOBS_DIR = tmp
+            server.job_queue = queue.Queue()
+            for jid, status in [("run1", "running"), ("queued1", "queued"), ("done1", "done")]:
+                server.write_status(jid, {"id": jid, "status": status, "progress": {"stage": "running"},
+                                          "error": "old"})
+            n = server.requeue_inflight_jobs()
+            self.assertEqual(n, 2)
+            items = []
+            while not server.job_queue.empty():
+                items.append(server.job_queue.get_nowait())
+            self.assertEqual(sorted(items), ["queued1", "run1"])
+            r = server.read_status("run1")
+            self.assertEqual(r["status"], "queued")
+            self.assertIsNone(r["error"])
+            self.assertIn("requeued", r["progress"]["detail"])
+            self.assertEqual(server.read_status("done1")["status"], "done")
+        finally:
+            server.JOBS_DIR, server.job_queue = old_jobs, old_q
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_server_parser_and_client_factory(self):
         raw = "jlp|http://100.64.0.1:8788|t1;server2|http://100.64.0.2:8788|t2"

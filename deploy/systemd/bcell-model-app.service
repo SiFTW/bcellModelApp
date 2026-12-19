@@ -1,4 +1,6 @@
 [Unit]
+# Never give up restarting after transient boot/Docker/network failures.
+StartLimitIntervalSec=0
 Description=Multiscale Modelling Tool live web server
 After=network-online.target
 Wants=network-online.target
@@ -14,7 +16,7 @@ Environment=BCELLAPP_PORT=8030
 # Bind all interfaces inside the host's private Tailscale/firewalled network.
 Environment=BCELLAPP_HOST=0.0.0.0
 Restart=always
-RestartSec=3
+RestartSec=5
 
 [Install]
 WantedBy=default.target

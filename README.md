@@ -184,7 +184,10 @@ The live workstation deployment uses per-user systemd units tracked in
   Ubuntu hosts can be configured through `BCELLAPP_SANDBOX_WORKERS`; the
   central scheduler chooses healthy workers with capacity (least-loaded),
   spreads concurrent jobs and retries failed starts/interrupted jobs on an
-  alternate worker. See [sandbox/README.md](sandbox/README.md).
+  alternate worker. If no worker is temporarily available, the job stays
+  queued and is retried rather than marked failed. See
+  [sandbox/README.md](sandbox/README.md) for units, lingering, boot ordering
+  and crash-recovery details.
 
 Install/start the units on a host checkout (adjust paths if the repository is
 not at `~/bcellModelApp`):

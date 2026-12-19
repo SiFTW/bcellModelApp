@@ -26,6 +26,10 @@ class SandboxError(RuntimeError):
         self.status_code = status_code
 
 
+class SandboxUnavailableError(SandboxError):
+    """No sandbox worker was available or reachable; safe to retry later."""
+
+
 def validate_env(env):
     if not isinstance(env, dict):
         return {}
@@ -265,7 +269,7 @@ class SandboxPool:
                 candidates.append((score, w))
             if not candidates:
                 detail = "; ".join("%s: %s" % (n, e) for n, e in errors.items())
-                raise SandboxError("no healthy sandbox worker with capacity" + ((" (" + detail + ")") if detail else ""))
+                raise SandboxUnavailableError("no healthy sandbox worker with capacity" + ((" (" + detail + ")") if detail else ""))
             candidates.sort(key=lambda x: x[0])
             chosen = candidates[0][1]
             p = self._pending[chosen["name"]]
@@ -293,9 +297,14 @@ class SandboxPool:
         )
         attempted = set(str(x) for x in (exclude_workers or []))
         errors = []
+        fatal = True
         for _ in range(len(self.workers)):
             try:
                 w = self._select_worker(cpus, mem_limit_mb, attempted)
+            except SandboxUnavailableError as e:
+                errors.append(str(e))
+                fatal = False
+                break
             except SandboxError as e:
                 errors.append(str(e))
                 break
@@ -308,10 +317,16 @@ class SandboxPool:
                 self.mark_worker_failed(name, str(e))
                 attempted.add(name)
                 errors.append("%s: %s" % (name, e))
+                code = getattr(e, "status_code", None)
+                if code not in (400, 401, 403):
+                    fatal = False
                 continue
             self._release_pending(name, cpus, mem_limit_mb)
             return {"client": client, "id": jid, "worker": name}
-        raise SandboxError("no sandbox worker could start job" + ((": " + "; ".join(errors)) if errors else ""))
+        msg = "no sandbox worker could start job" + ((": " + "; ".join(errors)) if errors else "")
+        if fatal and errors:
+            raise SandboxError(msg)
+        raise SandboxUnavailableError(msg)
 
     def health_all(self):
         health, errors = self._probe_workers(set())
@@ -357,6 +372,8 @@ class SandboxProcess:
         }
         self._attempted_workers = set()
         if self._pool is not None:
+            # submit_process raises SandboxUnavailableError when no worker is
+            # reachable; the job dispatcher requeues the job for a later try.
             routed = self._pool.submit_process(
                 kind, files, env=env, timeout_s=timeout_s, mem_limit_mb=mem_limit_mb,
                 cpus=cpus, pids_limit=pids_limit, work_mb=work_mb,
@@ -411,6 +428,8 @@ class SandboxProcess:
             self.error = "sandbox failover failed: %s" % (e,)
             self._log_prefix += "[sandbox] %s\n" % self.error
             self._write_log("")
+            if isinstance(e, SandboxUnavailableError):
+                raise SandboxUnavailableError(self.error)
             return False
         self.client = routed["client"]
         self.sandbox_id = routed["id"]
@@ -435,6 +454,8 @@ class SandboxProcess:
             if lost:
                 if self._try_failover(str(e)):
                     return None
+                if self._pool is not None:
+                    raise SandboxUnavailableError(self.error or "sandbox workers unavailable")
                 self.error = "sandbox job disappeared: %s" % (e,)
                 self._log_prefix += "[sandbox] %s\n" % self.error
                 self._write_log("")
@@ -445,6 +466,8 @@ class SandboxProcess:
             if self._pool is not None and (self._consecutive_errors >= 2 or stale):
                 if self._try_failover(str(e)):
                     return None
+                if self._pool is not None:
+                    raise SandboxUnavailableError(self.error or "sandbox workers unavailable")
                 self.returncode = 1
                 return self.returncode
             if time.time() - self._started_at > self._timeout_s + 120:
@@ -458,6 +481,8 @@ class SandboxProcess:
             if self._pool is not None and self._consecutive_errors >= 2:
                 if self._try_failover(str(e)):
                     return None
+                if self._pool is not None:
+                    raise SandboxUnavailableError(self.error or "sandbox workers unavailable")
                 self.returncode = 1
                 return self.returncode
             return None

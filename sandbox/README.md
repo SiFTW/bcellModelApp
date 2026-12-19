@@ -80,6 +80,33 @@ For reproducibility all workers must run the same worker image revision.
 central checkout (or GHCR) and pull it on all servers before restarting their
 spawners.
 
+## Boot and unexpected-shutdown resilience
+
+- Both user units are enabled with `Restart=always`, `RestartSec=5` and
+  `StartLimitIntervalSec=0`, so transient boot ordering, Docker restarts or
+  network outages never exhaust systemd's restart limit. Enable lingering on
+  every server (`sudo loginctl enable-linger "$USER"`) so the user manager and
+  units start at boot without a login.
+- Each worker host must have `docker` and `tailscaled` (or the equivalent
+  private-network service) enabled at boot:
+  `sudo systemctl enable --now docker tailscaled`.
+- The web app's startup requeues `queued`/`running` jobs found in
+  `data/jobs/<id>/status.json`; results-index writes/imports are serialized.
+  If no sandbox worker is temporarily reachable or has capacity, jobs remain
+  `queued` with a waiting reason and are retried every 5 seconds rather than
+  being marked failed.
+- Each spawner removes orphaned managed containers/volumes on startup. Docker
+  volumes are labelled per job and are removed after archive harvest or
+  timeout/retention cleanup.
+- The worker pool uses health probes, circuit breakers and automatic
+  failover/retry. A worker that reboots is skipped while unhealthy and becomes
+  eligible again automatically after its backoff.
+- Central state (`data/results`, `data/jobs`, `data/models`,
+  `data/cohort/datasets`) is local disk state on the central host. Back it up
+  independently; worker hosts are stateless and need no shared filesystem.
+  Full central web-server high availability still requires shared
+  storage/queue and a second app instance, which is a separate deployment.
+
 ## Build the worker image
 
 ```bash

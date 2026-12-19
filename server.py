@@ -1292,6 +1292,8 @@ def run_job(job_id):
             _run_cohort_job(job_id, spec, jobdir, outdir, logpath, env, status, t_start,
                             base_name, base_seed, _model_manifest, _model_dir, _signal_parameters)
         except Exception as e:  # noqa: BLE001
+            if sandbox_client_mod is not None and isinstance(e, sandbox_client_mod.SandboxUnavailableError):
+                raise
             status["status"] = "failed"
             status["progress"]["stage"] = "failed"
             status["progress"]["detail"] = "cohort run failed: %s" % e
@@ -1616,17 +1618,52 @@ def _terminate(proc):
             pass
 
 
+def _requeue_job_later(job_id, delay=5.0):
+    t = threading.Timer(delay, job_queue.put, args=(job_id,))
+    t.daemon = True
+    t.start()
+
+
+def requeue_inflight_jobs():
+    """Put jobs left queued/running by a previous process back on the queue."""
+    count = 0
+    for st in list_jobs():
+        if st.get("status") in ("queued", "running"):
+            st["status"] = "queued"
+            st["error"] = None
+            progress = st.get("progress") if isinstance(st.get("progress"), dict) else {}
+            progress["stage"] = "queued"
+            progress["detail"] = "requeued after application restart"
+            st["progress"] = progress
+            write_status(st["id"], st)
+            job_queue.put(st["id"])
+            count += 1
+    return count
+
+
 def worker_loop():
     while True:
         job_id = job_queue.get()
         try:
             run_job(job_id)
         except Exception as e:  # noqa: BLE001
-            st = read_status(job_id)
-            if st:
-                st["status"] = "failed"
-                st["error"] = str(e)
-                write_status(job_id, st)
+            if sandbox_client_mod is not None and isinstance(e, sandbox_client_mod.SandboxUnavailableError):
+                st = read_status(job_id)
+                if st:
+                    st["status"] = "queued"
+                    st["error"] = None
+                    progress = st.get("progress") if isinstance(st.get("progress"), dict) else {}
+                    progress["stage"] = "queued"
+                    progress["detail"] = "waiting for an available sandbox worker: %s" % e
+                    st["progress"] = progress
+                    write_status(job_id, st)
+                    _requeue_job_later(job_id, 5.0)
+            else:
+                st = read_status(job_id)
+                if st:
+                    st["status"] = "failed"
+                    st["error"] = str(e)
+                    write_status(job_id, st)
         finally:
             job_queue.task_done()
 
@@ -7802,11 +7839,7 @@ def main():
         except Exception as e:  # noqa: BLE001
             print("Could not materialize built-in reproduced cohorts: %s" % e, flush=True)
     # Requeue any jobs left queued/running by a previous server process.
-    for st in list_jobs():
-        if st.get("status") in ("queued", "running"):
-            st["status"] = "queued"
-            write_status(st["id"], st)
-            job_queue.put(st["id"])
+    requeue_inflight_jobs()
     if (SANDBOX_URL or SANDBOX_WORKERS_RAW or SANDBOX_WORKERS_FILE or SANDBOX_CONFIG_ERROR) and not sandbox_mode_enabled():
         detail = SANDBOX_CONFIG_ERROR or "sandbox client/token configuration is incomplete"
         print("ERROR: sandbox configuration is invalid (%s); refusing local Julia fallback." % detail, flush=True)

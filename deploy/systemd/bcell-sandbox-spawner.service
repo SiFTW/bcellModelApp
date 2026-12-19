@@ -1,4 +1,6 @@
 [Unit]
+# Never give up restarting after transient boot/Docker/network failures.
+StartLimitIntervalSec=0
 Description=Isolated Julia job spawner for bcellModelApp
 After=network-online.target docker.service
 Wants=network-online.target
@@ -11,7 +13,7 @@ EnvironmentFile=-%h/.config/bcell-model-app.env
 ExecStart=/usr/bin/python3 %h/bcellModelApp/sandbox/spawner.py
 Environment=PYTHONUNBUFFERED=1
 Restart=always
-RestartSec=3
+RestartSec=5
 
 [Install]
 WantedBy=default.target
