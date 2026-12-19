@@ -5322,6 +5322,7 @@ async function renderHome(app, query) {
       if ($('#divCVSel').value === 'custom') { divCV = num($('#divCVCustom').value); if (!Number.isFinite(divCV)) throw new Error('Custom divCV must be a number.'); }
       else divCV = num($('#divCVSel').value, 0);
       if (!Number.isFinite(divCV) || divCV < 0) throw new Error('divCV must be a non-negative number.');
+      const mode = currentMode();
       const repsReq = mode === 'cohort' ? 1 : parseInt($('#replicates') ? $('#replicates').value : '1', 10);
       if (!Number.isFinite(repsReq) || repsReq < 1 || repsReq > 50) throw new Error('Replicates must be an integer between 1 and 50.');
 
@@ -5339,7 +5340,6 @@ async function renderHome(app, query) {
       const modelSel = $('#modelSelect');
       const modelId = modelSel && modelSel.value ? modelSel.value : 'tf7-combined';
 
-      const mode = currentMode();
       if (mode === 'cohort') {
         if (!window.CohortBuilder) throw new Error('Cohort builder is unavailable.');
         const verr = window.CohortBuilder.validate();
