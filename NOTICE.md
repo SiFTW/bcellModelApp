@@ -5,7 +5,8 @@
 The application source code in this repository is released under the **GNU
 General Public License v3.0** (`LICENSE`). The core multiscale model machinery
 was derived from the author's earlier `SiFTW/multiscale-bcell` repository
-(https://github.com/SiFTW/multiscale-bcell, GPL-3.0).
+(https://github.com/SiFTW/multiscale-bcell, GPL-3.0). Citation metadata is
+provided in `CITATION.cff`.
 
 ## Published models and reproduction data
 
