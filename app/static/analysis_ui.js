@@ -1003,6 +1003,24 @@
       seq: 0, loading: false
     };
     function setBodyMsg(txt, kind) { setStatus(statusEl, txt, kind || ''); }
+    function setCycleUnavailable(reason) {
+      const msg = reason || 'Cell-cycle analysis is not available for this run.';
+      if (typeof window.setResultTrayUnavailable === 'function') {
+        window.setResultTrayUnavailable('#cellCycleCard', '#cellCycleTrayBody', '#ccReason', msg);
+      } else {
+        const c = $('#cellCycleCard');
+        if (c) {
+          if ('open' in c) c.open = false;
+          c.classList.remove('hidden-section');
+          c.classList.add('result-tray-unavailable');
+        }
+        const rb = $('#cellCycleTrayBody'); if (rb) rb.classList.add('hidden-section');
+        const re = $('#ccReason'); if (re) { re.textContent = msg; re.classList.remove('hidden-section'); }
+      }
+      if (body) body.classList.add('hidden-section');
+      if (statusEl) setStatus(statusEl, '', '');
+      const jump = $('#runJumpCC'); if (jump) jump.classList.add('hidden-section');
+    }
     function currentCells() { return state.data ? (state.data.cells || []) : []; }
     function applyFilter() {
       const all = currentCells();
@@ -1607,9 +1625,12 @@
         state.loading = false;
         state.data = d;
         if (!d || !d.available) {
-          setBodyMsg((d && d.reason) || 'Cell-cycle phase markers (Cdh1, cycA, cycE, cycB, cycD, Mass) were not recorded in this run’s snapshots. New spatial runs automatically record these markers.', 'info');
-          if (body) body.classList.add('hidden-section');
+          setCycleUnavailable((d && d.reason) || 'Cell-cycle phase markers (Cdh1, cycA, cycE, cycB, cycD, Mass) were not recorded in this run’s snapshots. New spatial runs automatically record these markers.');
           return;
+        }
+        const ccCardNow = $('#cellCycleCard');
+        if (ccCardNow && ccCardNow.classList.contains('result-tray-unavailable') && typeof window.setResultTrayAvailable === 'function') {
+          window.setResultTrayAvailable('#cellCycleCard', '#cellCycleTrayBody', '#ccReason');
         }
         body.classList.remove('hidden-section');
         setBodyMsg('', '');
@@ -1639,8 +1660,7 @@
         runCompare();
       } catch (err) {
         state.loading = false;
-        setBodyMsg('Could not load cell-cycle analysis: ' + (err && err.message ? err.message : err), 'error');
-        if (body) body.classList.add('hidden-section');
+        setCycleUnavailable('Could not load cell-cycle analysis: ' + (err && err.message ? err.message : err));
       }
     }
     function refreshRegions() {

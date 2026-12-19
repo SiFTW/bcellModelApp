@@ -1556,6 +1556,33 @@ function lineageFounderOptionsHTML(data) {
   return '<option value="all">All founders (' + ids.length + ' lineages)</option>' +
     ids.map(f => '<option value="' + f + '">Founder ' + f + ' (' + counts.get(f) + ' cells)</option>').join('');
 }
+/* Result-view collapsible tray helpers (Lineage tree / Cell cycle analysis). */
+function setResultTrayUnavailable(cardSel, bodySel, reasonSel, reason) {
+  const card = $(cardSel), body = $(bodySel), reasonEl = $(reasonSel);
+  if (card) {
+    if ('open' in card) card.open = false;
+    card.classList.remove('hidden-section');
+    card.classList.add('result-tray-unavailable');
+  }
+  if (body) body.classList.add('hidden-section');
+  if (reasonEl) {
+    reasonEl.textContent = reason || 'Data is not available for this run.';
+    reasonEl.classList.remove('hidden-section');
+  }
+}
+function setResultTrayAvailable(cardSel, bodySel, reasonSel) {
+  const card = $(cardSel), body = $(bodySel), reasonEl = $(reasonSel);
+  if (card) {
+    card.classList.remove('hidden-section', 'result-tray-unavailable');
+    if ('open' in card) card.open = true;
+  }
+  if (body) body.classList.remove('hidden-section');
+  if (reasonEl) {
+    reasonEl.textContent = '';
+    reasonEl.classList.add('hidden-section');
+  }
+}
+
 /* Wire a lineage tree card. cfg: {canvasSel, founderSel, infoSel, legendSel, statusEl, prefix/slug getter, founderMin/Max els}. */
 function wireLineageUI(cfg) {
   let data = null, layout = null, slug = '';
@@ -5557,7 +5584,9 @@ async function renderRun(app, slug) {
       '<canvas id="runInputChart" class="main-chart" width="980" height="300"></canvas>' +
       '<div id="runInputLegend" class="legend-row"></div>' +
       '<div id="runInputStatus" class="chart-note"></div></section>' +
-    '<section class="card hidden-section" id="cellCycleCard"><h2>Cell cycle analysis <span class="muted" style="font-size:13px;font-weight:400">phase line graphs, durations and heat map · phases by Get_CC_transitions switching points</span></h2>' +
+    '<details class="card result-tray hidden-section" id="cellCycleCard" open>' +
+      '<summary class="result-tray-summary"><h2>Cell cycle analysis <span class="muted" style="font-size:13px;font-weight:400">phase line graphs, durations and heat map · phases by Get_CC_transitions switching points</span></h2><span id="ccReason" class="result-tray-reason hidden-section"></span></summary>' +
+      '<div class="result-tray-body" id="cellCycleTrayBody">' +
       '<div id="ccStatus" class="status-box" style="display:none"></div>' +
       '<div id="ccBody" class="hidden-section">' +
         '<div class="toolbar cc-controls">' +
@@ -5634,12 +5663,14 @@ async function renderRun(app, slug) {
             '<div id="ccHeatResizeHandle" class="cc-heat-resize-handle" role="separator" aria-label="Drag to resize heat map" title="Drag to resize width and height (double-click resets)"></div>' +
           '</div></div><div id="ccHeatTip" class="cc-heat-tip" style="display:none"></div></div>' +
         '<p class="muted" style="font-size:12.5px">Phase colours: M (black), G1 (red), S (green), G2 (light green). Switching points are determined per cell from Cdh1/cycA/cycB/cycE/Mass trajectories following the Get_CC_transitions logic. Restrict the single-selection views above by entering a timeframe and/or choosing a region drawn on the spatial plot, or use the comparison card to compare multiple regions and time windows simultaneously.</p>' +
-      '</div></section>' +
+      '</div></div></details>' +
     '<section class="card hidden-section" id="autoAnalysesCard"><h2>Predefined analyses <span id="aaNote" class="muted" style="font-size:13px;font-weight:400"></span></h2>' +
       '<div id="aaStatus" class="status-box" style="display:none"></div>' +
       '<div id="aaBody" class="hidden-section"><div id="aaList" class="aa-list"></div>' +
       '<div class="btn-row"><a class="btn" id="aaNotebookLink" href="/api/runs/' + enc(slug) + '/analysis_notebook.ipynb?include=analyses" download>Export analysis notebook (.ipynb)</a></div></div></section>' +
-    '<section class="card" id="lineageCard"><h2>Lineage tree</h2>' +
+    '<details class="card result-tray" id="lineageCard" open>' +
+      '<summary class="result-tray-summary"><h2>Lineage tree</h2><span id="lineageReason" class="result-tray-reason hidden-section"></span></summary>' +
+      '<div class="result-tray-body" id="lineageBody">' +
       '<div class="toolbar"><label class="field"><span class="lbl">Founder lineage</span><select id="lineageFounder"><option value="all">All founders</option></select></label>' +
       '<label class="field lineno-height-field" title="Plot height in pixels (or drag the handle in the bottom-right corner of the tree)"><span class="lbl">Tree height (px)</span><input type="number" id="lineageHeight" min="200" max="1600" step="20" value="460"></label>' +
       '<label class="field cc-inline-field"><span class="lbl">Colour by</span><select id="lineageColourBy" title="Colour the lineage tree by generation or by drawn spatial region"><option value="generation">Generation</option></select></label>' +
@@ -5654,7 +5685,7 @@ async function renderRun(app, slug) {
         '<div id="lineageResizeHandle" class="lineage-resize-handle" role="separator" aria-label="Drag to resize lineage tree height" title="Drag to resize height (double-click resets)"></div></div>' +
       '<div id="lineageLegend" class="gradient-legend"><div class="gradient-bar"></div><div class="gradient-labels"><span id="lineageGenMin">generation min</span><span id="lineageGenMax">generation max</span></div></div>' +
       '<div id="lineageRegionLegend" class="lineage-region-legend hidden-section"></div>' +
-    '</section>' +
+    '</div></details>' +
     '<section class="card" id="snapCard"><h2>Snapshots</h2><div id="snapStatus" class="status-box" style="display:none"></div>' +
       '<div id="snapStrideNote" class="chart-note hidden-section"></div>' +
       '<div id="snapBody" class="hidden-section">' +
@@ -5777,7 +5808,8 @@ async function renderRun(app, slug) {
     }
   }
   if (!modelHasPopulationDynamics) {
-    const lc = $('#lineageCard'); if (lc) lc.classList.add('hidden-section');
+    setResultTrayUnavailable('#lineageCard', '#lineageBody', '#lineageReason',
+      'Not available — this model has no cell cycle or apoptosis module.');
   }
   if (meta.has_snapshots === false) {
     const sc = $('#snapCard'); if (sc) sc.classList.add('hidden-section');
@@ -6207,12 +6239,26 @@ async function renderRun(app, slug) {
           if (runSeriesDraw) runSeriesDraw(runHoverT);
         }
       });
-      await runLineageUI.load(slug);
+      const loadedLineage = await runLineageUI.load(slug);
+      if (!loadedLineage || !Array.isArray(loadedLineage.nodes) || !loadedLineage.nodes.length) {
+        let why = '';
+        const st = $('#lineageStatus');
+        if (st) why = String(st.textContent || '').trim();
+        why = why.replace(/^No lineage data for this run\s*/i, '').replace(/^\(|\)$/g, '');
+        if (!why || /^HTTP\b/i.test(why) || /no lineage data/i.test(why)) why = 'No lineage data is available for this run.';
+        setResultTrayUnavailable('#lineageCard', '#lineageBody', '#lineageReason', why);
+        if (st) setStatus(st, '', '');
+      } else {
+        setResultTrayAvailable('#lineageCard', '#lineageBody', '#lineageReason');
+      }
     } catch (err) {
-      setStatus($('#lineageStatus'), 'Lineage tree unavailable: ' + (err && err.message ? err.message : err), 'info');
+      const msg = 'Could not load lineage tree: ' + (err && err.message ? err.message : err);
+      setStatus($('#lineageStatus'), msg, 'info');
+      setResultTrayUnavailable('#lineageCard', '#lineageBody', '#lineageReason', msg);
     }
   } else {
-    const lc = $('#lineageCard'); if (lc) lc.classList.add('hidden-section');
+    setResultTrayUnavailable('#lineageCard', '#lineageBody', '#lineageReason',
+      'Not available — this model has no cell cycle or apoptosis module.');
   }
   /* linked time hover between the cell-number chart and the lineage tree */
   function applyRunHover(t) {
@@ -6253,15 +6299,23 @@ async function renderRun(app, slug) {
   /* snapshots player */
   function startCellCycleSection(ccOpts) {
     if (!modelHasCC) {
-      const ccHidden = $('#cellCycleCard'); if (ccHidden) ccHidden.classList.add('hidden-section');
+      setResultTrayUnavailable('#cellCycleCard', '#cellCycleTrayBody', '#ccReason',
+        'Not available — this model has no cell cycle module.');
       const jcc = $('#runJumpCC'); if (jcc) jcc.classList.add('hidden-section');
       return null;
     }
-    if (!window.initCellCycleSection) return null;
-    const ccCardEl = $('#cellCycleCard');
-    if (ccCardEl) ccCardEl.classList.remove('hidden-section');
+    if (!window.initCellCycleSection) {
+      setResultTrayUnavailable('#cellCycleCard', '#cellCycleTrayBody', '#ccReason',
+        'Cell-cycle analysis is not available in this build.');
+      return null;
+    }
+    setResultTrayAvailable('#cellCycleCard', '#cellCycleTrayBody', '#ccReason');
     try { return window.initCellCycleSection(slug, meta, ccOpts || { getRegions: () => [], getRegionSpec: () => null }); }
-    catch (e) { return null; }
+    catch (e) {
+      setResultTrayUnavailable('#cellCycleCard', '#cellCycleTrayBody', '#ccReason',
+        'Could not initialise cell-cycle analysis: ' + (e && e.message ? e.message : e));
+      return null;
+    }
   }
   if (meta.has_snapshots === false) {
     const sc = $('#snapCard'); if (sc) sc.classList.add('hidden-section');
