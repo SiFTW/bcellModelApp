@@ -1,32 +1,29 @@
 # Verified published-result reproductions
 
-`catalog.json` drives the **Reproduce published result** panel on New run and is served by
-`GET /api/published-results`. Only entries whose published result has been verified exactly are
-listed here.
+`catalog.json` drives the **or reproduce published results** tray in the Model panel on New run
+and is served by `GET /api/published-results`. Entries are published reproductions that were
+verified numerically or accepted as close reproductions after comparison with the authors' saved
+outputs.
 
-## Included (verified)
+## Included
 
 | Paper | Model setup | Result(s) | Status |
 |---|---|---|---|
-| Norris et al., *Blood Cancer Journal* 2024 (`SiFTW/norrisEtAl`, legacy image `siftw/norrisetal:latest`) | `norris-legacy-multiscale` — NFkB, cellCycle, apoptosis, differentiation + linking; 194 species, 564 parameters; 6 h; preCV 0.11; seed 123; exact published IKK input curve | Chapuy/DFCI 2018 **C1** (112 patients; Figures 4A/B, 5C/D); Lacy 2020 strict R-CHOP **C2** (354 patients; Figures 4C/D, 5E/F); MSK-IMPACT Heme 2024 **C4** (276 patients; Figures 4E/F, 5G/H) | Verified exact: all 38/38 published category tables per cohort match with zero row mismatches; C1 100-cell averages match the canonical `6hDF_avg.csv` to max rel. diff < 1e-12; C2/C4 158/158 unique profiles reproduced. Included in `catalog.json`. |
+| Norris et al., *Blood Cancer Journal* 2024 (`SiFTW/norrisEtAl`, legacy image `siftw/norrisetal:latest`) | `norris-legacy-multiscale` — NFkB, cellCycle, apoptosis, differentiation + linking; 194 species, 564 parameters; 6 h; preCV 0.11; seed 123; exact published IKK input curve | Chapuy/DFCI 2018 **C1** (112 patients; Figures 4A/B, 5C/D); Lacy 2020 strict R-CHOP **C2** (354 patients; Figures 4C/D, 5E/F); MSK-IMPACT Heme 2024 **C4** (276 patients; Figures 4E/F, 5G/H) | Verified exact: all 38/38 published category tables per cohort match with zero row mismatches; C1 100-cell averages match the canonical `6hDF_avg.csv` to max rel. diff < 1e-12; C2/C4 158/158 unique profiles reproduced. |
+| Vareli et al., *Cell Death & Disease* 2025 (`SiFTW/VareliEtAl`) | `vareli-2025-bcr-tlr-nfkb` — BCR, TLR, NFkB + linking; 141 species, 475 parameters; 25 founders; 24 h; seed 123 (legacy Julia 1.6 stream); pre-simulation 60000 min; 5-min macro-step; no screening/no cell cycle | Figure 7D computational panel: WT (`RIVA in spleen`), IκBε KO (`RIVA in eKO`), IκBα promoter mutant (`RIVA in aMut`), 25-cell mean ± SD | Verified numerically: all 141 species mean and SD time courses match saved teaching outputs to ~1 × 10⁻⁶ relative; WT-normalised RelA/cRel fold changes eKO/WT and aMut/WT match to ≤1 × 10⁻⁶ relative. Figure 6B cross-talk is not included because its saved founder draws predate the saved seed. |
+| Jayawant et al., *Frontiers in Oncology* 2023 (`SiFTW/NFkBModel`) | `jayawant-2023-bcr-tlr-nfkb` — BCR, TLR, NFkB + linking; 150 species, 444 parameters; 25 founders; 8 h; seed 123 with Julia 1.8-compatible Xoshiro/randn sampling; pre-simulation 100000 min; 1-min macro-step; no screening/no cell cycle | Figure 5B–E: all 9 conditions (`U2932R1/R2 noMuts`, `U2932R1/R2 TAK1muts`, `HBL1 noMuts`, `HBL1 Myd88`, `HBL1 CD79B`, `HBL1 Myd88+CD79B`, `RIVA`) | Close reproduction (accepted for catalogue): 8/9 conditions match saved mean nuclear RelA:p50n within 0.1–1.5% curve L2, exact peak times and peak amplitudes within 2.3%; all 150 species mean traces track closely. `U2932R2_TAK1muts` differs at 5.5% curve L2 / 1.413→1.546 peak because the saved reference has 6/25 cells with no response to the 20-min TLR pulse (peak = t0, original adaptive solver stepped over the pulse); app/dense-solver integration matches on the 19 responding cells to ~0.2%. |
 
 The three Norris cohort results are also bundled as built-in cohort results (with published Figure
 4/5 Kaplan–Meier panels) under `data/cohort/reproduced/`, and their exact mapped cohort datasets are
-tracked under `data/cohort/reproduced_datasets/`.
+tracked under `data/cohort/reproduced_datasets/`. Vareli and Jayawant use tracked paper module files
+under `data/published_models/` and their manifests carry the per-model bulk defaults
+(`step_min`, `pre_sim_time_min`, `rng_mode`, `param_draw_mode`, `zero_myd88`, initial conditions).
 
-## Investigated but not included (no exact published-result reproduction confirmed)
+## Investigated but not included
 
-These papers were found through `https://mitchell.science/publication/` and their public
-GitHub/supplement code was inspected; no catalog entries are added because exact reproduction of
-their published figures/results was not verified:
+These papers were found through `https://mitchell.science/publication/`; no catalog entries are
+added because reproducible setups matching their published figures/results were not confirmed:
 
-- **Vareli et al. 2025** (`https://github.com/SiFTW/VareliEtAl`): BCR/TLR/NF-κB model and saved
-  teaching outputs; original conditions/curves can be reconstructed, but the current app engine
-  cannot yet reproduce them exactly (paper-specific module set, fixed pre-simulation time and
-  callback requirements; saved Figure 6 cross-talk founder realization used unseeded RNG state).
-- **Jayawant et al. 2023** (`https://github.com/SiFTW/NFkBModel`): Figure 5B–E conditions and
-  saved outputs exist; exact scriptable reproduction requires paper-specific modules, Julia 1.8
-  Xoshiro founder draws and engine options not supported by the current app engine.
 - **Kennedy et al. 2026** (`https://github.com/SiFTW/TLR9Modelling`): DDE/delayed NF-κB/TLR9 model
   with per-cell randomly generated TLR9 pulses and no saved RNG seed; requires DDE support and
   dynamic per-cell curves absent from the app engine.
@@ -41,6 +38,3 @@ their published figures/results was not verified:
 - **Mitchell et al. 2018 PNAS** (legacy MATLAB code): MATLAB-only, not executable here; not verified.
 - Older/local papers without public reproducible model/data artifacts (e.g. 2025 conference
   abstract) were not added.
-
-This strict filter follows the requirement that approximate matches are unacceptable: the catalog
-contains only results whose published numbers/categories have been checked exactly.

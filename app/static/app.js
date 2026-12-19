@@ -2658,7 +2658,7 @@ async function renderHome(app, query) {
       '</div>' +
       '<details id="publishedResultsPanel" class="published-results-panel">' +
         '<summary><span class="published-results-title">or reproduce published results</span><span class="published-results-count" id="publishedResultsCount"></span></summary>' +
-        '<div id="publishedResultsBody" class="published-results-body"><p class="muted">Loading verified published results…</p></div>' +
+        '<div id="publishedResultsBody" class="published-results-body"><p class="muted">Loading published results…</p></div>' +
       '</details>' +
     '</section>' +
 
@@ -5054,8 +5054,7 @@ async function renderHome(app, query) {
       let txt = 'Loaded all settings from result "' + (cfg.title || cfg.slug) + '". Press “Submit run” to recreate the identical simulation, or adjust input curves, mutations or other options first.';
       if (cfg.published) {
         txt = 'Loaded all settings needed to reproduce “' + (cfg.title || cfg.slug) + '”.' +
-          (cfg.oncokb ? ' Only your OncoKB API key remains for you to enter (it is never stored).' : '') +
-          ' Press “Submit run” after entering your key.';
+          (cfg.oncokb ? ' Only your OncoKB API key remains for you to enter (it is never stored). Press “Submit run” after entering your key.' : ' Press “Submit run” to run it.');
       }
       if (warnings.length) txt += ' Notes: ' + warnings.join(' ');
       if (notice) setStatus(notice, txt, warnings.length ? 'info' : 'success');
@@ -5095,9 +5094,9 @@ async function renderHome(app, query) {
     if (!host) return;
     const papers = Array.isArray(publishedResultsCatalog.papers) ? publishedResultsCatalog.papers.filter(p => p && Array.isArray(p.entries) && p.entries.length) : [];
     const total = papers.reduce((n, p) => n + p.entries.length, 0);
-    if (count) count.textContent = total ? (total + ' verified setup' + (total === 1 ? '' : 's')) : '';
+    if (count) count.textContent = total ? (total + ' published setup' + (total === 1 ? '' : 's')) : '';
     if (!papers.length) {
-      host.innerHTML = '<p class="muted" style="margin:8px 0 0">No verified published result reproductions are available for this build.</p>';
+      host.innerHTML = '<p class="muted" style="margin:8px 0 0">No published result reproductions are available for this build.</p>';
       return;
     }
     host.innerHTML = papers.map(paper => {

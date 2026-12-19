@@ -17739,6 +17739,2251 @@
      }
     }
    ]
+  },
+  {
+   "id": "vareli-2025",
+   "heading": "Vareli et al. 2025 \u2014 Cell Death & Disease, Figure 7D",
+   "citation": "Vareli et al., Cell Death & Disease 2025, 16:620. Computational modelling of RelA and cRel nuclear abundance in I\u03baB\u03b5-deficient and I\u03baB\u03b1 promoter-mutant cells.",
+   "url": "https://mitchell.science/publication/",
+   "notes": "Figure 7D (WT, I\u03baB\u03b5 KO and I\u03baB\u03b1 mutant) at 25 founders, 24 h, using the paper BCR/TLR/NF-\u03baB module files. All 141 species mean and SD time courses match the saved teaching outputs to ~10\u207b\u2076 relative; eKO/WT and aMut/WT RelA and cRel fold changes agree to \u22641 \u00d7 10\u207b\u2076 relative. Vareli Figure 6B cross-talk is not included because its saved founder draws predate the saved seed.",
+   "entries": [
+    {
+     "id": "vareli-2025-fig7d-wt",
+     "slug": "vareli-2025-fig7d-wt",
+     "order": 1,
+     "label": "Figure 7D \u2014 WT (RIVA in spleen)",
+     "short_label": "WT",
+     "description": "RIVA in spleen (WT): NIK=0.9, I\u03baB\u03b5 synthesis \u00d710. 25 founders, 24 h; app matches saved RelA/cRel means, SDs and WT-normalised fold changes to ~10\u207b\u2076 relative.",
+     "panels": [
+      {
+       "id": "fig7d",
+       "label": "Figure 7D",
+       "title": "RelA and cRel nuclear abundance, mean \u00b1 SD of 25 cells"
+      }
+     ],
+     "builder_config": {
+      "model_id": "vareli-2025-bcr-tlr-nfkb",
+      "mode": "bulk",
+      "run_type": "bulk",
+      "n_founders": 25,
+      "divCV": 0.0,
+      "duration_h": 24.0,
+      "seed": 123,
+      "replicates": 1,
+      "cores": 8,
+      "screen": false,
+      "store_all_species": true,
+      "mutations": [],
+      "step_min": 5.0,
+      "pre_sim_time_min": 60000.0,
+      "rng_mode": "legacy",
+      "param_draw_mode": "distributed",
+      "zero_myd88": false,
+      "max_gens": 1,
+      "initial_conditions": {
+       "MYD88": 0.1,
+       "TRIF": 0.1,
+       "TRAF6": 0.1,
+       "IKK_off": 200.0,
+       "TBK1": 0.1,
+       "IRF3": 0.1,
+       "CD14": 0.08,
+       "cbswitch": 0.0,
+       "C": 1.0,
+       "B": 1.0,
+       "M": 1.0,
+       "TAK1": 0.1,
+       "IKK_on": 0.1,
+       "A20": 0.1,
+       "tA20": 0.1
+      },
+      "job_name": "Vareli 2025 Fig 7D \u2014 WT",
+      "condition_name": "RIVA in spleen (WT)",
+      "curves": {
+       "TLR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       },
+       "BCR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       },
+       "NIK": {
+        "SS": [
+         [
+          0.0,
+          0.9
+         ],
+         [
+          100000.0,
+          0.9
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.9
+         ],
+         [
+          100000.0,
+          0.9
+         ]
+        ]
+       },
+       "IKK_activity": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       }
+      },
+      "treatment": {
+       "name": "WT_genotype",
+       "start_h": 0.0,
+       "targets": [
+        [
+         "kmax_IkBeSynth-NFkB",
+         10.0
+        ]
+       ]
+      }
+     },
+     "match": {
+      "kind": "bulk",
+      "model_ids": [
+       "vareli-2025-bcr-tlr-nfkb"
+      ],
+      "condition_name": "RIVA in spleen (WT)",
+      "treatment": "WT_genotype",
+      "n_founders": 25,
+      "duration_h": 24.0,
+      "seed": 123,
+      "divCV": 0.0,
+      "screened": false
+     }
+    },
+    {
+     "id": "vareli-2025-fig7d-ikbe-ko",
+     "slug": "vareli-2025-fig7d-ikbe-ko",
+     "order": 2,
+     "label": "Figure 7D \u2014 I\u03baB\u03b5 KO (RIVA in eKO)",
+     "short_label": "I\u03baB\u03b5 KO",
+     "description": "RIVA in eKO: NIK=0.9, I\u03baB\u03b5 synthesis \u00d70. 25 founders, 24 h; app matches saved RelA/cRel means, SDs and fold changes to ~10\u207b\u2076 relative.",
+     "panels": [
+      {
+       "id": "fig7d",
+       "label": "Figure 7D",
+       "title": "RelA and cRel nuclear abundance, mean \u00b1 SD of 25 cells"
+      }
+     ],
+     "builder_config": {
+      "model_id": "vareli-2025-bcr-tlr-nfkb",
+      "mode": "bulk",
+      "run_type": "bulk",
+      "n_founders": 25,
+      "divCV": 0.0,
+      "duration_h": 24.0,
+      "seed": 123,
+      "replicates": 1,
+      "cores": 8,
+      "screen": false,
+      "store_all_species": true,
+      "mutations": [],
+      "step_min": 5.0,
+      "pre_sim_time_min": 60000.0,
+      "rng_mode": "legacy",
+      "param_draw_mode": "distributed",
+      "zero_myd88": false,
+      "max_gens": 1,
+      "initial_conditions": {
+       "MYD88": 0.1,
+       "TRIF": 0.1,
+       "TRAF6": 0.1,
+       "IKK_off": 200.0,
+       "TBK1": 0.1,
+       "IRF3": 0.1,
+       "CD14": 0.08,
+       "cbswitch": 0.0,
+       "C": 1.0,
+       "B": 1.0,
+       "M": 1.0,
+       "TAK1": 0.1,
+       "IKK_on": 0.1,
+       "A20": 0.1,
+       "tA20": 0.1
+      },
+      "job_name": "Vareli 2025 Fig 7D \u2014 I\u03baB\u03b5 KO",
+      "condition_name": "RIVA in eKO",
+      "curves": {
+       "TLR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       },
+       "BCR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       },
+       "NIK": {
+        "SS": [
+         [
+          0.0,
+          0.9
+         ],
+         [
+          100000.0,
+          0.9
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.9
+         ],
+         [
+          100000.0,
+          0.9
+         ]
+        ]
+       },
+       "IKK_activity": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       }
+      },
+      "treatment": {
+       "name": "IkBe_KO",
+       "start_h": 0.0,
+       "targets": [
+        [
+         "kmax_IkBeSynth-NFkB",
+         0.0
+        ]
+       ]
+      }
+     },
+     "match": {
+      "kind": "bulk",
+      "model_ids": [
+       "vareli-2025-bcr-tlr-nfkb"
+      ],
+      "condition_name": "RIVA in eKO",
+      "treatment": "IkBe_KO",
+      "n_founders": 25,
+      "duration_h": 24.0,
+      "seed": 123,
+      "divCV": 0.0,
+      "screened": false
+     }
+    },
+    {
+     "id": "vareli-2025-fig7d-ikba-mut",
+     "slug": "vareli-2025-fig7d-ikba-mut",
+     "order": 3,
+     "label": "Figure 7D \u2014 I\u03baB\u03b1 mutant (RIVA in aMut)",
+     "short_label": "I\u03baB\u03b1 mutant",
+     "description": "RIVA in aMut: NIK=0.9, I\u03baB\u03b5 synthesis \u00d710, I\u03baB\u03b1 synthesis \u00d70.25. 25 founders, 24 h; app matches saved RelA/cRel means, SDs and fold changes to ~10\u207b\u2076 relative.",
+     "panels": [
+      {
+       "id": "fig7d",
+       "label": "Figure 7D",
+       "title": "RelA and cRel nuclear abundance, mean \u00b1 SD of 25 cells"
+      }
+     ],
+     "builder_config": {
+      "model_id": "vareli-2025-bcr-tlr-nfkb",
+      "mode": "bulk",
+      "run_type": "bulk",
+      "n_founders": 25,
+      "divCV": 0.0,
+      "duration_h": 24.0,
+      "seed": 123,
+      "replicates": 1,
+      "cores": 8,
+      "screen": false,
+      "store_all_species": true,
+      "mutations": [],
+      "step_min": 5.0,
+      "pre_sim_time_min": 60000.0,
+      "rng_mode": "legacy",
+      "param_draw_mode": "distributed",
+      "zero_myd88": false,
+      "max_gens": 1,
+      "initial_conditions": {
+       "MYD88": 0.1,
+       "TRIF": 0.1,
+       "TRAF6": 0.1,
+       "IKK_off": 200.0,
+       "TBK1": 0.1,
+       "IRF3": 0.1,
+       "CD14": 0.08,
+       "cbswitch": 0.0,
+       "C": 1.0,
+       "B": 1.0,
+       "M": 1.0,
+       "TAK1": 0.1,
+       "IKK_on": 0.1,
+       "A20": 0.1,
+       "tA20": 0.1
+      },
+      "job_name": "Vareli 2025 Fig 7D \u2014 I\u03baB\u03b1 mutant",
+      "condition_name": "RIVA in aMut",
+      "curves": {
+       "TLR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       },
+       "BCR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       },
+       "NIK": {
+        "SS": [
+         [
+          0.0,
+          0.9
+         ],
+         [
+          100000.0,
+          0.9
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.9
+         ],
+         [
+          100000.0,
+          0.9
+         ]
+        ]
+       },
+       "IKK_activity": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       }
+      },
+      "treatment": {
+       "name": "IkBa_mut",
+       "start_h": 0.0,
+       "targets": [
+        [
+         "kmax_IkBeSynth-NFkB",
+         10.0
+        ],
+        [
+         "k1_IkBaSynth-NFkB",
+         0.25
+        ]
+       ]
+      }
+     },
+     "match": {
+      "kind": "bulk",
+      "model_ids": [
+       "vareli-2025-bcr-tlr-nfkb"
+      ],
+      "condition_name": "RIVA in aMut",
+      "treatment": "IkBa_mut",
+      "n_founders": 25,
+      "duration_h": 24.0,
+      "seed": 123,
+      "divCV": 0.0,
+      "screened": false
+     }
+    }
+   ]
+  },
+  {
+   "id": "jayawant-2023",
+   "heading": "Jayawant et al. 2023 \u2014 Frontiers in Oncology, Figure 5B\u2013E",
+   "citation": "Jayawant et al., Frontiers in Oncology 2023, 13:1181660. Cell-line-specific and mutation-specific nuclear RelA:p50 responses to TLR stimulation.",
+   "url": "https://mitchell.science/publication/",
+   "notes": "All nine Figure 5B\u2013E conditions at 25 founders, 8 h, 1-min output using the paper BCR/TLR/NF-\u03baB module files and Julia 1.8-compatible seed-123 founder draws. Eight conditions reproduce saved mean RelA:p50n within 0.1\u20131.5% curve L2 (peak times exact; peak amplitudes within 2.3%). For U2932R2 TAK1muts, the saved reference contains 6/25 cells with zero TLR-pulse response (peak=t0), while the app integrates the 20-min pulse in all cells; the app/dense-solver curves match on the 19 responding cells to ~0.2%.",
+   "entries": [
+    {
+     "id": "jayawant-2023-fig5-u2932r1-nomuts",
+     "slug": "jayawant-2023-fig5-u2932r1-nomuts",
+     "order": 1,
+     "label": "U2932R1 no mutations + TLR",
+     "short_label": "U2932R1 noMuts",
+     "description": "U2932R1 noMuts + TLR: BCR=0, RelA synthesis \u00d72, RelB synthesis \u00d72.75. Normalized RelA:p50n peak 4.5039 vs saved reference 4.5057; 0\u20134 h curve L2 difference 0.43%.",
+     "panels": [
+      {
+       "id": "fig5b",
+       "label": "Figure B",
+       "title": "Figure 5B"
+      },
+      {
+       "id": "fig5d",
+       "label": "Figure D",
+       "title": "Figure 5D"
+      }
+     ],
+     "builder_config": {
+      "model_id": "jayawant-2023-bcr-tlr-nfkb",
+      "mode": "bulk",
+      "run_type": "bulk",
+      "n_founders": 25,
+      "divCV": 0.0,
+      "duration_h": 8.0,
+      "seed": 123,
+      "replicates": 1,
+      "cores": 8,
+      "screen": false,
+      "store_all_species": true,
+      "mutations": [],
+      "step_min": 1.0,
+      "pre_sim_time_min": 100000.0,
+      "rng_mode": "julia18",
+      "param_draw_mode": "distributed",
+      "zero_myd88": false,
+      "max_gens": 1,
+      "initial_conditions": {
+       "MYD88": 0.1,
+       "TRIF": 0.1,
+       "TRAF6": 0.1,
+       "IKKK_off": 0.1,
+       "IKK_off": 0.1,
+       "TBK1": 0.1,
+       "IRF3": 0.1,
+       "CD14": 0.08,
+       "cbswitch": 0.0,
+       "C": 1.0,
+       "B": 1.0,
+       "M": 1.0,
+       "TAK1": 1.0,
+       "IKK": 1.0,
+       "totalinactiveIKK": 200.0
+      },
+      "job_name": "Jayawant 2023 Fig 5 \u2014 U2932R1 noMuts",
+      "condition_name": "U2932R1_noMuts_TLR",
+      "curves": {
+       "TLR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          10.0,
+          0.0
+         ],
+         [
+          10.0,
+          100.0
+         ],
+         [
+          30.0,
+          100.0
+         ],
+         [
+          30.0,
+          0.0
+         ],
+         [
+          480.0,
+          0.0
+         ]
+        ]
+       },
+       "BCR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       },
+       "NIK": {
+        "SS": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ]
+       },
+       "IKK_activity": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       }
+      },
+      "treatment": {
+       "name": "U2932R1_noMuts_TLR",
+       "start_h": 0,
+       "targets": [
+        [
+         "k1_RelASynth-NFkB",
+         2.0
+        ],
+        [
+         "basal_RelBSynth-NFkB",
+         2.75
+        ]
+       ]
+      }
+     },
+     "match": {
+      "kind": "bulk",
+      "model_ids": [
+       "jayawant-2023-bcr-tlr-nfkb"
+      ],
+      "condition_name": "U2932R1_noMuts_TLR",
+      "treatment": "U2932R1_noMuts_TLR",
+      "n_founders": 25,
+      "duration_h": 8.0,
+      "seed": 123,
+      "divCV": 0.0,
+      "screened": false
+     }
+    },
+    {
+     "id": "jayawant-2023-fig5-u2932r2-nomuts",
+     "slug": "jayawant-2023-fig5-u2932r2-nomuts",
+     "order": 2,
+     "label": "U2932R2 no mutations + TLR",
+     "short_label": "U2932R2 noMuts",
+     "description": "U2932R2 noMuts + TLR: BCR=0, RelA synthesis \u00d71, RelB synthesis \u00d72.75. Normalized RelA:p50n peak 3.5947 vs saved reference 3.5482; 0\u20134 h curve L2 difference 1.42%.",
+     "panels": [
+      {
+       "id": "fig5b",
+       "label": "Figure B",
+       "title": "Figure 5B"
+      },
+      {
+       "id": "fig5d",
+       "label": "Figure D",
+       "title": "Figure 5D"
+      }
+     ],
+     "builder_config": {
+      "model_id": "jayawant-2023-bcr-tlr-nfkb",
+      "mode": "bulk",
+      "run_type": "bulk",
+      "n_founders": 25,
+      "divCV": 0.0,
+      "duration_h": 8.0,
+      "seed": 123,
+      "replicates": 1,
+      "cores": 8,
+      "screen": false,
+      "store_all_species": true,
+      "mutations": [],
+      "step_min": 1.0,
+      "pre_sim_time_min": 100000.0,
+      "rng_mode": "julia18",
+      "param_draw_mode": "distributed",
+      "zero_myd88": false,
+      "max_gens": 1,
+      "initial_conditions": {
+       "MYD88": 0.1,
+       "TRIF": 0.1,
+       "TRAF6": 0.1,
+       "IKKK_off": 0.1,
+       "IKK_off": 0.1,
+       "TBK1": 0.1,
+       "IRF3": 0.1,
+       "CD14": 0.08,
+       "cbswitch": 0.0,
+       "C": 1.0,
+       "B": 1.0,
+       "M": 1.0,
+       "TAK1": 1.0,
+       "IKK": 1.0,
+       "totalinactiveIKK": 200.0
+      },
+      "job_name": "Jayawant 2023 Fig 5 \u2014 U2932R2 noMuts",
+      "condition_name": "U2932R2_noMuts_TLR",
+      "curves": {
+       "TLR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          10.0,
+          0.0
+         ],
+         [
+          10.0,
+          100.0
+         ],
+         [
+          30.0,
+          100.0
+         ],
+         [
+          30.0,
+          0.0
+         ],
+         [
+          480.0,
+          0.0
+         ]
+        ]
+       },
+       "BCR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       },
+       "NIK": {
+        "SS": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ]
+       },
+       "IKK_activity": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       }
+      },
+      "treatment": {
+       "name": "U2932R2_noMuts_TLR",
+       "start_h": 0,
+       "targets": [
+        [
+         "k1_RelASynth-NFkB",
+         1.0
+        ],
+        [
+         "basal_RelBSynth-NFkB",
+         2.75
+        ]
+       ]
+      }
+     },
+     "match": {
+      "kind": "bulk",
+      "model_ids": [
+       "jayawant-2023-bcr-tlr-nfkb"
+      ],
+      "condition_name": "U2932R2_noMuts_TLR",
+      "treatment": "U2932R2_noMuts_TLR",
+      "n_founders": 25,
+      "duration_h": 8.0,
+      "seed": 123,
+      "divCV": 0.0,
+      "screened": false
+     }
+    },
+    {
+     "id": "jayawant-2023-fig5-u2932r1-tak1muts",
+     "slug": "jayawant-2023-fig5-u2932r1-tak1muts",
+     "order": 3,
+     "label": "U2932R1 TAK1 mutations + TLR",
+     "short_label": "U2932R1 TAK1muts",
+     "description": "U2932R1 TAK1muts + TLR: BCR=0, RelA synthesis \u00d72, RelB synthesis \u00d72.75, Tp0-BCR \u00d710, TRAF6-mediated IKKK activation \u00d710. Normalized RelA:p50n peak 1.7615 vs saved reference 1.7221; 0\u20134 h curve L2 difference 1.50%.",
+     "panels": [
+      {
+       "id": "fig5d",
+       "label": "Figure D",
+       "title": "Figure 5D"
+      },
+      {
+       "id": "fig5e",
+       "label": "Figure E",
+       "title": "Figure 5E"
+      }
+     ],
+     "builder_config": {
+      "model_id": "jayawant-2023-bcr-tlr-nfkb",
+      "mode": "bulk",
+      "run_type": "bulk",
+      "n_founders": 25,
+      "divCV": 0.0,
+      "duration_h": 8.0,
+      "seed": 123,
+      "replicates": 1,
+      "cores": 8,
+      "screen": false,
+      "store_all_species": true,
+      "mutations": [],
+      "step_min": 1.0,
+      "pre_sim_time_min": 100000.0,
+      "rng_mode": "julia18",
+      "param_draw_mode": "distributed",
+      "zero_myd88": false,
+      "max_gens": 1,
+      "initial_conditions": {
+       "MYD88": 0.1,
+       "TRIF": 0.1,
+       "TRAF6": 0.1,
+       "IKKK_off": 0.1,
+       "IKK_off": 0.1,
+       "TBK1": 0.1,
+       "IRF3": 0.1,
+       "CD14": 0.08,
+       "cbswitch": 0.0,
+       "C": 1.0,
+       "B": 1.0,
+       "M": 1.0,
+       "TAK1": 1.0,
+       "IKK": 1.0,
+       "totalinactiveIKK": 200.0
+      },
+      "job_name": "Jayawant 2023 Fig 5 \u2014 U2932R1 TAK1muts",
+      "condition_name": "U2932R1_TAK1muts_TLR",
+      "curves": {
+       "TLR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          10.0,
+          0.0
+         ],
+         [
+          10.0,
+          100.0
+         ],
+         [
+          30.0,
+          100.0
+         ],
+         [
+          30.0,
+          0.0
+         ],
+         [
+          480.0,
+          0.0
+         ]
+        ]
+       },
+       "BCR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       },
+       "NIK": {
+        "SS": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ]
+       },
+       "IKK_activity": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       }
+      },
+      "treatment": {
+       "name": "U2932R1_TAK1muts_TLR",
+       "start_h": 0,
+       "targets": [
+        [
+         "k1_RelASynth-NFkB",
+         2.0
+        ],
+        [
+         "basal_RelBSynth-NFkB",
+         2.75
+        ],
+        [
+         "k1_Tp0-BCR",
+         10.0
+        ],
+        [
+         "k1_TRAF6mediatedIKKK_offactivation-TLR",
+         10.0
+        ]
+       ]
+      }
+     },
+     "match": {
+      "kind": "bulk",
+      "model_ids": [
+       "jayawant-2023-bcr-tlr-nfkb"
+      ],
+      "condition_name": "U2932R1_TAK1muts_TLR",
+      "treatment": "U2932R1_TAK1muts_TLR",
+      "n_founders": 25,
+      "duration_h": 8.0,
+      "seed": 123,
+      "divCV": 0.0,
+      "screened": false
+     }
+    },
+    {
+     "id": "jayawant-2023-fig5-u2932r2-tak1muts",
+     "slug": "jayawant-2023-fig5-u2932r2-tak1muts",
+     "order": 4,
+     "label": "U2932R2 TAK1 mutations + TLR",
+     "short_label": "U2932R2 TAK1muts",
+     "description": "U2932R2 TAK1muts + TLR: BCR=0, RelA synthesis \u00d71, RelB synthesis \u00d72.75, Tp0-BCR \u00d710, TRAF6-mediated IKKK activation \u00d710. App captures the 20-min TLR pulse in all 25 cells; the saved reference has 6/25 cells with no pulse response (peak=t0), so aggregate peak is 1.4127 vs 1.5458; on the 19 responding reference cells agreement is ~0.2% curve L2.",
+     "panels": [
+      {
+       "id": "fig5d",
+       "label": "Figure D",
+       "title": "Figure 5D"
+      },
+      {
+       "id": "fig5e",
+       "label": "Figure E",
+       "title": "Figure 5E"
+      }
+     ],
+     "builder_config": {
+      "model_id": "jayawant-2023-bcr-tlr-nfkb",
+      "mode": "bulk",
+      "run_type": "bulk",
+      "n_founders": 25,
+      "divCV": 0.0,
+      "duration_h": 8.0,
+      "seed": 123,
+      "replicates": 1,
+      "cores": 8,
+      "screen": false,
+      "store_all_species": true,
+      "mutations": [],
+      "step_min": 1.0,
+      "pre_sim_time_min": 100000.0,
+      "rng_mode": "julia18",
+      "param_draw_mode": "distributed",
+      "zero_myd88": false,
+      "max_gens": 1,
+      "initial_conditions": {
+       "MYD88": 0.1,
+       "TRIF": 0.1,
+       "TRAF6": 0.1,
+       "IKKK_off": 0.1,
+       "IKK_off": 0.1,
+       "TBK1": 0.1,
+       "IRF3": 0.1,
+       "CD14": 0.08,
+       "cbswitch": 0.0,
+       "C": 1.0,
+       "B": 1.0,
+       "M": 1.0,
+       "TAK1": 1.0,
+       "IKK": 1.0,
+       "totalinactiveIKK": 200.0
+      },
+      "job_name": "Jayawant 2023 Fig 5 \u2014 U2932R2 TAK1muts",
+      "condition_name": "U2932R2_TAK1muts_TLR",
+      "curves": {
+       "TLR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          10.0,
+          0.0
+         ],
+         [
+          10.0,
+          100.0
+         ],
+         [
+          30.0,
+          100.0
+         ],
+         [
+          30.0,
+          0.0
+         ],
+         [
+          480.0,
+          0.0
+         ]
+        ]
+       },
+       "BCR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       },
+       "NIK": {
+        "SS": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ]
+       },
+       "IKK_activity": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       }
+      },
+      "treatment": {
+       "name": "U2932R2_TAK1muts_TLR",
+       "start_h": 0,
+       "targets": [
+        [
+         "k1_RelASynth-NFkB",
+         1.0
+        ],
+        [
+         "basal_RelBSynth-NFkB",
+         2.75
+        ],
+        [
+         "k1_Tp0-BCR",
+         10.0
+        ],
+        [
+         "k1_TRAF6mediatedIKKK_offactivation-TLR",
+         10.0
+        ]
+       ]
+      }
+     },
+     "match": {
+      "kind": "bulk",
+      "model_ids": [
+       "jayawant-2023-bcr-tlr-nfkb"
+      ],
+      "condition_name": "U2932R2_TAK1muts_TLR",
+      "treatment": "U2932R2_TAK1muts_TLR",
+      "n_founders": 25,
+      "duration_h": 8.0,
+      "seed": 123,
+      "divCV": 0.0,
+      "screened": false
+     }
+    },
+    {
+     "id": "jayawant-2023-fig5-hbl1-nomuts",
+     "slug": "jayawant-2023-fig5-hbl1-nomuts",
+     "order": 5,
+     "label": "HBL1 no mutations + TLR",
+     "short_label": "HBL1 noMuts",
+     "description": "HBL1 noMuts + TLR: BCR=0, RelA synthesis \u00d70.6. Normalized RelA:p50n peak 3.2009 vs saved reference 3.2019; 0\u20134 h curve L2 difference 0.31%.",
+     "panels": [
+      {
+       "id": "fig5b",
+       "label": "Figure B",
+       "title": "Figure 5B"
+      },
+      {
+       "id": "fig5c",
+       "label": "Figure C",
+       "title": "Figure 5C"
+      }
+     ],
+     "builder_config": {
+      "model_id": "jayawant-2023-bcr-tlr-nfkb",
+      "mode": "bulk",
+      "run_type": "bulk",
+      "n_founders": 25,
+      "divCV": 0.0,
+      "duration_h": 8.0,
+      "seed": 123,
+      "replicates": 1,
+      "cores": 8,
+      "screen": false,
+      "store_all_species": true,
+      "mutations": [],
+      "step_min": 1.0,
+      "pre_sim_time_min": 100000.0,
+      "rng_mode": "julia18",
+      "param_draw_mode": "distributed",
+      "zero_myd88": false,
+      "max_gens": 1,
+      "initial_conditions": {
+       "MYD88": 0.1,
+       "TRIF": 0.1,
+       "TRAF6": 0.1,
+       "IKKK_off": 0.1,
+       "IKK_off": 0.1,
+       "TBK1": 0.1,
+       "IRF3": 0.1,
+       "CD14": 0.08,
+       "cbswitch": 0.0,
+       "C": 1.0,
+       "B": 1.0,
+       "M": 1.0,
+       "TAK1": 1.0,
+       "IKK": 1.0,
+       "totalinactiveIKK": 200.0
+      },
+      "job_name": "Jayawant 2023 Fig 5 \u2014 HBL1 noMuts",
+      "condition_name": "HBL1_noMuts_TLR",
+      "curves": {
+       "TLR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          10.0,
+          0.0
+         ],
+         [
+          10.0,
+          100.0
+         ],
+         [
+          30.0,
+          100.0
+         ],
+         [
+          30.0,
+          0.0
+         ],
+         [
+          480.0,
+          0.0
+         ]
+        ]
+       },
+       "BCR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       },
+       "NIK": {
+        "SS": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ]
+       },
+       "IKK_activity": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       }
+      },
+      "treatment": {
+       "name": "HBL1_noMuts_TLR",
+       "start_h": 0,
+       "targets": [
+        [
+         "k1_RelASynth-NFkB",
+         0.6
+        ]
+       ]
+      }
+     },
+     "match": {
+      "kind": "bulk",
+      "model_ids": [
+       "jayawant-2023-bcr-tlr-nfkb"
+      ],
+      "condition_name": "HBL1_noMuts_TLR",
+      "treatment": "HBL1_noMuts_TLR",
+      "n_founders": 25,
+      "duration_h": 8.0,
+      "seed": 123,
+      "divCV": 0.0,
+      "screened": false
+     }
+    },
+    {
+     "id": "jayawant-2023-fig5-hbl1-myd88-muts",
+     "slug": "jayawant-2023-fig5-hbl1-myd88-muts",
+     "order": 6,
+     "label": "HBL1 MYD88 mutations + TLR",
+     "short_label": "HBL1 MYD88 muts",
+     "description": "HBL1 MYD88 muts + TLR: BCR=0, RelA synthesis \u00d70.6, MYD88 self-activation \u00d710. Normalized RelA:p50n peak 1.5717 vs saved reference 1.5720; 0\u20134 h curve L2 difference 0.16%.",
+     "panels": [
+      {
+       "id": "fig5c",
+       "label": "Figure C",
+       "title": "Figure 5C"
+      }
+     ],
+     "builder_config": {
+      "model_id": "jayawant-2023-bcr-tlr-nfkb",
+      "mode": "bulk",
+      "run_type": "bulk",
+      "n_founders": 25,
+      "divCV": 0.0,
+      "duration_h": 8.0,
+      "seed": 123,
+      "replicates": 1,
+      "cores": 8,
+      "screen": false,
+      "store_all_species": true,
+      "mutations": [],
+      "step_min": 1.0,
+      "pre_sim_time_min": 100000.0,
+      "rng_mode": "julia18",
+      "param_draw_mode": "distributed",
+      "zero_myd88": false,
+      "max_gens": 1,
+      "initial_conditions": {
+       "MYD88": 0.1,
+       "TRIF": 0.1,
+       "TRAF6": 0.1,
+       "IKKK_off": 0.1,
+       "IKK_off": 0.1,
+       "TBK1": 0.1,
+       "IRF3": 0.1,
+       "CD14": 0.08,
+       "cbswitch": 0.0,
+       "C": 1.0,
+       "B": 1.0,
+       "M": 1.0,
+       "TAK1": 1.0,
+       "IKK": 1.0,
+       "totalinactiveIKK": 200.0
+      },
+      "job_name": "Jayawant 2023 Fig 5 \u2014 HBL1 MYD88 muts",
+      "condition_name": "HBL1_myd88_Muts_TLR",
+      "curves": {
+       "TLR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          10.0,
+          0.0
+         ],
+         [
+          10.0,
+          100.0
+         ],
+         [
+          30.0,
+          100.0
+         ],
+         [
+          30.0,
+          0.0
+         ],
+         [
+          480.0,
+          0.0
+         ]
+        ]
+       },
+       "BCR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       },
+       "NIK": {
+        "SS": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ]
+       },
+       "IKK_activity": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       }
+      },
+      "treatment": {
+       "name": "HBL1_myd88_Muts_TLR",
+       "start_h": 0,
+       "targets": [
+        [
+         "k1_RelASynth-NFkB",
+         0.6
+        ],
+        [
+         "k1_MYD88SELFACTIVATION-TLR",
+         10.0
+        ]
+       ]
+      }
+     },
+     "match": {
+      "kind": "bulk",
+      "model_ids": [
+       "jayawant-2023-bcr-tlr-nfkb"
+      ],
+      "condition_name": "HBL1_myd88_Muts_TLR",
+      "treatment": "HBL1_myd88_Muts_TLR",
+      "n_founders": 25,
+      "duration_h": 8.0,
+      "seed": 123,
+      "divCV": 0.0,
+      "screened": false
+     }
+    },
+    {
+     "id": "jayawant-2023-fig5-hbl1-cd79b-muts",
+     "slug": "jayawant-2023-fig5-hbl1-cd79b-muts",
+     "order": 7,
+     "label": "HBL1 CD79B mutations + TLR",
+     "short_label": "HBL1 CD79B muts",
+     "description": "HBL1 CD79B muts + TLR: BCR=0.05, RelA synthesis \u00d70.6. Normalized RelA:p50n peak 1.6509 vs saved reference 1.6513; 0\u20134 h curve L2 difference 0.18%.",
+     "panels": [
+      {
+       "id": "fig5c",
+       "label": "Figure C",
+       "title": "Figure 5C"
+      }
+     ],
+     "builder_config": {
+      "model_id": "jayawant-2023-bcr-tlr-nfkb",
+      "mode": "bulk",
+      "run_type": "bulk",
+      "n_founders": 25,
+      "divCV": 0.0,
+      "duration_h": 8.0,
+      "seed": 123,
+      "replicates": 1,
+      "cores": 8,
+      "screen": false,
+      "store_all_species": true,
+      "mutations": [],
+      "step_min": 1.0,
+      "pre_sim_time_min": 100000.0,
+      "rng_mode": "julia18",
+      "param_draw_mode": "distributed",
+      "zero_myd88": false,
+      "max_gens": 1,
+      "initial_conditions": {
+       "MYD88": 0.1,
+       "TRIF": 0.1,
+       "TRAF6": 0.1,
+       "IKKK_off": 0.1,
+       "IKK_off": 0.1,
+       "TBK1": 0.1,
+       "IRF3": 0.1,
+       "CD14": 0.08,
+       "cbswitch": 0.0,
+       "C": 1.0,
+       "B": 1.0,
+       "M": 1.0,
+       "TAK1": 1.0,
+       "IKK": 1.0,
+       "totalinactiveIKK": 200.0
+      },
+      "job_name": "Jayawant 2023 Fig 5 \u2014 HBL1 CD79B muts",
+      "condition_name": "HBL1_CD79B_Muts_TLR",
+      "curves": {
+       "TLR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          10.0,
+          0.0
+         ],
+         [
+          10.0,
+          100.0
+         ],
+         [
+          30.0,
+          100.0
+         ],
+         [
+          30.0,
+          0.0
+         ],
+         [
+          480.0,
+          0.0
+         ]
+        ]
+       },
+       "BCR": {
+        "SS": [
+         [
+          0.0,
+          0.05
+         ],
+         [
+          100000.0,
+          0.05
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.05
+         ],
+         [
+          100000.0,
+          0.05
+         ]
+        ]
+       },
+       "NIK": {
+        "SS": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ]
+       },
+       "IKK_activity": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       }
+      },
+      "treatment": {
+       "name": "HBL1_CD79B_Muts_TLR",
+       "start_h": 0,
+       "targets": [
+        [
+         "k1_RelASynth-NFkB",
+         0.6
+        ]
+       ]
+      }
+     },
+     "match": {
+      "kind": "bulk",
+      "model_ids": [
+       "jayawant-2023-bcr-tlr-nfkb"
+      ],
+      "condition_name": "HBL1_CD79B_Muts_TLR",
+      "treatment": "HBL1_CD79B_Muts_TLR",
+      "n_founders": 25,
+      "duration_h": 8.0,
+      "seed": 123,
+      "divCV": 0.0,
+      "screened": false
+     }
+    },
+    {
+     "id": "jayawant-2023-fig5-hbl1-myd88-cd79b-muts",
+     "slug": "jayawant-2023-fig5-hbl1-myd88-cd79b-muts",
+     "order": 8,
+     "label": "HBL1 MYD88 + CD79B mutations + TLR",
+     "short_label": "HBL1 MYD88+CD79B",
+     "description": "HBL1 MYD88 + CD79B muts + TLR: BCR=0.05, RelA synthesis \u00d70.6, MYD88 self-activation \u00d710. Normalized RelA:p50n peak 1.3164 vs saved reference 1.3167; 0\u20134 h curve L2 difference 0.09%.",
+     "panels": [
+      {
+       "id": "fig5c",
+       "label": "Figure C",
+       "title": "Figure 5C"
+      },
+      {
+       "id": "fig5e",
+       "label": "Figure E",
+       "title": "Figure 5E"
+      }
+     ],
+     "builder_config": {
+      "model_id": "jayawant-2023-bcr-tlr-nfkb",
+      "mode": "bulk",
+      "run_type": "bulk",
+      "n_founders": 25,
+      "divCV": 0.0,
+      "duration_h": 8.0,
+      "seed": 123,
+      "replicates": 1,
+      "cores": 8,
+      "screen": false,
+      "store_all_species": true,
+      "mutations": [],
+      "step_min": 1.0,
+      "pre_sim_time_min": 100000.0,
+      "rng_mode": "julia18",
+      "param_draw_mode": "distributed",
+      "zero_myd88": false,
+      "max_gens": 1,
+      "initial_conditions": {
+       "MYD88": 0.1,
+       "TRIF": 0.1,
+       "TRAF6": 0.1,
+       "IKKK_off": 0.1,
+       "IKK_off": 0.1,
+       "TBK1": 0.1,
+       "IRF3": 0.1,
+       "CD14": 0.08,
+       "cbswitch": 0.0,
+       "C": 1.0,
+       "B": 1.0,
+       "M": 1.0,
+       "TAK1": 1.0,
+       "IKK": 1.0,
+       "totalinactiveIKK": 200.0
+      },
+      "job_name": "Jayawant 2023 Fig 5 \u2014 HBL1 MYD88+CD79B",
+      "condition_name": "HBL1_myd88CD79B_Muts_TLR",
+      "curves": {
+       "TLR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          10.0,
+          0.0
+         ],
+         [
+          10.0,
+          100.0
+         ],
+         [
+          30.0,
+          100.0
+         ],
+         [
+          30.0,
+          0.0
+         ],
+         [
+          480.0,
+          0.0
+         ]
+        ]
+       },
+       "BCR": {
+        "SS": [
+         [
+          0.0,
+          0.05
+         ],
+         [
+          100000.0,
+          0.05
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.05
+         ],
+         [
+          100000.0,
+          0.05
+         ]
+        ]
+       },
+       "NIK": {
+        "SS": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ]
+       },
+       "IKK_activity": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       }
+      },
+      "treatment": {
+       "name": "HBL1_myd88CD79B_Muts_TLR",
+       "start_h": 0,
+       "targets": [
+        [
+         "k1_RelASynth-NFkB",
+         0.6
+        ],
+        [
+         "k1_MYD88SELFACTIVATION-TLR",
+         10.0
+        ]
+       ]
+      }
+     },
+     "match": {
+      "kind": "bulk",
+      "model_ids": [
+       "jayawant-2023-bcr-tlr-nfkb"
+      ],
+      "condition_name": "HBL1_myd88CD79B_Muts_TLR",
+      "treatment": "HBL1_myd88CD79B_Muts_TLR",
+      "n_founders": 25,
+      "duration_h": 8.0,
+      "seed": 123,
+      "divCV": 0.0,
+      "screened": false
+     }
+    },
+    {
+     "id": "jayawant-2023-fig5-riva",
+     "slug": "jayawant-2023-fig5-riva",
+     "order": 9,
+     "label": "RIVA + TLR",
+     "short_label": "RIVA",
+     "description": "RIVA + TLR: BCR=0.05, RelA synthesis \u00d70.4. Normalized RelA:p50n peak 1.5140 vs saved reference 1.5144; 0\u20134 h curve L2 difference 0.14%.",
+     "panels": [
+      {
+       "id": "fig5b",
+       "label": "Figure B",
+       "title": "Figure 5B"
+      },
+      {
+       "id": "fig5e",
+       "label": "Figure E",
+       "title": "Figure 5E"
+      }
+     ],
+     "builder_config": {
+      "model_id": "jayawant-2023-bcr-tlr-nfkb",
+      "mode": "bulk",
+      "run_type": "bulk",
+      "n_founders": 25,
+      "divCV": 0.0,
+      "duration_h": 8.0,
+      "seed": 123,
+      "replicates": 1,
+      "cores": 8,
+      "screen": false,
+      "store_all_species": true,
+      "mutations": [],
+      "step_min": 1.0,
+      "pre_sim_time_min": 100000.0,
+      "rng_mode": "julia18",
+      "param_draw_mode": "distributed",
+      "zero_myd88": false,
+      "max_gens": 1,
+      "initial_conditions": {
+       "MYD88": 0.1,
+       "TRIF": 0.1,
+       "TRAF6": 0.1,
+       "IKKK_off": 0.1,
+       "IKK_off": 0.1,
+       "TBK1": 0.1,
+       "IRF3": 0.1,
+       "CD14": 0.08,
+       "cbswitch": 0.0,
+       "C": 1.0,
+       "B": 1.0,
+       "M": 1.0,
+       "TAK1": 1.0,
+       "IKK": 1.0,
+       "totalinactiveIKK": 200.0
+      },
+      "job_name": "Jayawant 2023 Fig 5 \u2014 RIVA",
+      "condition_name": "RIVA_TLR_TLR",
+      "curves": {
+       "TLR": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          10.0,
+          0.0
+         ],
+         [
+          10.0,
+          100.0
+         ],
+         [
+          30.0,
+          100.0
+         ],
+         [
+          30.0,
+          0.0
+         ],
+         [
+          480.0,
+          0.0
+         ]
+        ]
+       },
+       "BCR": {
+        "SS": [
+         [
+          0.0,
+          0.05
+         ],
+         [
+          100000.0,
+          0.05
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.05
+         ],
+         [
+          100000.0,
+          0.05
+         ]
+        ]
+       },
+       "NIK": {
+        "SS": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          1.0
+         ],
+         [
+          100000.0,
+          1.0
+         ]
+        ]
+       },
+       "IKK_activity": {
+        "SS": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ],
+        "TC": [
+         [
+          0.0,
+          0.0
+         ],
+         [
+          100000.0,
+          0.0
+         ]
+        ]
+       }
+      },
+      "treatment": {
+       "name": "RIVA_TLR_TLR",
+       "start_h": 0,
+       "targets": [
+        [
+         "k1_RelASynth-NFkB",
+         0.4
+        ]
+       ]
+      }
+     },
+     "match": {
+      "kind": "bulk",
+      "model_ids": [
+       "jayawant-2023-bcr-tlr-nfkb"
+      ],
+      "condition_name": "RIVA_TLR_TLR",
+      "treatment": "RIVA_TLR_TLR",
+      "n_founders": 25,
+      "duration_h": 8.0,
+      "seed": 123,
+      "divCV": 0.0,
+      "screened": false
+     }
+    }
+   ]
   }
  ],
  "legacy_curve_note": "IKK_activity input: basal SS=2.8; TC points are the published smoothed IKK curve (SmoothingSplines \u03bb=10000, values\u00d7280), evaluated on elapsed simulation time (old runner absolute time t+1). The same published input drives the four time-dependent model parameters."

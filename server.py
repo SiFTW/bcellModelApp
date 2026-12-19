@@ -917,6 +917,7 @@ def run_job(job_id):
     if _model_id and _model_id != "tf7-combined":
         _early_man = get_model(_model_id)
         if _early_man:
+            _apply_model_bulk_defaults(spec, _early_man)
             _aliases_run = _apply_model_param_aliases(spec, _early_man)
             if _aliases_run:
                 _al = list(spec.get("parameter_aliases") or [])
@@ -1036,10 +1037,15 @@ def run_job(job_id):
                     "divCV": float(cond_spec.get("divCV", 0.072)),
                     "duration_h": float(cond_spec.get("duration_h", 144)),
                     "seed": rep_seed,
-                    "screen": _spec_bool(cond_spec.get("screen"), False), "max_gens": 12,
+                    "screen": _spec_bool(cond_spec.get("screen"), False),
+                    "max_gens": int(cond_spec.get("max_gens", 12)),
                     "curves": _normalize_curves_map(cond_spec.get("curves", {})),
                     "treatment": cond_spec.get("treatment", {}),
                 }
+                for _bk in ("step_min", "pre_sim_time_min", "rng_mode",
+                            "param_draw_mode", "zero_myd88", "initial_conditions"):
+                    if cond_spec.get(_bk) is not None:
+                        bulk_cfg[_bk] = cond_spec[_bk]
                 if cond_spec.get("store_all_species"):
                     bulk_cfg["store_all_species"] = True
                 elif cond_spec.get("store_species"):
@@ -1198,11 +1204,14 @@ def run_job(job_id):
             _screen_on = _spec_bool(cond_spec.get("screen"), spec.get("mode") == "spatial")
             meta_extra = {
                 "title": ((base_name + " — " + cond_name) if multi else (spec.get("name") or slug)),
+                "model_id": spec.get("model_id", "tf7-combined"),
                 "treatment": (cond_spec.get("treatment") or {}).get("name", "none"),
                 "treatment_start_h": float((cond_spec.get("treatment") or {}).get("start_h", 0) or 0),
                 "n_founders": int(cond_spec.get("n_founders", 0)) or None,
+                "divCV": float(cond_spec.get("divCV", 0.072)),
                 "duration_h": float(cond_spec.get("duration_h", 0)) or None,
                 "screened": _screen_on,
+                "store_all_species": bool(cond_spec.get("store_all_species")),
                 "condition_name": cond_name,
                 "job_id": job_id,
                 "condition_index": ci,
@@ -2430,6 +2439,7 @@ class Handler(BaseHTTPRequestHandler):
                         _aliases = _apply_model_param_aliases(body, _man)
                         if _aliases:
                             body["parameter_aliases"] = _aliases
+                        _apply_model_bulk_defaults(body, _man)
                         _ensure_spec_signal_curves(body, _manifest_signal_parameters(_man))
                     _normalize_spec_curves(body)
                     if str(body.get("mode", "")).lower() == "spatial":
@@ -2890,6 +2900,10 @@ def _bulk_repro_spec(slug, meta):
                "seed": int(spec.get("seed", 123)),
                "screen": _spec_bool(spec.get("screen"), True),
                "driver_mutations": driver_muts, "driver_treatment": trt}
+        for _bk in ("step_min", "pre_sim_time_min", "rng_mode", "param_draw_mode",
+                    "zero_myd88", "initial_conditions"):
+            if spec.get(_bk) is not None:
+                res[_bk] = copy.deepcopy(spec[_bk])
         if spec.get("store_all_species"):
             res["store_all_species"] = True
         elif spec.get("store_species"):
@@ -3151,6 +3165,10 @@ def _generate_bulk_driver_notebook(slug, meta, spec, manifest):
     }
     if manifest and manifest.get("signal_parameters"):
         driver_cfg["signal_parameters"] = {str(k): str(v) for k, v in manifest["signal_parameters"].items()}
+    for _bk in ("step_min", "pre_sim_time_min", "rng_mode", "param_draw_mode",
+                "zero_myd88", "initial_conditions"):
+        if spec.get(_bk) is not None:
+            driver_cfg[_bk] = spec[_bk]
     if spec.get("store_all_species"):
         driver_cfg["store_all_species"] = True
     elif spec.get("store_species"):
@@ -3425,6 +3443,10 @@ def recreate_payload(slug):
             "store_species": list(spec.get("store_species") or []),
             "exact": True, "source_job": jid, "warnings": warnings,
         }
+        for _bk in ("step_min", "pre_sim_time_min", "rng_mode", "param_draw_mode",
+                    "zero_myd88", "max_gens", "initial_conditions"):
+            if spec.get(_bk) is not None:
+                payload[_bk] = copy.deepcopy(spec[_bk])
         return payload, None
 
     # ---- fallback for pre-existing imported results without a stored job spec ----
@@ -5123,14 +5145,22 @@ def _published_result_info(meta):
 def _published_meta_matches(meta, entry):
     if not isinstance(meta, dict):
         return False
-    if str(meta.get("kind", "")).lower() != "cohort":
-        return False
     match = entry.get("match") if isinstance(entry.get("match"), dict) else {}
+    want_kind = str(match.get("kind") or "cohort").lower()
+    if str(meta.get("kind", "")).lower() != want_kind:
+        return False
     model_ids = {str(x) for x in (match.get("model_ids") or [])}
     if model_ids and str(meta.get("model_id") or "") not in model_ids:
         return False
     if match.get("dataset_id") and str(meta.get("dataset_id") or "") != str(match.get("dataset_id")):
         return False
+    if match.get("condition_name"):
+        got_cond = str(meta.get("condition_name") or meta.get("condition") or "")
+        if got_cond != str(match.get("condition_name")):
+            return False
+    if match.get("treatment"):
+        if str(meta.get("treatment") or "") != str(match.get("treatment")):
+            return False
     try:
         if match.get("n_founders") is not None and int(meta.get("n_founders")) != int(match.get("n_founders")):
             return False
@@ -6176,6 +6206,32 @@ def _apply_model_param_aliases(spec, manifest):
         if isinstance(cond.get("treatment"), dict) and "targets" in cond["treatment"]:
             cond["treatment"]["targets"] = _map_pairs(cond["treatment"].get("targets"))
     return mappings
+
+
+_MODEL_BULK_DEFAULT_KEYS = (
+    "step_min", "pre_sim_time_min", "rng_mode", "param_draw_mode",
+    "zero_myd88", "max_gens", "initial_conditions",
+)
+
+
+def _apply_model_bulk_defaults(spec, manifest):
+    """Merge a custom/published model's manifest bulk_defaults into a job spec.
+
+    Explicit spec values always win; this supplies paper-model engine options
+    (step size, pre-simulation time, founder RNG, initial conditions, etc.)
+    without exposing model-specific controls in the generic run builder.
+    """
+    if not isinstance(spec, dict) or not isinstance(manifest, dict):
+        return False
+    defaults = manifest.get("bulk_defaults")
+    if not isinstance(defaults, dict):
+        return False
+    changed = False
+    for k in _MODEL_BULK_DEFAULT_KEYS:
+        if k in defaults and spec.get(k) is None:
+            spec[k] = copy.deepcopy(defaults[k])
+            changed = True
+    return changed
 
 
 def _ensure_spec_signal_curves(spec, signal_parameters):

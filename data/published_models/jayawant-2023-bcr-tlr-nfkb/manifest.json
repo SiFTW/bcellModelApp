@@ -1,0 +1,45 @@
+{
+ "id": "jayawant-2023-bcr-tlr-nfkb",
+ "name": "Jayawant et al. 2023 BCR/TLR/NF-\u03baB model",
+ "predefined": false,
+ "published_reproduction": true,
+ "source": "https://github.com/SiFTW/NFkBModel (moduleDefinitionFiles: BCR, TLR, NFkB, linking)",
+ "modules": [
+  "BCR",
+  "TLR",
+  "NFkB"
+ ],
+ "linking": "linking",
+ "skip_param_overrides": true,
+ "signal_parameters": {
+  "BCR": "k3_signal-BCR",
+  "TLR": "k2_LPSmod-TLR",
+  "NIK": "nik_deg_mod-NFkB",
+  "IKK_activity": "ikk1_ikkactivity-NFkB"
+ },
+ "bulk_defaults": {
+  "step_min": 1.0,
+  "pre_sim_time_min": 100000.0,
+  "rng_mode": "julia18",
+  "param_draw_mode": "distributed",
+  "zero_myd88": false,
+  "max_gens": 1,
+  "initial_conditions": {
+   "MYD88": 0.1,
+   "TRIF": 0.1,
+   "TRAF6": 0.1,
+   "IKKK_off": 0.1,
+   "IKK_off": 0.1,
+   "TBK1": 0.1,
+   "IRF3": 0.1,
+   "CD14": 0.08,
+   "cbswitch": 0.0,
+   "C": 1.0,
+   "B": 1.0,
+   "M": 1.0,
+   "TAK1": 1.0,
+   "IKK": 1.0,
+   "totalinactiveIKK": 200.0
+  }
+ }
+}
