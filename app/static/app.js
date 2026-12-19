@@ -5349,21 +5349,51 @@ async function renderResults(app) {
   function renderFeaturedCohorts() {
     const host = $('#resFeatured');
     if (!host) return;
-    const feats = all.filter(r => r && String(r.kind || '').toLowerCase() === 'cohort' && r.reproduction && r.reproduction.featured)
-      .sort((a, b) => Number((a.reproduction || {}).order || 99) - Number((b.reproduction || {}).order || 99));
-    if (!feats.length) { host.innerHTML = ''; return; }
-    host.innerHTML = '<details class="card featured-cohorts-card published-results-tray" open>' +
-      '<summary><span class="featured-cohorts-title">Featured published results</span><span class="featured-cohorts-count">' + feats.length + ' cohort result' + (feats.length === 1 ? '' : 's') + '</span></summary>' +
+    const featuredRows = all.filter(r => r && r.reproduction && r.reproduction.featured);
+    const groupsByKey = new Map();
+    featuredRows.forEach(r => {
+      const rep = r.reproduction || {};
+      const key = String(rep.entry_id || rep.group_id || r.slug || '');
+      if (!key) return;
+      if (!groupsByKey.has(key)) groupsByKey.set(key, { key: key, rows: [], rep: rep });
+      groupsByKey.get(key).rows.push(r);
+    });
+    const groups = Array.from(groupsByKey.values()).map(g => {
+      const rep = g.rep || {};
+      g.rows.sort((a, b) => Number((((a.reproduction || {}).condition_index)) || 0) - Number((((b.reproduction || {}).condition_index)) || 0));
+      return g;
+    }).sort((a, b) => Number((a.rep || {}).order || 99) - Number((b.rep || {}).order || 99));
+    if (!groups.length) { host.innerHTML = ''; return; }
+    host.innerHTML = '<details class="card featured-cohorts-card published-results-tray">' +
+      '<summary><span class="featured-cohorts-title">Featured published results</span><span class="featured-cohorts-count">' + groups.length + ' published result' + (groups.length === 1 ? '' : 's') + '</span></summary>' +
       '<div class="featured-cohorts-body">' +
-      '<p class="subtitle" style="margin:3px 0 8px">Click a published result to open its cohort result view with Norris et al. Figure 4 / Figure 5 Kaplan–Meier plots selected by default.</p>' +
-      '<div class="featured-cohort-grid">' + feats.map(r => {
-        const rep = r.reproduction || {};
-        const slug = String(r.slug || '');
-        return '<a class="featured-cohort-card" href="#/run/' + enc(slug) + '">' +
-          '<span class="featured-cohort-kicker">' + esc(rep.short_label || 'Cohort') + ' · ' + esc(r.n_patients || 0) + ' patients</span>' +
-          '<strong>' + esc(r.title || slug) + '</strong>' +
-          '<span class="featured-cohort-desc">' + esc(rep.description || r.dataset_name || '') + '</span>' +
-          '<span class="featured-cohort-cta">Open cohort results &middot; KM plots &rarr;</span></a>';
+      '<p class="subtitle" style="margin:3px 0 8px">Click a published result to open its built-in result view — cohort results open the Norris et al. Figure 4 / Figure 5 Kaplan–Meier panels; multi-condition modelling figures open all conditions together for comparison.</p>' +
+      '<div class="featured-cohort-grid">' + groups.map(group => {
+        const rep = group.rep || {};
+        const rows = group.rows || [];
+        const first = rows[0] || {};
+        const isCohort = rows.some(r => String(r.kind || '').toLowerCase() === 'cohort');
+        const condSlugs = Array.isArray(rep.condition_slugs) && rep.condition_slugs.length
+          ? rep.condition_slugs.map(String)
+          : rows.map(r => String(r.slug || '')).filter(Boolean);
+        const slug = String(first.slug || condSlugs[0] || '');
+        let href = rep.compare_url || '';
+        if (!href) {
+          if (isCohort || condSlugs.length <= 1) href = '#/run/' + enc(slug);
+          else href = '#/compare?runs=' + condSlugs.map(enc).join(',');
+        }
+        const nCond = condSlugs.length || rows.length || 1;
+        const kicker = rep.kicker || (isCohort
+          ? ((rep.short_label || 'Cohort') + ' · ' + (first.n_patients || 0) + ' patients')
+          : ((rep.paper_label || rep.short_label || 'Published result') + ' · ' + nCond + ' condition' + (nCond === 1 ? '' : 's')));
+        const title = rep.card_title || first.title || slug;
+        const desc = rep.description || first.dataset_name || '';
+        const cta = rep.cta || (isCohort ? 'Open cohort results · KM plots' : (nCond > 1 ? ('Open ' + nCond + ' conditions · compare runs') : 'Open published result'));
+        return '<a class="featured-cohort-card" href="' + esc(href) + '">' +
+          '<span class="featured-cohort-kicker">' + esc(kicker) + '</span>' +
+          '<strong>' + esc(title) + '</strong>' +
+          '<span class="featured-cohort-desc">' + esc(desc) + '</span>' +
+          '<span class="featured-cohort-cta">' + esc(cta) + ' &rarr;</span></a>';
       }).join('') + '</div></div></details>';
   }
   function updateAdminUi() {
@@ -5418,7 +5448,7 @@ async function renderResults(app) {
       filtered.map(r => {
         const slug = String(r.slug || '');
         return '<tr><td><input type="checkbox" class="cmp-check" data-slug="' + esc(slug) + '"' + (compareSet.has(slug) ? ' checked' : '') + ' aria-label="Select ' + esc(slug) + ' for compare"></td>' +
-          '<td><a class="results-table-title" href="#/run/' + enc(slug) + '">' + esc(r.title || slug) + '</a>' + (r.title && slug !== r.title ? '<br><small class="muted">' + esc(slug) + '</small>' : '') + '</td>' +
+          '<td><a class="results-table-title" href="#/run/' + enc(slug) + '">' + esc(r.title || slug) + '</a>' + (r.reproduction && r.reproduction.featured ? ' <span class="badge cohort" title="Built-in published reproduction">published</span>' : '') + (r.title && slug !== r.title ? '<br><small class="muted">' + esc(slug) + '</small>' : '') + '</td>' +
           '<td>' + fmtKind(r.kind) + '</td>' +
           '<td>' + esc(r.condition || '—') + '</td><td>' + esc(r.treatment || '—') + '</td>' +
           '<td class="num">' + esc(fmt(r.n_founders)) + '</td><td>' + esc(replicateText(r, true)) + '</td><td class="num">' + esc(fmt(r.divCV)) + '</td><td class="num">' + esc(fmt(r.duration_h)) + '</td>' +

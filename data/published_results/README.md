@@ -20,6 +20,14 @@ Vareli Figure 7D = 3 conditions; Vareli Figures 6A–B = 2 conditions (with save
 Jayawant Figure 5B–E = 9 conditions. Running that entry submits one job with `conditions` and
 imports one result per condition grouped under the job (`#/job/<id>`).
 
+Tracked built-in reproduction bundles under `data/published_results/reproduced/` are materialized on
+server start into `data/results/` (one result per condition) so they appear both in the collapsed-by-default
+**Featured published results** tray on Results and as rows in the Results list. Each featured card
+shows one catalog entry: cohort cards open their cohort result; multi-condition figure cards open the
+Compare runs page containing all of that figure's conditions. The built-in result rows include
+`job_spec.json` so their result view, input curves, Recreate link, reproduction zip and notebook work
+with the exact published configuration.
+
 The three Norris cohort results are also bundled as built-in cohort results (with published Figure
 4/5 Kaplan–Meier panels) under `data/cohort/reproduced/`, and their exact mapped cohort datasets are
 tracked under `data/cohort/reproduced_datasets/`. Vareli and Jayawant use tracked paper module files

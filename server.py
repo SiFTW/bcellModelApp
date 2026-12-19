@@ -21,6 +21,7 @@ import base64
 import copy
 import csv
 import glob
+import gzip
 import hmac
 import io
 import json
@@ -69,6 +70,7 @@ MODELS_DIR = os.path.join(DATA_DIR, "models")
 PUBLISHED_MODELS_DIR = os.path.join(DATA_DIR, "published_models")
 PUBLISHED_RESULTS_DIR = os.path.join(DATA_DIR, "published_results")
 PUBLISHED_RESULTS_PATH = os.path.join(PUBLISHED_RESULTS_DIR, "catalog.json")
+PUBLISHED_REPRO_DIR = os.path.join(PUBLISHED_RESULTS_DIR, "reproduced")
 JULIA_BIN = os.environ.get("BCELLAPP_JULIA", "/home/simon/juliaModel_fast/julia-1.13.5/bin/julia")
 PORT = int(os.environ.get("BCELLAPP_PORT", "8030"))
 
@@ -1373,6 +1375,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/published-results":
                 return self._json(published_results_payload())
             if path == "/api/results":
+                ensure_builtin_published_results()
                 if cohort_mod is not None:
                     try:
                         cohort_mod.ensure_builtin_cohort_results()
@@ -3320,11 +3323,19 @@ def _load_job_spec(slug):
         crs = st.get("condition_results")
         if isinstance(crs, list) and any(isinstance(cr, dict) and cr.get("slug") == slug for cr in crs):
             return _spec_for_slug(st, slug, jid), jid
+    jsp = os.path.join(RESULTS_DIR, slug, "job_spec.json")
+    if os.path.isfile(jsp):
+        try:
+            with open(jsp, encoding="utf-8") as f:
+                return json.load(f), None
+        except Exception:
+            pass
     src = ""
     try:
         mp = os.path.join(RESULTS_DIR, slug, "metadata.json")
         if os.path.isfile(mp):
-            src = str(json.load(open(mp)).get("source", ""))
+            with open(mp, encoding="utf-8") as f:
+                src = str(json.load(f).get("source", ""))
     except Exception:
         src = ""
     m = re.search(r"/jobs/([^/]+)/", src)
@@ -3430,6 +3441,7 @@ def recreate_payload(slug):
         payload = {
             "ok": True, "slug": slug, "title": meta.get("title") or slug,
             "job_name": str(spec.get("name") or meta.get("title") or slug),
+            "condition_name": str(spec.get("condition_name") or meta.get("condition_name") or meta.get("condition") or ""),
             "model_id": model_id, "mode": mode,
             "run_type": str(spec.get("run_type") or mode),
             "cohort_dataset_id": str(spec.get("cohort_dataset_id") or spec.get("dataset_id") or meta.get("dataset_id") or ""),
@@ -3463,6 +3475,7 @@ def recreate_payload(slug):
     payload = {
         "ok": True, "slug": slug, "title": meta.get("title") or slug,
         "job_name": str(meta.get("title") or meta.get("condition") or slug),
+        "condition_name": str(meta.get("condition_name") or meta.get("condition") or ""),
         "model_id": model_id, "mode": mode,
         "n_founders": int(meta.get("n_founders") or 100),
         "divCV": float(meta.get("divCV")) if str(meta.get("divCV", "")).strip() not in ("", "None", "null", "nan") else (0.072 if mode == "spatial" else 0),
@@ -5085,6 +5098,91 @@ def list_custom_models():
 
 _PUBLISHED_CATALOG_CACHE = {"stamp": None, "data": None}
 _PUBLISHED_CATALOG_LOCK = threading.Lock()
+_PUBLISHED_REPRO_ENSURED = False
+_PUBLISHED_REPRO_LOCK = threading.Lock()
+
+
+def _write_builtin_published_condition(cond, force=False):
+    slug = str((cond or {}).get("slug") or "").strip()
+    if not slug or not slug_ok(slug):
+        raise ValueError("invalid built-in published result slug")
+    meta = copy.deepcopy((cond or {}).get("metadata") or {})
+    files = (cond or {}).get("files") or {}
+    rdir = os.path.join(RESULTS_DIR, slug)
+    mp = os.path.join(rdir, "metadata.json")
+    if not force and os.path.isfile(mp):
+        try:
+            with open(mp, encoding="utf-8") as f:
+                old = json.load(f)
+            if old == meta and all(os.path.isfile(os.path.join(rdir, os.path.basename(fn))) for fn in files):
+                return meta
+        except Exception:
+            pass
+    os.makedirs(rdir, exist_ok=True)
+    for fn, content in files.items():
+        safe = os.path.basename(str(fn))
+        if not safe or safe in (".", ".."):
+            continue
+        with open(os.path.join(rdir, safe), "w", encoding="utf-8", newline="") as f:
+            f.write(content if isinstance(content, str) else str(content))
+    with open(mp, "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=1)
+    return meta
+
+
+def ensure_builtin_published_results(force=False):
+    """Materialize tracked built-in published bulk results into data/results."""
+    global _PUBLISHED_REPRO_ENSURED
+    if _PUBLISHED_REPRO_ENSURED and not force:
+        return []
+    with _PUBLISHED_REPRO_LOCK:
+        if _PUBLISHED_REPRO_ENSURED and not force:
+            return []
+        os.makedirs(RESULTS_DIR, exist_ok=True)
+        metas = []
+        if os.path.isdir(PUBLISHED_REPRO_DIR):
+            for fn in sorted(os.listdir(PUBLISHED_REPRO_DIR)):
+                if not fn.endswith(".json.gz"):
+                    continue
+                try:
+                    with gzip.open(os.path.join(PUBLISHED_REPRO_DIR, fn), "rt", encoding="utf-8") as f:
+                        bundle = json.load(f)
+                    for cond in bundle.get("conditions") or []:
+                        try:
+                            meta = _write_builtin_published_condition(cond, force=force)
+                            if meta:
+                                metas.append(meta)
+                        except Exception:
+                            continue
+                except Exception:
+                    continue
+        idx_path = os.path.join(RESULTS_DIR, "results_index.json")
+        entries = []
+        if os.path.isfile(idx_path):
+            try:
+                with open(idx_path, encoding="utf-8") as f:
+                    entries = json.load(f) or []
+            except Exception:
+                entries = []
+        if not isinstance(entries, list):
+            entries = []
+        by_slug = {}
+        for ent in entries:
+            if isinstance(ent, dict) and ent.get("slug"):
+                by_slug[str(ent["slug"])] = ent
+        changed = False
+        for meta in metas:
+            slug = str(meta.get("slug") or "")
+            if slug and (slug not in by_slug or force or by_slug.get(slug) != meta):
+                by_slug[slug] = meta
+                changed = True
+        if changed or not os.path.isfile(idx_path):
+            entries_out = list(by_slug.values())
+            entries_out.sort(key=lambda e: str(e.get("created") or ""), reverse=True)
+            with open(idx_path, "w", encoding="utf-8") as f:
+                json.dump(entries_out, f, indent=1)
+        _PUBLISHED_REPRO_ENSURED = True
+        return metas
 
 
 def load_published_results_catalog():
@@ -5371,11 +5469,46 @@ def _published_existing_job(entry):
     return best
 
 
+def _published_existing_builtin(entry):
+    eid = str(entry.get("id") or "").strip()
+    if not eid or not os.path.isdir(RESULTS_DIR):
+        return None
+    rows = []
+    try:
+        names = os.listdir(RESULTS_DIR)
+    except OSError:
+        return None
+    for name in names:
+        meta = _published_result_meta(name)
+        if not meta:
+            continue
+        rep = meta.get("reproduction") if isinstance(meta.get("reproduction"), dict) else {}
+        if str(rep.get("entry_id") or "") != eid:
+            continue
+        idx = rep.get("condition_index")
+        rows.append((idx if isinstance(idx, int) else 0, name, meta))
+    if not rows:
+        return None
+    rows.sort(key=lambda x: (x[0], x[1]))
+    first = rows[0][2]
+    rep = first.get("reproduction") if isinstance(first.get("reproduction"), dict) else {}
+    slugs = [r[1] for r in rows]
+    info = _published_result_info(first) or {
+        "slug": rows[0][1],
+        "title": first.get("title") or entry.get("label") or eid,
+        "url": "#/run/" + urllib.parse.quote(rows[0][1], safe=""),
+    }
+    info["url"] = rep.get("compare_url") or info.get("url")
+    info["title"] = rep.get("card_title") or entry.get("label") or info.get("title")
+    info["result_slugs"] = slugs
+    return info
+
+
 def _published_existing_result(entry):
     """Return the matching existing result/job if an exact published setup already exists."""
     bc0 = entry.get("builder_config") if isinstance(entry.get("builder_config"), dict) else {}
     if isinstance(bc0.get("conditions"), list) and bc0.get("conditions"):
-        return _published_existing_job(entry)
+        return _published_existing_builtin(entry) or _published_existing_job(entry)
     slugs = []
     preferred = str(entry.get("result_slug") or "").strip()
     if preferred:
@@ -5418,6 +5551,7 @@ def _published_existing_result(entry):
 def published_results_payload():
     """GET /api/published-results: verified published-result entries grouped by paper."""
     ensure_builtin_models()
+    ensure_builtin_published_results()
     if cohort_mod is not None:
         try:
             cohort_mod.ensure_builtin_cohort_datasets()
@@ -7233,6 +7367,7 @@ def main():
     for d in [RESULTS_DIR, JOBS_DIR, MODELS_DIR, STATIC_DIR]:
         os.makedirs(d, exist_ok=True)
     ensure_builtin_models()
+    ensure_builtin_published_results()
     if cohort_mod is not None:
         try:
             cohort_mod.ensure_builtin_cohort_datasets()

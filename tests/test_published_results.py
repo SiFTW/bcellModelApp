@@ -214,6 +214,49 @@ class PublishedResultsCatalogTests(unittest.TestCase):
             self.assertEqual(meta["has_apoptosis"], apop, mid)
             self.assertEqual(meta["model_id"], mid)
 
+    def test_builtin_published_results_materialize_for_featured_tray_and_results_list(self):
+        tmp = tempfile.mkdtemp(prefix="published-builtin-test-")
+        old_results = server.RESULTS_DIR
+        old_flag = server._PUBLISHED_REPRO_ENSURED
+        try:
+            server.RESULTS_DIR = tmp
+            server._PUBLISHED_REPRO_ENSURED = False
+            metas = server.ensure_builtin_published_results(force=True)
+            self.assertEqual(len(metas), 14)
+            by_slug = {m["slug"]: m for m in metas}
+            self.assertIn("vareli-2025-fig7d-riva-in-spleen-wt", by_slug)
+            self.assertIn("vareli-2025-fig6ab-sudhl8", by_slug)
+            self.assertIn("jayawant-2023-fig5-hbl1-nomuts-tlr", by_slug)
+            for slug, meta in by_slug.items():
+                rdir = os.path.join(tmp, slug)
+                self.assertTrue(os.path.isfile(os.path.join(rdir, "metadata.json")), slug)
+                self.assertTrue(os.path.isfile(os.path.join(rdir, "series.csv")), slug)
+                self.assertTrue(os.path.isfile(os.path.join(rdir, "species_series.csv")), slug)
+                self.assertTrue(os.path.isfile(os.path.join(rdir, "job_spec.json")), slug)
+                self.assertEqual(meta["kind"], "bulk")
+                self.assertTrue(meta["reproduction"]["featured"])
+                self.assertEqual(len(meta["reproduction"]["condition_slugs"]), meta["reproduction"]["n_conditions"])
+            with open(os.path.join(tmp, "results_index.json"), encoding="utf-8") as f:
+                idx = json.load(f)
+            self.assertEqual(len(idx), 14)
+            # Built-in published rows are detected for the catalogue entries and link to all conditions.
+            cat = server.load_published_results_catalog()
+            entry = next(e for e in next(p for p in cat["papers"] if p["id"] == "vareli-2025")["entries"]
+                         if e["id"] == "vareli-2025-fig7d")
+            got = server._published_existing_result(entry)
+            self.assertIsNotNone(got)
+            self.assertTrue(got["url"].startswith("#/compare?runs="))
+            self.assertEqual(len(got["result_slugs"]), 3)
+            # Stored job spec is recoverable for recreate/repro/repro notebook.
+            spec, _jid = server._load_job_spec("vareli-2025-fig6ab-sudhl8")
+            self.assertEqual(spec["model_id"], "vareli-2025-bcr-tlr-nfkb")
+            self.assertEqual(spec["condition_name"], "SUDHL8")
+            self.assertEqual(len(spec["founder_draws"]), 51)
+        finally:
+            server.RESULTS_DIR = old_results
+            server._PUBLISHED_REPRO_ENSURED = old_flag
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_builtin_legacy_model_manifest_order_and_flags(self):
         path = os.path.join(APP_ROOT, "data", "published_models", "norris-legacy-multiscale", "manifest.json")
         with open(path, encoding="utf-8") as f:
