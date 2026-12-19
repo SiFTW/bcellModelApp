@@ -513,6 +513,7 @@
         renderDatasetSummary(); renderTable(); renderUnassigned();
         statusEl(uploadStatus, 'Loaded ' + ((ds.study || {}).name || ds.filename || id) + ' — ' + datasetCountLabel(ds), 'success');
         statusEl(tableStatus, '', '');
+        try { window.dispatchEvent(new CustomEvent('cohort-dataset-changed', { detail: { id } })); } catch (e2) { /* ignore */ }
       } catch (e) { statusEl(uploadStatus, 'Could not load dataset: ' + (e && e.message ? e.message : e), 'error'); }
     }
     datasetSelect.addEventListener('change', () => {

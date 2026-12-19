@@ -2544,10 +2544,6 @@ async function renderHome(app, query) {
 
   app.innerHTML =
     '<div class="page-head"><h1>New run</h1><p class="subtitle">Configure a bulk or spatial multiscale simulation — choose a model, signalling curves, treatment, and submit.</p></div>' +
-    '<details id="publishedResultsPanel" class="card published-results-panel">' +
-      '<summary><span class="published-results-title">Reproduce published result</span><span class="published-results-count" id="publishedResultsCount"></span></summary>' +
-      '<div id="publishedResultsBody" class="published-results-body"><p class="muted">Loading verified published results…</p></div>' +
-    '</details>' +
     '<div id="recreateNotice" class="status-box" style="display:none"></div>' +
     '<form id="builderForm" novalidate>' +
 
@@ -2659,7 +2655,12 @@ async function renderHome(app, query) {
           '</div>' +
           '<div id="importModelStatus" class="status-box" style="display:none"></div>' +
         '</div>' +
-      '</div></section>' +
+      '</div>' +
+      '<details id="publishedResultsPanel" class="published-results-panel">' +
+        '<summary><span class="published-results-title">or reproduce published results</span><span class="published-results-count" id="publishedResultsCount"></span></summary>' +
+        '<div id="publishedResultsBody" class="published-results-body"><p class="muted">Loading verified published results…</p></div>' +
+      '</details>' +
+    '</section>' +
 
     '<section class="card"><h2>Run parameters <span class="muted" style="font-size:13px;font-weight:400">shared by all conditions</span></h2><div class="grid-form">' +
       '<label class="field"><span class="lbl">Job name</span><input type="text" id="jobName" placeholder="Optional name for this run"></label>' +
@@ -2778,6 +2779,7 @@ async function renderHome(app, query) {
 
     '<section class="card"><h2>Submit</h2><div id="builderStatus" class="status-box" style="display:none"></div>' +
       '<div class="btn-row" style="margin-top:0"><button type="submit" id="submitJob" class="primary">Submit run</button>' +
+      '<span id="exactResultSlot" class="exact-result-slot hidden-section"></span>' +
       '<span class="muted">POSTs to <code>/api/jobs</code> then opens the job view.</span></div></section>' +
 
     '</form>';
@@ -5050,22 +5052,14 @@ async function renderHome(app, query) {
         catch (e) { warnings.push('Could not configure OncoKB controls.'); }
       }
       let txt = 'Loaded all settings from result "' + (cfg.title || cfg.slug) + '". Press “Submit run” to recreate the identical simulation, or adjust input curves, mutations or other options first.';
-      if (cfg.published_result_link) {
+      if (cfg.published) {
         txt = 'Loaded all settings needed to reproduce “' + (cfg.title || cfg.slug) + '”.' +
           (cfg.oncokb ? ' Only your OncoKB API key remains for you to enter (it is never stored).' : '') +
           ' Press “Submit run” after entering your key.';
       }
       if (warnings.length) txt += ' Notes: ' + warnings.join(' ');
-      if (notice) {
-        if (cfg.published_result_link) {
-          notice.className = 'status-box ' + (warnings.length ? 'info' : 'success');
-          const link = String(cfg.published_result_link);
-          notice.innerHTML = esc(txt) + ' <a class="published-notice-link" href="' + esc(link) + '">Exact published result already exists &mdash; open it &rarr;</a>';
-          notice.style.display = '';
-        } else {
-          setStatus(notice, txt, warnings.length ? 'info' : 'success');
-        }
-      }
+      if (notice) setStatus(notice, txt, warnings.length ? 'info' : 'success');
+      scheduleExactResultCheck(0);
     } catch (err) {
       if (notice) setStatus(notice, 'Could not populate builder from result: ' + (err && err.message ? err.message : err), 'error');
     }
@@ -5085,13 +5079,11 @@ async function renderHome(app, query) {
     if (!found) return;
     const { paper, entry } = found;
     const bc = entry.builder_config && typeof entry.builder_config === 'object' ? entry.builder_config : {};
-    const existing = entry.existing_result && entry.existing_result.slug ? entry.existing_result : null;
     const cfg = Object.assign({}, bc, {
       title: entry.label || entry.id,
       slug: entry.result_slug || entry.id,
       published_paper_heading: paper.heading || '',
-      published_result_link: existing ? (existing.url || ('#/run/' + enc(String(existing.slug)))) : '',
-      published_result_title: existing ? (existing.title || existing.slug) : '',
+      published: true,
       published_oncokb_note: entry.oncokb_note || ''
     });
     await applyRecreateConfig(cfg);
@@ -5110,12 +5102,8 @@ async function renderHome(app, query) {
     }
     host.innerHTML = papers.map(paper => {
       const entries = paper.entries.map(entry => {
-        const ex = entry.existing_result && entry.existing_result.slug ? entry.existing_result : null;
         const panels = Array.isArray(entry.panels) ? entry.panels.map(p => p.label || p.id).filter(Boolean).join(' · ') : '';
         const cfg = entry.builder_config || {};
-        const metaBits = [];
-        if (cfg.cohort_dataset_id) metaBits.push(String(cfg.n_patients || cfg.n_founders || '') ? 'cohort' : 'cohort');
-        if (entry.description) metaBits.push(entry.description);
         return '<div class="published-entry" data-entry-id="' + esc(entry.id) + '">' +
           '<button type="button" class="published-entry-btn" data-published-entry="' + esc(entry.id) + '">' +
             '<span class="published-entry-kicker">' + esc(panels || entry.short_label || 'Published result') + '</span>' +
@@ -5124,7 +5112,6 @@ async function renderHome(app, query) {
             '<span class="published-entry-meta">' + esc([entry.n_patients ? (entry.n_patients + ' patients') : '', cfg.n_founders ? (cfg.n_founders + ' founder' + (Number(cfg.n_founders) === 1 ? '' : 's')) : '', cfg.duration_h ? (cfg.duration_h + ' h') : '', 'model ' + (cfg.model_id || '')].filter(Boolean).join(' · ')) + '</span>' +
             '<span class="published-entry-cta">Fill run settings &rarr;</span>' +
           '</button>' +
-          (ex ? '<a class="published-existing-link" href="' + esc(ex.url || ('#/run/' + enc(String(ex.slug)))) + '" data-published-existing="' + esc(ex.slug) + '">Exact published result already exists in Results &middot; Open &rarr;</a>' : '') +
         '</div>';
       }).join('');
       return '<section class="published-paper-group" data-paper-id="' + esc(paper.id || '') + '">' +
@@ -5138,6 +5125,135 @@ async function renderHome(app, query) {
       btn.addEventListener('click', () => { applyPublishedResult(btn.getAttribute('data-published-entry')); });
     });
   }
+
+  let exactCheckTimer = null;
+  function matchNumEqual(a, b, tol) {
+    const fa = Number(a), fb = Number(b);
+    if (!Number.isFinite(fa) || !Number.isFinite(fb)) return false;
+    const t = tol === undefined ? 1e-9 : tol;
+    return Math.abs(fa - fb) <= t * Math.max(1, Math.abs(fa), Math.abs(fb));
+  }
+  function matchPointsEqual(a, b) {
+    const pa = cleanPoints(a || []), pb = cleanPoints(b || []);
+    if (pa.length !== pb.length) return false;
+    for (let i = 0; i < pa.length; i++) {
+      if (!matchNumEqual(pa[i][0], pb[i][0], 1e-9) || !matchNumEqual(pa[i][1], pb[i][1], 1e-8)) return false;
+    }
+    return true;
+  }
+  function matchPairsEqual(a, b) {
+    const norm = list => (Array.isArray(list) ? list : []).filter(x => Array.isArray(x) && x.length >= 2 && String(x[0] || '').trim())
+      .map(x => [String(x[0]).trim(), Number(x[1])]).filter(x => Number.isFinite(x[1]))
+      .sort((x, y) => x[0].localeCompare(y[0]) || x[1] - y[1]);
+    const pa = norm(a), pb = norm(b);
+    if (pa.length !== pb.length) return false;
+    for (let i = 0; i < pa.length; i++) {
+      if (pa[i][0] !== pb[i][0] || !matchNumEqual(pa[i][1], pb[i][1], 1e-8)) return false;
+    }
+    return true;
+  }
+  function matchEffectiveCurves(curves) {
+    const zero = [[0, 0], [100000, 0]];
+    const nik = [[0, 0.75], [100000, 0.75]];
+    const out = {
+      TLR: { SS: zero.map(p => p.slice()), TC: zero.map(p => p.slice()) },
+      BCR: { SS: zero.map(p => p.slice()), TC: zero.map(p => p.slice()) },
+      NIK: { SS: nik.map(p => p.slice()), TC: nik.map(p => p.slice()) }
+    };
+    const src = curves && typeof curves === 'object' ? curves : {};
+    Object.keys(src).forEach(k => {
+      const phases = src[k] && typeof src[k] === 'object' ? src[k] : {};
+      const conv = ph => cleanPoints(Array.isArray(ph) ? ph : (ph && Array.isArray(ph.points) ? ph.points : []));
+      out[k] = { SS: conv(phases.SS), TC: conv(phases.TC) };
+    });
+    return out;
+  }
+  function builderMatchesPublishedConfig(cfg) {
+    if (!cfg || typeof cfg !== 'object') return false;
+    const modelSel = $('#modelSelect');
+    if (!modelSel || String(modelSel.value) !== String(cfg.model_id || '')) return false;
+    const mode = currentMode();
+    const cfgMode = String(cfg.mode || cfg.run_type || 'bulk').toLowerCase();
+    if (mode !== cfgMode) return false;
+    const nf = parseInt(($('#nFounders') || {}).value, 10);
+    if (!matchNumEqual(nf, cfg.n_founders, 0)) return false;
+    const dur = num(($('#durationH') || {}).value);
+    if (!matchNumEqual(dur, cfg.duration_h, 1e-9)) return false;
+    const sd = parseInt(($('#seed') || {}).value, 10);
+    if (!matchNumEqual(sd, cfg.seed, 0)) return false;
+    const dvSel = $('#divCVSel');
+    const dv = dvSel && dvSel.value === 'custom' ? num(($('#divCVCustom') || {}).value) : num(dvSel ? dvSel.value : NaN);
+    if (!matchNumEqual(dv, cfg.divCV, 1e-9)) return false;
+    const scr = $('#screenFounders') ? !!$('#screenFounders').checked : false;
+    if (scr !== !!cfg.screen) return false;
+    const allSp = $('#storeAllSpecies') ? !!$('#storeAllSpecies').checked : false;
+    if (allSp !== !!cfg.store_all_species) return false;
+    if (!allSp) {
+      const want = Array.isArray(cfg.store_species) ? cfg.store_species.map(String).sort() : [];
+      const have = Array.from(selectedSpecies).map(String).sort();
+      if (want.length !== have.length || want.some((v, i) => v !== have[i])) return false;
+    }
+    if (mode === 'cohort') {
+      if (!window.CohortBuilder || typeof window.CohortBuilder.getDatasetId !== 'function') return false;
+      if (String(window.CohortBuilder.getDatasetId() || '') !== String(cfg.cohort_dataset_id || '')) return false;
+      if (typeof window.CohortBuilder.getDataset === 'function' && !window.CohortBuilder.getDataset()) return false;
+    }
+    if (conditionState.conditions.length !== 1) return false;
+    snapshotActiveCondition();
+    const cond = conditionState.conditions[0] || {};
+    if (String(cond.name || '').trim() !== String(cfg.condition_name || '').trim()) return false;
+    const curTrt = cond.treatment || {};
+    const expTrt = cfg.treatment && typeof cfg.treatment === 'object' ? cfg.treatment : {};
+    if (String(curTrt.name || '').trim() !== String(expTrt.name || '').trim()) return false;
+    if (!matchNumEqual(Number(curTrt.start_h || 0), Number(expTrt.start_h || 0), 1e-9)) return false;
+    if (!matchPairsEqual(curTrt.targets || [], expTrt.targets || [])) return false;
+    if (!matchPairsEqual(cond.mutations || [], cfg.mutations || [])) return false;
+    const curCurves = matchEffectiveCurves(collectConditionCurves());
+    const expCurves = matchEffectiveCurves(cfg.curves || {});
+    const ck = Object.keys(curCurves).sort(), ek = Object.keys(expCurves).sort();
+    if (ck.length !== ek.length || ck.some((k, i) => k !== ek[i])) return false;
+    for (const k of ck) {
+      if (!matchPointsEqual(curCurves[k].SS, expCurves[k].SS) || !matchPointsEqual(curCurves[k].TC, expCurves[k].TC)) return false;
+    }
+    return true;
+  }
+  function findExactExistingMatch() {
+    if (!publishedResultsCatalog || !Array.isArray(publishedResultsCatalog.papers)) return null;
+    for (const paper of publishedResultsCatalog.papers) {
+      for (const entry of (paper.entries || [])) {
+        if (!entry || !entry.existing_result || !entry.existing_result.slug) continue;
+        if (builderMatchesPublishedConfig(entry.builder_config)) return entry;
+      }
+    }
+    return null;
+  }
+  function updateExactResultIndicator() {
+    const slot = $('#exactResultSlot');
+    if (!slot) return;
+    let match = null;
+    try { match = findExactExistingMatch(); } catch (e) { match = null; }
+    if (!match) {
+      slot.innerHTML = '';
+      slot.classList.add('hidden-section');
+      return;
+    }
+    const ex = match.existing_result;
+    const url = ex.url || ('#/run/' + enc(String(ex.slug)));
+    slot.innerHTML = '<span class="exact-result-match">Exact result already exists in Results: <a href="' + esc(url) + '">Open result &rarr;</a></span>';
+    slot.classList.remove('hidden-section');
+  }
+  function scheduleExactResultCheck(delay) {
+    if (exactCheckTimer !== null) clearTimeout(exactCheckTimer);
+    const wait = delay === undefined ? 120 : Math.max(0, Number(delay) || 0);
+    exactCheckTimer = setTimeout(() => { exactCheckTimer = null; updateExactResultIndicator(); }, wait);
+  }
+  const builderFormForMatch = $('#builderForm');
+  if (builderFormForMatch) {
+    builderFormForMatch.addEventListener('input', () => scheduleExactResultCheck(), true);
+    builderFormForMatch.addEventListener('change', () => scheduleExactResultCheck(), true);
+    builderFormForMatch.addEventListener('click', () => scheduleExactResultCheck(160), true);
+  }
+  window.addEventListener('cohort-dataset-changed', () => scheduleExactResultCheck(0));
 
   /* --- load presets / params / treatments / arrangements --- */
   const results = await Promise.allSettled([
@@ -5208,6 +5324,7 @@ async function renderHome(app, query) {
   drawSpatial();
   updateSnapshotEstimate();
   if (errors.length) setStatus(statusEl, 'Some preset data could not be loaded (defaults are in use):\n' + errors.join('\n'), 'error');
+  scheduleExactResultCheck(0);
   const recreateSlug = query && typeof query.get === 'function' ? query.get('recreate') : '';
   if (recreateSlug) {
     try {
