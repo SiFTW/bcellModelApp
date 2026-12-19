@@ -200,6 +200,20 @@ class PublishedResultsCatalogTests(unittest.TestCase):
             server.RESULTS_DIR, server.JOBS_DIR = old_results, old_jobs
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_result_model_capability_flags(self):
+        server.ensure_builtin_models()
+        for mid, cc, apop in [
+            ("tf7-combined", True, True),
+            ("norris-legacy-multiscale", True, True),
+            ("vareli-2025-bcr-tlr-nfkb", False, False),
+            ("jayawant-2023-bcr-tlr-nfkb", False, False),
+        ]:
+            meta = {"model_id": mid}
+            server._enrich_result_model_capabilities("unknown-slug", meta)
+            self.assertEqual(meta["has_cellcycle"], cc, mid)
+            self.assertEqual(meta["has_apoptosis"], apop, mid)
+            self.assertEqual(meta["model_id"], mid)
+
     def test_builtin_legacy_model_manifest_order_and_flags(self):
         path = os.path.join(APP_ROOT, "data", "published_models", "norris-legacy-multiscale", "manifest.json")
         with open(path, encoding="utf-8") as f:

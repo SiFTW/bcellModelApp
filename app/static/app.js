@@ -5723,18 +5723,54 @@ async function renderRun(app, slug) {
   }
   document.title = (meta.title || slug) + ' — Multiscale Modelling Tool';
   $('#runTitle').textContent = meta.title || slug;
-  $('#metaTable').innerHTML = metaTableHTML([
+  const modelHasCC = (meta.has_cellcycle === undefined || meta.has_cellcycle === null) ? true : !!meta.has_cellcycle;
+  const modelHasApop = (meta.has_apoptosis === undefined || meta.has_apoptosis === null) ? true : !!meta.has_apoptosis;
+  const modelHasPopulationDynamics = modelHasCC || modelHasApop;
+  const runIsSpatialResult = String(meta.kind || '').toLowerCase() === 'spatial';
+  const hiddenRunSeriesVars = new Set();
+  if (!modelHasCC) { hiddenRunSeriesVars.add('n_genmax'); hiddenRunSeriesVars.add('births'); }
+  if (!modelHasApop) { hiddenRunSeriesVars.add('deaths_mito'); hiddenRunSeriesVars.add('deaths_other'); }
+  if (!modelHasPopulationDynamics) hiddenRunSeriesVars.add('n_tumour');
+  function runSeriesVarVisible(raw) {
+    const s = String(raw === null || raw === undefined ? '' : raw);
+    return !hiddenRunSeriesVars.has(s) && !hiddenRunSeriesVars.has(seriesDisplayBase(s));
+  }
+  if (!modelHasCC) {
+    const jcc = $('#runJumpCC'); if (jcc) jcc.classList.add('hidden-section');
+    const gwrap = document.querySelector('.run-gen-show'); if (gwrap) gwrap.classList.add('hidden-section');
+    const genSel = $('#runGenShow'); if (genSel) genSel.disabled = true;
+    const cm = $('#colourMode');
+    if (cm) {
+      const opt = cm.querySelector('option[value="generation"]');
+      if (opt) opt.remove();
+      if (cm.value === 'generation') cm.value = 'type';
+    }
+  }
+  if (!modelHasPopulationDynamics) {
+    const lc = $('#lineageCard'); if (lc) lc.classList.add('hidden-section');
+  }
+  if (meta.has_snapshots === false) {
+    const sc = $('#snapCard'); if (sc) sc.classList.add('hidden-section');
+  }
+  const metaSeriesVarsVisible = Array.isArray(meta.series_vars)
+    ? meta.series_vars.filter(v => v !== 'time_h' && v !== 'time' && runSeriesVarVisible(v)) : [];
+  const metaRows = [
     ['Title', esc(meta.title || slug)], ['Slug', esc(meta.slug || slug)],
     ['Kind', meta.kind ? '<span class="badge ' + esc(meta.kind) + '">' + esc(meta.kind) + '</span>' : '—'],
     ['Condition', esc(meta.condition || '—')], ['Treatment', esc(meta.treatment || '—')],
-    ['Treatment start (h)', esc(fmt(meta.treatment_start_h))], ['divCV', esc(fmt(meta.divCV))],
-    ['Founders', esc(fmt(meta.n_founders))], ['Replicates', esc(replicateText(meta))], ['Duration (h)', esc(fmt(meta.duration_h))],
-    ['Dimensions', esc(meta.dim !== undefined ? meta.dim : (meta.dimension !== undefined ? meta.dimension : ''))],
-    ['Domain (µm)', esc(fmt(meta.domain_um))],
-    ['Source', esc(meta.source || '—')], ['Screened', esc(boolText(meta.screened))],
-    ['Has snapshots', esc(boolText(meta.has_snapshots))],
-    ['Series variables', esc(Array.isArray(meta.series_vars) ? meta.series_vars.join(', ') : '')]
-  ]);
+    ['Treatment start (h)', esc(fmt(meta.treatment_start_h))]
+  ];
+  if (modelHasCC) metaRows.push(['divCV', esc(fmt(meta.divCV))]);
+  metaRows.push(['Founders', esc(fmt(meta.n_founders))], ['Replicates', esc(replicateText(meta))], ['Duration (h)', esc(fmt(meta.duration_h))]);
+  if (runIsSpatialResult) {
+    metaRows.push(['Dimensions', esc(meta.dim !== undefined ? meta.dim : (meta.dimension !== undefined ? meta.dimension : ''))]);
+    metaRows.push(['Domain (µm)', esc(fmt(meta.domain_um))]);
+  }
+  metaRows.push(['Source', esc(meta.source || '—')]);
+  if (modelHasPopulationDynamics) metaRows.push(['Screened', esc(boolText(meta.screened))]);
+  if (meta.has_snapshots) metaRows.push(['Has snapshots', esc(boolText(meta.has_snapshots))]);
+  metaRows.push(['Series variables', esc(metaSeriesVarsVisible.join(', '))]);
+  $('#metaTable').innerHTML = metaTableHTML(metaRows);
   const runTreatStart = Number(meta.treatment_start_h);
   const runHasTreatStart = Number.isFinite(runTreatStart) && runTreatStart > 0;
   const runTreatLineWrap = $('#runTreatLineWrap');
@@ -5772,6 +5808,12 @@ async function renderRun(app, slug) {
   const runGenShowSel = $('#runGenShow');
   function updateRunGenShowOptions(data) {
     if (!runGenShowSel) return;
+    if (!modelHasCC) {
+      runGenShowSel.innerHTML = '<option value="off">Off</option>';
+      runGenShowSel.value = 'off';
+      runGenShowSel.disabled = true;
+      return;
+    }
     const prev = runGenShowSel.value || 'off';
     const has = !!(data && Array.isArray(data.nodes) && data.nodes.length);
     let html = '<option value="off">Off</option>';
@@ -5793,7 +5835,8 @@ async function renderRun(app, slug) {
     if (Array.isArray(meta.series_vars) && meta.series_vars.length && columns.length) vars = meta.series_vars.filter(v => columns.indexOf(v) !== -1);
     if (!vars.length && Array.isArray(meta.series_vars) && meta.series_vars.length) vars = meta.series_vars.slice();
     if (!vars.length) vars = columns.filter(c => c !== 'time_h' && c !== 'time');
-    vars = seriesVarPairs(vars);
+    vars = seriesVarPairs(vars).filter(v => v !== 'time_h' && v !== 'time').filter(runSeriesVarVisible);
+    if (!vars.length) vars = seriesVarPairs(columns.filter(c => c !== 'time_h' && c !== 'time')).filter(runSeriesVarVisible);
     const sel = $('#varSelect');
     const varOptionsEl = $('#varSelectOptions');
     const hasSdForVar = v => !!(sdColumnFor(v, columns) || repSdColumnFor(v, columns));
@@ -5860,7 +5903,7 @@ async function renderRun(app, slug) {
           'only the finite portion is plotted. Re-run with the updated spatial engine.';
       }
       $('#seriesNote').textContent = noteTxt;
-      const showGen = runGenShowSel ? runGenShowSel.value : 'off';
+      const showGen = (modelHasCC && runGenShowSel) ? runGenShowSel.value : 'off';
       let overlays = [];
       if (v === 'n_tumour' && showGen !== 'off' && runLineageData && runLineageData.nodes && runLineageData.nodes.length && pts.length) {
         const times = pts.map(p => p[0]);
@@ -6035,7 +6078,7 @@ async function renderRun(app, slug) {
         legend: false, vlines: runTreatmentVlines(), hideNegXLabels: true
       };
       const filenameBase = sanitizeExportBase(slug) + '-' + sanitizeExportBase(baseLabel) + (foldMode ? '-fold' : '');
-      const showGen = runGenShowSel ? runGenShowSel.value : 'off';
+      const showGen = (modelHasCC && runGenShowSel) ? runGenShowSel.value : 'off';
       let overlays = [];
       if (v === 'n_tumour' && showGen !== 'off' && runLineageData && runLineageData.nodes && runLineageData.nodes.length && pts.length) {
         overlays = buildGenOverlaysFor(baseLabel, PALETTE[0], runLineageData, pts.map(p => p[0]), null, showGen, runLineageData.max_gen, 1)
@@ -6106,36 +6149,40 @@ async function renderRun(app, slug) {
     });
   })();
 
-  /* lineage tree */
+  /* lineage tree (only for models with cell-cycle division and/or apoptosis) */
   let runLineageUI = null;
-  try {
-    runLineageUI = wireLineageUI({
-      canvasSel: '#lineageChart', founderSel: '#lineageFounder', infoSel: '#lineageInfo',
-      heightSel: '#lineageHeight', handleSel: '#lineageResizeHandle',
-      colourSel: '#lineageColourBy', regionLegendSel: '#lineageRegionLegend',
-      paletteSel: '#lineagePalette', resetViewSel: '#lineageResetView',
-      legendSel: '#lineageLegend', minSel: '#lineageGenMin', maxSel: '#lineageGenMax',
-      statusSel: '#lineageStatus', csvSel: '#lineageExportCsv', pngSel: '#lineageExportPng',
-      tiffSel: '#lineageExportTiff', svgSel: '#lineageExportSvg',
-      getTitle: () => meta.title || slug,
-      getHoverT: () => runHoverT,
-      getRegions: () => regions.filter(r => r && r.spec),
-      fetchRegionAssignments: (regs) => fetchJSON('/api/runs/' + enc(slug) + '/lineage/regions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          regions: regs.map(r => ({ id: String(r.id), label: r.label || ('R' + r.id), spec: r.spec }))
-        })
-      }),
-      onData: (d) => {
-        runLineageData = d;
-        updateRunGenShowOptions(d);
-        if (runSeriesDraw) runSeriesDraw(runHoverT);
-      }
-    });
-    await runLineageUI.load(slug);
-  } catch (err) {
-    setStatus($('#lineageStatus'), 'Lineage tree unavailable: ' + (err && err.message ? err.message : err), 'info');
+  if (modelHasPopulationDynamics) {
+    try {
+      runLineageUI = wireLineageUI({
+        canvasSel: '#lineageChart', founderSel: '#lineageFounder', infoSel: '#lineageInfo',
+        heightSel: '#lineageHeight', handleSel: '#lineageResizeHandle',
+        colourSel: '#lineageColourBy', regionLegendSel: '#lineageRegionLegend',
+        paletteSel: '#lineagePalette', resetViewSel: '#lineageResetView',
+        legendSel: '#lineageLegend', minSel: '#lineageGenMin', maxSel: '#lineageGenMax',
+        statusSel: '#lineageStatus', csvSel: '#lineageExportCsv', pngSel: '#lineageExportPng',
+        tiffSel: '#lineageExportTiff', svgSel: '#lineageExportSvg',
+        getTitle: () => meta.title || slug,
+        getHoverT: () => runHoverT,
+        getRegions: () => regions.filter(r => r && r.spec),
+        fetchRegionAssignments: (regs) => fetchJSON('/api/runs/' + enc(slug) + '/lineage/regions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            regions: regs.map(r => ({ id: String(r.id), label: r.label || ('R' + r.id), spec: r.spec }))
+          })
+        }),
+        onData: (d) => {
+          runLineageData = d;
+          updateRunGenShowOptions(d);
+          if (runSeriesDraw) runSeriesDraw(runHoverT);
+        }
+      });
+      await runLineageUI.load(slug);
+    } catch (err) {
+      setStatus($('#lineageStatus'), 'Lineage tree unavailable: ' + (err && err.message ? err.message : err), 'info');
+    }
+  } else {
+    const lc = $('#lineageCard'); if (lc) lc.classList.add('hidden-section');
   }
   /* linked time hover between the cell-number chart and the lineage tree */
   function applyRunHover(t) {
@@ -6175,6 +6222,11 @@ async function renderRun(app, slug) {
 
   /* snapshots player */
   function startCellCycleSection(ccOpts) {
+    if (!modelHasCC) {
+      const ccHidden = $('#cellCycleCard'); if (ccHidden) ccHidden.classList.add('hidden-section');
+      const jcc = $('#runJumpCC'); if (jcc) jcc.classList.add('hidden-section');
+      return null;
+    }
     if (!window.initCellCycleSection) return null;
     const ccCardEl = $('#cellCycleCard');
     if (ccCardEl) ccCardEl.classList.remove('hidden-section');
@@ -6182,7 +6234,7 @@ async function renderRun(app, slug) {
     catch (e) { return null; }
   }
   if (meta.has_snapshots === false) {
-    $('#snapNone').classList.remove('hidden-section');
+    const sc = $('#snapCard'); if (sc) sc.classList.add('hidden-section');
     startCellCycleSection({ getRegions: () => [], getRegionSpec: () => null });
     return;
   }
@@ -6192,7 +6244,7 @@ async function renderRun(app, slug) {
   } catch (err) {
     if (meta.has_snapshots) setStatus($('#snapStatus'), 'Could not load snapshot index: ' + err.message, 'error');
     else {
-      $('#snapNone').classList.remove('hidden-section');
+      const sc = $('#snapCard'); if (sc) sc.classList.add('hidden-section');
       startCellCycleSection({ getRegions: () => [], getRegionSpec: () => null });
     }
     return;
@@ -6212,7 +6264,7 @@ async function renderRun(app, slug) {
     snapStrideNoteEl.classList.remove('hidden-section');
   }
   if (!steps.length) {
-    $('#snapNone').classList.remove('hidden-section');
+    const sc = $('#snapCard'); if (sc) sc.classList.add('hidden-section');
     startCellCycleSection({ getRegions: () => [], getRegionSpec: () => null });
     return;
   }
@@ -7445,10 +7497,10 @@ async function renderRun(app, slug) {
   (function wireRegionTools() {
     const measureSel = $('#regionMeasure');
     if (measureSel) {
-      let mh = '<option value="__generation">Generation</option>';
+      let mh = modelHasCC ? '<option value="__generation">Generation</option>' : '';
       fields.forEach(f => { mh += '<option value="' + esc(f) + '">' + esc(f) + '</option>'; });
       measureSel.innerHTML = mh;
-      measureSel.value = fields.length ? fields[0] : '__generation';
+      measureSel.value = fields.length ? fields[0] : (modelHasCC ? '__generation' : '');
       measureSel.addEventListener('change', renderRegionComparison);
     }
     const plotTypeSel = $('#regionPlotType');

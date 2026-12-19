@@ -1494,6 +1494,7 @@ class Handler(BaseHTTPRequestHandler):
                 meta["replicates"] = _meta_replicates(meta)
                 meta.setdefault("single_replicate", meta["replicates"] == 1)
                 meta.setdefault("run_type", meta.get("kind", ""))
+                _enrich_result_model_capabilities(slug, meta)
                 meta["disk_bytes"] = _dir_disk_bytes_cached(os.path.join(RESULTS_DIR, slug),
                                                              os.path.join(RESULTS_DIR, slug, "metadata.json"))
                 return self._json(meta)
@@ -5106,6 +5107,37 @@ def load_published_results_catalog():
         _PUBLISHED_CATALOG_CACHE["stamp"] = stamp
         _PUBLISHED_CATALOG_CACHE["data"] = data
         return copy.deepcopy(data)
+
+
+def _enrich_result_model_capabilities(slug, meta):
+    """Attach model module capabilities to a result metadata payload."""
+    if not isinstance(meta, dict):
+        return
+    spec = None
+    try:
+        spec, _jid = _load_job_spec(slug)
+    except Exception:
+        spec = None
+    mid = str((spec or {}).get("model_id") or meta.get("model_id") or "tf7-combined")
+    modules = []
+    try:
+        man = get_model(mid) if mid else None
+    except Exception:
+        man = None
+    if isinstance(man, dict) and isinstance(man.get("modules"), list):
+        modules = [str(x) for x in man.get("modules") if str(x).strip()]
+    lower = [m.lower() for m in modules]
+    if modules:
+        has_cc = any("cellcycle" in m for m in lower)
+        has_apop = any("apoptosis" in m for m in lower)
+    else:
+        # Unknown/legacy result without a model manifest: keep existing behaviour/features visible.
+        has_cc = True
+        has_apop = True
+    meta["model_id"] = mid
+    meta["model_modules"] = modules
+    meta["has_cellcycle"] = bool(has_cc)
+    meta["has_apoptosis"] = bool(has_apop)
 
 
 def _published_result_meta(slug):
