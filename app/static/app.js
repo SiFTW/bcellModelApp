@@ -1071,8 +1071,9 @@ function steadyCellsForVar(varName, steadyCells) {
   }
   return [];
 }
-/* Draw absolute steady-state box plots: box (Q1–Q3 + median), min–max whiskers,
-   mean ± SD error bar, and jittered individual cell/founder dots inside the box.
+/* Draw absolute steady-state box plots: box (Q1–Q3 + median), mean ± SD error
+   bar (line and caps), mean diamond, and jittered individual cell/founder dots
+   on top of the box (whose vertical positions show the full observed range).
    items: [{label, value, sd, values, color, slug}] */
 function drawSteadyBoxPlot(canvas, items, opts) {
   if (!canvas) return null;
@@ -1187,23 +1188,12 @@ function drawSteadyBoxPlot(canvas, items, opts) {
     const st = it.stats;
     const cx = padL + (i + 0.5) * slotW;
     const color = it.color;
-    const capW = Math.max(4, boxW * 0.44);
     ctx.save();
     ctx.beginPath(); ctx.rect(padL, padT, plotW, plotH); ctx.clip();
-    /* min–max whiskers (box-plot range) */
-    ctx.save();
-    ctx.strokeStyle = '#475569'; ctx.lineWidth = 1.1; ctx.lineCap = 'butt';
-    ctx.beginPath();
-    ctx.moveTo(cx, Y(st.min)); ctx.lineTo(cx, Y(st.q1));
-    ctx.moveTo(cx, Y(st.q3)); ctx.lineTo(cx, Y(st.max));
-    ctx.moveTo(cx - capW, Y(st.min)); ctx.lineTo(cx + capW, Y(st.min));
-    ctx.moveTo(cx - capW, Y(st.max)); ctx.lineTo(cx + capW, Y(st.max));
-    ctx.stroke();
-    ctx.restore();
-    /* mean ± SD error bar (black, behind the box fill but on top of whiskers) */
+    /* mean ± SD error bar: line and caps (black; drawn beneath fill/points) */
     if (st.sd > 0) {
       const mlo = st.mean - st.sd, mhi = st.mean + st.sd;
-      const mcap = Math.min(boxW * 0.34, capW);
+      const mcap = Math.max(2.5, boxW * 0.34);
       ctx.save();
       ctx.strokeStyle = '#111827'; ctx.lineWidth = 1.25; ctx.lineCap = 'butt';
       ctx.beginPath();
@@ -6424,7 +6414,7 @@ async function renderRun(app, slug) {
       const hasSd = raw.sd !== null && raw.sd !== undefined && Number.isFinite(Number(raw.sd));
       if (runSteadyNote) {
         runSteadyNote.textContent = (cellVals.length ? 'n = ' + cellVals.length + ' individual cells · ' : 'summary only · ') +
-          't = 0 absolute · box Q1–Q3, whiskers min–max, mean ± SD' + (foldMode ? ' — not fold change' : '');
+          't = 0 absolute · box Q1–Q3 + median · error bar = mean ± SD' + (foldMode ? ' — not fold change' : '');
       }
       if (!show) { if (runSteadyCanvas) runSteadyCanvas._steadyKey = ''; return; }
       const key = [v, raw.value, hasSd ? raw.sd : '', sdKind, cellVals.join(','), runSteadyCanvas ? runSteadyCanvas.clientWidth : 0].join('|');
@@ -9160,7 +9150,7 @@ async function renderCompare(app, query) {
     const hasSd = items.some(it => it.sd !== null && Number.isFinite(Number(it.sd)));
     if (cmpSteadyNote) {
       cmpSteadyNote.textContent = items.length + ' condition' + (items.length === 1 ? '' : 's') +
-        ' · t = 0 absolute · box Q1–Q3, whiskers min–max, mean ± SD' + (hasDots ? ' · dots = individual cells' : (hasSd ? ' · summary only' : '')) +
+        ' · t = 0 absolute · box Q1–Q3 + median · error bar = mean ± SD' + (hasDots ? ' · dots = individual cells' : (hasSd ? ' · summary only' : '')) +
         (foldMode ? ' — not fold change' : '');
     }
     if (!show) { if (cmpSteadyCanvas) cmpSteadyCanvas._steadyKey = ''; return; }
