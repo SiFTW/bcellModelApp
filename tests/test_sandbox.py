@@ -178,6 +178,18 @@ class FakeDocker:
         return 0
 
 
+class EnvPolicyTests(unittest.TestCase):
+    def test_unrelated_host_env_is_ignored_even_when_large(self):
+        from sandbox import client as sc
+        env = {("PATH_%d" % i): "x" for i in range(200)}
+        env.update({"BCELL_MODEL_MODULES": "BCR,TLR", "JULIA_NUM_THREADS": "2",
+                    "JULIA_PROJECT": "/host/path", "BCELLAPP_SANDBOX_TOKEN": "secret"})
+        out = sc.validate_env(env)
+        self.assertEqual(out, {"BCELL_MODEL_MODULES": "BCR,TLR", "JULIA_NUM_THREADS": "2"})
+        out2 = spawner.validate_env(env)
+        self.assertEqual(out2, out)
+
+
 class SpawnerTests(unittest.TestCase):
     def _manager(self):
         cfg = spawner.SpawnerConfig()
@@ -346,7 +358,8 @@ class ProcessAdapterTests(unittest.TestCase):
                 rc = proc.poll()
                 self.assertEqual(rc, 0)
                 self.assertEqual(proc.returncode, 0)
-                content = open(logpath).read()
+                with open(logpath, encoding="utf-8") as lf:
+                    content = lf.read()
                 self.assertIn("header line", content)
                 self.assertIn("line 2", content)
             with open(os.path.join(outdir, "series.csv"), encoding="utf-8") as f:
@@ -409,14 +422,16 @@ class ServerSandboxHelperTests(unittest.TestCase):
         try:
             spec = {"n_founders": 3, "arrangement": {"kind": "preset", "preset": "follicle_slice2d"}}
             cfg_path = server.build_spatial_config(spec, tmp, "jobX", os.path.join(tmp, "out"), sandbox=True)
-            txt = open(cfg_path, encoding="utf-8").read()
+            with open(cfg_path, encoding="utf-8") as cfgf:
+                txt = cfgf.read()
             self.assertIn('"outdir" => "/work/output"', txt)
             self.assertIn('"template_csv" => "/opt/bcell/julia/templates/follicle_slice2d.csv"', txt)
             # Custom arrangements write a host template only for input packaging;
             # the container config points at the container work path.
             spec2 = {"n_founders": 2, "arrangement": {"kind": "custom", "dim": 2, "points": [[1, 2, 0, "Tfh"]]}}
             cfg2 = server.build_spatial_config(spec2, tmp, "jobY", os.path.join(tmp, "out2"), sandbox=True)
-            txt2 = open(cfg2, encoding="utf-8").read()
+            with open(cfg2, encoding="utf-8") as cfgf:
+                txt2 = cfgf.read()
             self.assertIn('"template_csv" => "/work/custom_template.csv"', txt2)
             self.assertTrue(os.path.isfile(os.path.join(tmp, "custom_template.csv")))
         finally:

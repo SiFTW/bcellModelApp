@@ -1090,7 +1090,8 @@ def build_index():
             mp = os.path.join(RESULTS_ROOT, slug, "metadata.json")
             if os.path.isfile(mp):
                 try:
-                    ent = json.load(open(mp))
+                    with open(mp, encoding="utf-8") as f:
+                        ent = json.load(f)
                     if "replicates" not in ent or ent.get("replicates") in (None, ""):
                         ent["replicates"] = 1
                     entries.append(ent)

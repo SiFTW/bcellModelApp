@@ -30,13 +30,14 @@ def validate_env(env):
     if not isinstance(env, dict):
         return {}
     out = {}
-    if len(env) > MAX_ENV_KEYS:
-        raise ValueError("too many sandbox environment variables")
+    # Ignore unrelated host environment variables (CI runners often have >64).
     for k, v in env.items():
         ks = str(k)
         vs = str(v)
         if not (ks in ALLOWED_ENV_EXACT or any(ks.startswith(p) for p in ALLOWED_ENV_PREFIXES)):
             continue
+        if len(out) >= MAX_ENV_KEYS:
+            raise ValueError("too many sandbox environment variables")
         if len(ks) > 128 or len(vs) > MAX_ENV_VALUE or "\x00" in ks or "\x00" in vs:
             raise ValueError("invalid sandbox environment value")
         out[ks] = vs

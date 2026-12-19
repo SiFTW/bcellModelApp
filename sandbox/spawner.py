@@ -311,14 +311,15 @@ def validate_env(env):
         return {}
     if not isinstance(env, dict):
         raise ValueError("env must be an object")
-    if len(env) > MAX_ENV_KEYS:
-        raise ValueError("too many environment variables")
     out = {}
+    # Ignore unrelated host environment variables (CI runners often have >64).
     for k, v in env.items():
         ks = str(k)
         vs = str(v)
         if not (ks in ALLOWED_ENV_EXACT or any(ks.startswith(p) for p in ALLOWED_ENV_PREFIXES)):
             continue
+        if len(out) >= MAX_ENV_KEYS:
+            raise ValueError("too many environment variables")
         if len(ks) > 128 or len(vs) > MAX_ENV_VALUE or "\x00" in ks or "\x00" in vs:
             raise ValueError("invalid environment variable")
         out[ks] = vs
