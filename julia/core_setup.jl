@@ -767,6 +767,15 @@ function generateProb(delay,y0,preSimTime,params)
 end
 
 # ===== TF5 sheet cell 33 =====
+# Models without cell-cycle/apoptosis modules (e.g. BCR/TLR/NF-kB-only paper
+# models) have no division/death callback species. Skip the cell-cycle event
+# callbacks in that case instead of dereferencing absent species indexes.
+function _has_cellcycle_callbacks()
+    return indexOfRb !== nothing && indexOfCdh1 !== nothing && indexOfCPARP !== nothing &&
+           indexOfMass !== nothing && indexOfFateSwitch !== nothing &&
+           indexOfSwitch !== nothing && indexOfNewSwitch !== nothing
+end
+
 function findSSOfCell(InitConds,delay,preSimTime,distributeDict,paramVals,parameterNameList,ID)
     # Local 1D copy avoids mutating shared InitConds across threads and matches sparse solver input
     u0 = copy(vec(InitConds))
@@ -782,14 +791,14 @@ function findSSOfCell(InitConds,delay,preSimTime,distributeDict,paramVals,parame
     ssAlg = make_strategyA_solver(ssSolverAlg; autodiff=useAutodiff) # Sparse KLU solver configured for our sparse Jacobian
 
     if saveSSPerCellCSV
-        thisSol=solve(prob, ssAlg, callback=cbSteadyState, 
+        thisSol=solve(prob, ssAlg, callback = _has_cellcycle_callbacks() ? cbSteadyState : CallbackSet(),
                                           abstol = 1e-6, reltol = 1e-3, saveat=60.0, 
                                           dt = 0.1, maxiters = 1e7,force_dtmin = true)    
         df=DataFrame(thisSol)
         CSV.write(FileName*"/SSDoutputs/preSimPerCell/preSimCell-"*string(ID)*".csv",df)
     else
         # Skip saving intermediate steady-state steps and per-cell CSV to reduce memory and local disk I/O
-        thisSol=solve(prob, ssAlg, callback=cbSteadyState, 
+        thisSol=solve(prob, ssAlg, callback = _has_cellcycle_callbacks() ? cbSteadyState : CallbackSet(),
                                           abstol = 1e-6, reltol = 1e-3, save_everystep=false, save_start=false,
                                           dt = 0.1, maxiters = 1e7,force_dtmin = true)
     end

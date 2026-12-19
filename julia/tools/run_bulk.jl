@@ -20,7 +20,6 @@
 using Dates, Random, Statistics
 
 const T_START_WALL = time()
-const BULK_DT_MIN = 60.0  # hourly macro-step (minutes)
 
 # ---------------------------------------------------------------------------
 # Tiny JSON parser (fixed schema; JSON3/JSON are not in this env -- checked:
@@ -185,6 +184,15 @@ mkpath(OUTDIR)
 const CFG_RAW = bulk_parse_json_file(CONFIG_IN)
 CFG_RAW isa AbstractDict || error("config JSON must be an object")
 cfgget(k, dflt = nothing) = get(CFG_RAW, k, dflt)
+const CFG_STEP_MIN = _bcfg_f(cfgget("step_min", 60.0), 60.0)
+const BULK_DT_MIN = CFG_STEP_MIN > 0 ? CFG_STEP_MIN : 60.0
+const CFG_PRE_SIM_TIME_MIN = _bcfg_f(cfgget("pre_sim_time_min", 60.0 * 24.0), 60.0 * 24.0)
+const CFG_RNG_MODE = lowercase(String(cfgget("rng_mode", "legacy")))
+const CFG_DRAW_MODE = lowercase(String(cfgget("param_draw_mode", "all")))
+const CFG_INIT_CONDS = cfgget("initial_conditions", nothing)
+# The packaged default B-cell conditions force MYD88 self-activation to 0.
+# Imported/published models keep their own parameter files unless explicitly disabled.
+const CFG_ZERO_MYD88 = _bcfg_b(cfgget("zero_myd88", true), true)
 
 const CFG_NAME = String(string(cfgget("name", "bulk")))
 const CFG_NFOUNDERS = _bcfg_i(cfgget("n_founders", cfgget("nFounders", 1)), 1)
@@ -245,6 +253,7 @@ if CFG_SIGNAL_PARAMS isa AbstractDict
 end
 global maxGens = CFG_MAX_GENS          # spatial override pattern
 global maxTimeTC = CFG_DURATION_H * 60.0
+global preSimTime = CFG_PRE_SIM_TIME_MIN
 global divCV = CFG_DIVCV
 # APP-COPY PATCH: optional custom callbacks (switch/division/death) from the web app custom-model editor.
 global CBK_HAS_DIVISION = false
@@ -261,7 +270,20 @@ end
 const CBK_EXTRA_DEATH_CBS = Tuple(ContinuousCallback(c, a, nothing, save_positions = (false, false)) for (c, a) in CBK_EXTRA_DEATHS)
 _cbset(parts...) = CallbackSet(parts..., CBK_EXTRA_DEATH_CBS...)
 prepareForSim(SimName, ["bulk"], [["k1_MYD88SELFACTIVATION-TLR"]], [[0.0]])
+# Optional manual initial-condition overrides for imported paper models (all
+# unspecified species become zero; values are matched by species name).
+if CFG_INIT_CONDS isa AbstractDict
+    fill!(InitConds, 0.0)
+    for (nm, val) in CFG_INIT_CONDS
+        j = findfirst(==(String(nm)), syms)
+        j === nothing || (InitConds[j] = _bcfg_f(val, 0.0))
+    end
+    println("Applied custom initial_conditions for ", length(CFG_INIT_CONDS), " species")
+end
 const TC_ALG = make_strategyA_solver(tcSolverAlg; autodiff = useAutodiff)
+const HAS_CC_BULK = indexOfRb !== nothing && indexOfCdh1 !== nothing && indexOfCPARP !== nothing &&
+                    indexOfMass !== nothing && indexOfFateSwitch !== nothing &&
+                    indexOfSwitch !== nothing && indexOfNewSwitch !== nothing
 
 # Verified core_setup globals (prepareForSim): indexOfRb, indexOfE2FRb,
 # indexOfpE2FRb, indexOfHypoPRb, indexOfSwitch, indexOfCdh1, indexOfFateSwitch,
@@ -331,10 +353,11 @@ end
 # therefore replicates core affectCdh! verbatim except the guard uses the
 # cell's birth time (closure), constructed once per cell at birth and reused
 # for that cell's hourly steps. Rb/CPARP callbacks are the core functions.
-const CB_NODIV_BULK = _cbset(
+const CB_NODIV_BULK = HAS_CC_BULK ? _cbset(
     ContinuousCallback(condition, affect!, affectNeg!, save_positions = (false, false)),
-    ContinuousCallback(conditionCPARP, affectCPARP!, nothing, save_positions = (false, false)))
+    ContinuousCallback(conditionCPARP, affectCPARP!, nothing, save_positions = (false, false))) : CallbackSet()
 function bulk_callbacks(tbirth::Float64, allow_division::Bool)
+    HAS_CC_BULK || return CallbackSet()
     allow_division || return CB_NODIV_BULK
     cbRb = ContinuousCallback(condition, affect!, affectNeg!, save_positions = (false, false))
     affectCdh_bulk = function (integrator)
@@ -364,7 +387,54 @@ function bulk_callbacks(tbirth::Float64, allow_division::Bool)
 end
 
 # ---------------- founder parameter draws ----------------
-const PARAM_DISTRIBUTIONS = legacy_truncated_normal(legacy_mersenne_twister(CFG_SEED), 1.0, preCV, 0.0, Inf, length(paramVals), CFG_NFOUNDERS)
+# Julia 1.8's Random.randn tail branch uses log(u); Julia 1.13 changed the
+# unlikely-branch transform to log1p(-u). Raw uniforms are identical, but the
+# rare >3.65-sigma draws differ (e.g. 2 of 1175 draws at seed 123), which matters
+# for published-output reproduction. Port the Julia 1.8 tail transform exactly.
+@inline function bulk_randn_julia18(rng::AbstractRNG)
+    r = rand(rng, Random.UInt52())
+    rabs = Int64(r >> 1)
+    idx = rabs & 0xFF
+    x = ifelse(r % Bool, -rabs, rabs) * Random.wi[idx + 1]
+    rabs < Random.ki[idx + 1] && return x
+    return bulk_randn_julia18_unlikely(rng, idx, rabs, x)
+end
+@noinline function bulk_randn_julia18_unlikely(rng, idx, rabs, x)
+    if idx == 0
+        while true
+            xx = -Random.ziggurat_nor_inv_r * log(rand(rng))
+            yy = -log(rand(rng))
+            yy + yy > xx * xx &&
+                return (rabs >> 8) % Bool ? -Random.ziggurat_nor_r - xx : Random.ziggurat_nor_r + xx
+        end
+    elseif (Random.fi[idx] - Random.fi[idx + 1]) * rand(rng) + Random.fi[idx + 1] < exp(-0.5 * x * x)
+        return x
+    else
+        return bulk_randn_julia18(rng)
+    end
+end
+function bulk_param_draws(seed::Integer, dims...)
+    if CFG_RNG_MODE in ("julia18", "xoshiro")
+        Random.seed!(Int(seed))
+        rng = Random.default_rng()
+        A = Array{Float64}(undef, dims...)
+        for k in eachindex(A)
+            while true
+                x = 1.0 + preCV * bulk_randn_julia18(rng)
+                if x > 0.0
+                    A[k] = x
+                    break
+                end
+            end
+        end
+        return A
+    elseif CFG_RNG_MODE == "default"
+        Random.seed!(Int(seed))
+        d = Truncated(Normal(1.0, preCV), 0.0, Inf)
+        return rand(d, dims...)
+    end
+    return legacy_truncated_normal(legacy_mersenne_twister(seed), 1.0, preCV, 0.0, Inf, dims...)
+end
 const MYD88_IDX = findfirst(==("k1_MYD88SELFACTIVATION-TLR"), parameterNameList)
 # Mutated parameters are NOT distributed across founders (mutation multiplier applies to the
 # base value for every founder). The mutated multiplier itself is applied later per founder.
@@ -381,8 +451,12 @@ const DIST_IDX = begin
         j = findfirst(==(pname), parameterNameList)
         j !== nothing && push!(v, j)
     end
+    sort!(v)  # preserve combined-parameter CSV order (needed for sequential distributed-only draws)
     v
 end
+const _DISTRIBUTED_ONLY_DRAWS = CFG_DRAW_MODE in ("distributed", "distributed_only")
+const PARAM_DRAW_DIM1 = _DISTRIBUTED_ONLY_DRAWS ? length(DIST_IDX) : length(paramVals)
+const PARAM_DISTRIBUTIONS = bulk_param_draws(CFG_SEED, PARAM_DRAW_DIM1, CFG_NFOUNDERS)
 function _param_name_candidates(s::String)
     cands = String[]
     j = findlast('-', s)
@@ -449,13 +523,14 @@ isempty(CFG_MUTATIONS) || println("MUTATIONS APPLIED: ", join(["$p x$m" for (p, 
 
 function bulk_founder_base_params(i::Int, attempt::Int)
     pv = deepcopy(paramVals)
-    if MYD88_IDX !== nothing && pv[MYD88_IDX] isa Real
+    if CFG_ZERO_MYD88 && MYD88_IDX !== nothing && pv[MYD88_IDX] isa Real
         pv[MYD88_IDX] = pv[MYD88_IDX] * 0.0
     end
     mults = attempt == 1 ? view(PARAM_DISTRIBUTIONS, :, i) :
-            legacy_truncated_normal(legacy_mersenne_twister(hash((CFG_SEED, i, attempt + 1))), 1.0, preCV, 0.0, Inf, length(paramVals))
-    for j in DIST_IDX
-        pv[j] isa Real && (pv[j] = pv[j] * mults[j])
+            bulk_param_draws(hash((CFG_SEED, i, attempt + 1)), PARAM_DRAW_DIM1)
+    for (di, j) in enumerate(DIST_IDX)
+        mult = _DISTRIBUTED_ONLY_DRAWS ? mults[di] : mults[j]
+        pv[j] isa Real && (pv[j] = pv[j] * mult)
     end
     return pv
 end
@@ -483,6 +558,7 @@ end
 # core zeroFunc, NIK constant 0.75 via core nikOffFunc), hourly macro-steps
 # for min(144h, duration). Sustained = >=4 divisions OR generation >=4.
 function bulk_autonomous_draw(pv_base, i::Int)
+    HAS_CC_BULK || return false
     y0 = findSSOfCell(InitConds, false, preSimTime, distributeDict, pv_base, parameterNameList, i)
     y0 = reset_birth_apoptosis!(y0)
     local_dict = Dict("TLR" => zeroFunc, "BCR" => zeroFunc, "NIK" => nikOffFunc)
@@ -508,7 +584,7 @@ function bulk_autonomous_draw(pv_base, i::Int)
             end
             sol === nothing && continue
             uend = sol.u[end]; tend = sol.t[end]
-            fate = Int(round(uend[indexOfFateSwitch]))
+            fate = indexOfFateSwitch === nothing ? 0 : Int(round(uend[indexOfFateSwitch]))
             if sol.retcode == ReturnCode.Terminated && fate == 1 && c.gen < CFG_MAX_GENS
                 ndiv += 1
                 uNew = copy(uend); uNew[uNew .< 1e-12] .= 0
@@ -696,10 +772,10 @@ for step in 1:nsteps
                 continue
             end
             uend = res.u
-            fate = Int(round(uend[indexOfFateSwitch]))
+            fate = indexOfFateSwitch === nothing ? 0 : Int(round(uend[indexOfFateSwitch]))
             tend = res.tend
             terminated = res.terminated
-            if terminated && fate == 1 && ci.gen < CFG_MAX_GENS
+            if indexOfFateSwitch !== nothing && terminated && fate == 1 && ci.gen < CFG_MAX_GENS
                 uNew = copy(uend); uNew[uNew .< 1e-12] .= 0
                 dseed = hash((ci.founder, ci.gen, ci.id))
                 uL, uR = sampleInit(uNew, CFG_DIVCV, dseed)
@@ -717,7 +793,7 @@ for step in 1:nsteps
                 ci.alive = false; ci.tdeath = tend; ci.tcur = tend; ci.cause = "division"
                 births += 1
                 println(ev_io, "$(tend / 60),$(ci.id),$(ci.parent),division,,$(ci.gen),$(ci.founder)")
-            elseif terminated && fate == 2
+            elseif indexOfFateSwitch !== nothing && terminated && fate == 2
                 mito = (IDX_CYTO_BULK !== nothing && uend[IDX_CYTO_BULK] >= 1000) ||
                        (IDX_SMAC_BULK !== nothing && uend[IDX_SMAC_BULK] >= 50)
                 ci.alive = false; ci.tdeath = tend; ci.tcur = tend; ci.cause = mito ? "mito" : "other"
