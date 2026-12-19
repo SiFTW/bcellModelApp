@@ -6261,6 +6261,14 @@ async function renderRun(app, slug) {
   const modelHasCC = (meta.has_cellcycle === undefined || meta.has_cellcycle === null) ? true : !!meta.has_cellcycle;
   const modelHasApop = (meta.has_apoptosis === undefined || meta.has_apoptosis === null) ? true : !!meta.has_apoptosis;
   const modelHasPopulationDynamics = modelHasCC || modelHasApop;
+  const modelHasLineageTray = modelHasCC && modelHasApop;
+  const lineageTrayReason = !modelHasLineageTray
+    ? (!modelHasCC && !modelHasApop
+      ? 'Not available — this model has no cell cycle or apoptosis module.'
+      : (!modelHasCC
+        ? 'Not available — this model has no cell cycle module (lineage tree requires both cell cycle and apoptosis).'
+        : 'Not available — this model has no apoptosis module (lineage tree requires both cell cycle and apoptosis).'))
+    : '';
   const runIsSpatialResult = String(meta.kind || '').toLowerCase() === 'spatial';
   const hiddenRunSeriesVars = new Set();
   if (!modelHasCC) { hiddenRunSeriesVars.add('n_genmax'); hiddenRunSeriesVars.add('births'); }
@@ -6281,9 +6289,8 @@ async function renderRun(app, slug) {
       if (cm.value === 'generation') cm.value = 'type';
     }
   }
-  if (!modelHasPopulationDynamics) {
-    setResultTrayUnavailable('#lineageCard', '#lineageBody', '#lineageReason',
-      'Not available — this model has no cell cycle or apoptosis module.');
+  if (!modelHasLineageTray) {
+    setResultTrayUnavailable('#lineageCard', '#lineageBody', '#lineageReason', lineageTrayReason);
   }
   if (meta.has_snapshots === false) {
     const sc = $('#snapCard'); if (sc) sc.classList.add('hidden-section');
@@ -6744,9 +6751,9 @@ async function renderRun(app, slug) {
     });
   })();
 
-  /* lineage tree (only for models with cell-cycle division and/or apoptosis) */
+  /* lineage tree (only for models that include both cell cycle and apoptosis) */
   let runLineageUI = null;
-  if (modelHasPopulationDynamics) {
+  if (modelHasLineageTray) {
     try {
       runLineageUI = wireLineageUI({
         canvasSel: '#lineageChart', founderSel: '#lineageFounder', infoSel: '#lineageInfo',
@@ -6790,8 +6797,7 @@ async function renderRun(app, slug) {
       setResultTrayUnavailable('#lineageCard', '#lineageBody', '#lineageReason', msg);
     }
   } else {
-    setResultTrayUnavailable('#lineageCard', '#lineageBody', '#lineageReason',
-      'Not available — this model has no cell cycle or apoptosis module.');
+    setResultTrayUnavailable('#lineageCard', '#lineageBody', '#lineageReason', lineageTrayReason);
   }
   /* linked time hover between the cell-number chart and the lineage tree */
   function applyRunHover(t) {
