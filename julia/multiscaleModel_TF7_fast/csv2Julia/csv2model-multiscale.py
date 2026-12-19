@@ -214,7 +214,7 @@ re-run with the 5th argument set to \'scan\' or \'inline\'')
                                 elif paramType=="param":
                                     thisParamVal=str(parametersDict[parametersInThisRxn[j]])
                                     pidx=parametersIndexDict[parametersInThisRxn[j]]
-                                    if "(t)" in thisParamVal:
+                                    if "(t)" in thisParamVal or "func" in thisParamVal:
                                         used_td_indices.add(pidx)
                                         newLaw+=list("_td_"+str(pidx))
                                     else:

@@ -564,8 +564,10 @@ function loadInitialConditions()
     fullModelInits=CSV.read(fullModelInitFile,DataFrame)
     for i=1:size(fullModelInits,1)
         #printlnf(fullModelInits[i,1])
-        indexOfThisVar=findfirst(x->fullModelInits[i,1]==x,syms)    
-        InitConds[indexOfThisVar]=fullModelInits[i,2]
+        indexOfThisVar=findfirst(x->fullModelInits[i,1]==x,syms)
+        if indexOfThisVar !== nothing
+            InitConds[indexOfThisVar]=fullModelInits[i,2]
+        end
     end
 
 
@@ -768,10 +770,10 @@ end
 function findSSOfCell(InitConds,delay,preSimTime,distributeDict,paramVals,parameterNameList,ID)
     # Local 1D copy avoids mutating shared InitConds across threads and matches sparse solver input
     u0 = copy(vec(InitConds))
-    u0[indexOfBcl2t]=277.0
-    u0[indexOfBclxLt]=277.0
-    u0[indexOfMcl1t]=277.0
-    u0[indexOfLigand]=0.0
+    indexOfBcl2t !== nothing && (u0[indexOfBcl2t]=277.0)
+    indexOfBclxLt !== nothing && (u0[indexOfBclxLt]=277.0)
+    indexOfMcl1t !== nothing && (u0[indexOfMcl1t]=277.0)
+    indexOfLigand !== nothing && (u0[indexOfLigand]=0.0)
 
     # Pack numeric parameters and time-dependent functions into concrete TypedParams to avoid Vector{Any} slowdowns
     typedParams = pack_typed_params(paramVals, parameterNameList, odeMetaSS.td_indices, tdParamDict, inputFuncDict)
@@ -794,15 +796,15 @@ function findSSOfCell(InitConds,delay,preSimTime,distributeDict,paramVals,parame
     
     initSol=copy(thisSol.u[end])  # NEW (1.13): sol[end] is a scalar now; last state is .u[end] # Copy final steady-state vector cleanly for the time-course initial condition
     
-    initSol[indexOfCdh1]=1
-    initSol[indexOfIRF4]=0
-    initSol[indexOfAID]=0
-    initSol[indexOfBlimp1]=0
-    initSol[indexOfPax5]=1
-    initSol[indexOfBcl6]=0
-    initSol[indexOfCPARP]=0
+    indexOfCdh1 !== nothing && (initSol[indexOfCdh1]=1)
+    indexOfIRF4 !== nothing && (initSol[indexOfIRF4]=0)
+    indexOfAID !== nothing && (initSol[indexOfAID]=0)
+    indexOfBlimp1 !== nothing && (initSol[indexOfBlimp1]=0)
+    indexOfPax5 !== nothing && (initSol[indexOfPax5]=1)
+    indexOfBcl6 !== nothing && (initSol[indexOfBcl6]=0)
+    indexOfCPARP !== nothing && (initSol[indexOfCPARP]=0)
 
-    initSol[indexOfLigand]=ligandDose
+    indexOfLigand !== nothing && (initSol[indexOfLigand]=ligandDose)
 
     
     return  initSol
@@ -1010,7 +1012,11 @@ function prepareForSim(SimName,conditions,paramsToChange,modifyAmount)
     global InitConds=loadInitialConditions()
     
     # include the model itself and the parameters variables created
-
+    # APP-COPY PATCH: old/published models use a global `tdfunc` placeholder in
+    # generated scanIncludes; input curves are injected via typed tdParamDict.
+    if !isdefined(@__MODULE__, :tdfunc)
+        global tdfunc = t -> 0.0
+    end
     include(FileName*"/modelFiles/scanIncludes.jl")
 
     # APP-COPY PATCH: auto-map unrecognized time-dependent parameter functions (e.g. an imported
@@ -1120,17 +1126,21 @@ const PARAM_OVERRIDES = Dict(
 # Copy the module definitions into this run's folder and edit the parameter values there
 _dstmod = joinpath(FileName, "moduleDefinitionFilesRun")
 cp(get(ENV, "BCELL_MODEL_MODULES_DIR", joinpath(@__DIR__, "multiscaleModel_TF7_fast", "moduleDefinitionFiles")), _dstmod; force = true)
-for (mod, ov) in PARAM_OVERRIDES
-    _pf = joinpath(_dstmod, mod, "parameters.csv")
-    isfile(_pf) || continue  # APP-COPY PATCH: custom models may not include every override module
-    _df = CSV.read(_pf, DataFrame; stringtype = String, types = String)
-    rename!(_df, [Symbol(strip(String(c))) for c in names(_df)])
-    for i in 1:nrow(_df)
-        _pn = strip(String(_df.parameter[i]))
-        haskey(ov, _pn) && (_df.value[i] = string(ov[_pn]))
+if get(ENV, "BCELL_SKIP_PARAM_OVERRIDES", "0") == "1"
+    println("skipping packaged PARAM_OVERRIDES (published/custom model keeps its exact parameter files)")
+else
+    for (mod, ov) in PARAM_OVERRIDES
+        _pf = joinpath(_dstmod, mod, "parameters.csv")
+        isfile(_pf) || continue  # APP-COPY PATCH: custom models may not include every override module
+        _df = CSV.read(_pf, DataFrame; stringtype = String, types = String)
+        rename!(_df, [Symbol(strip(String(c))) for c in names(_df)])
+        for i in 1:nrow(_df)
+            _pn = strip(String(_df.parameter[i]))
+            haskey(ov, _pn) && (_df.value[i] = string(ov[_pn]))
+        end
+        CSV.write(_pf, _df)
+        println("applied overrides to ", mod)
     end
-    CSV.write(_pf, _df)
-    println("applied overrides to ", mod)
 end
 global moduleDefinitionFilesFolder = _dstmod * "/"
 println("moduleDefinitionFilesFolder -> ", moduleDefinitionFilesFolder)

@@ -18,6 +18,7 @@ Progress: the worker polls output files (summary/series row counts, STEP log
 lines) and estimates fraction + ETA, exposed at GET /api/jobs/<id>.
 """
 import base64
+import copy
 import csv
 import glob
 import hmac
@@ -64,6 +65,9 @@ DATA_DIR = os.path.join(APP_ROOT, "data")
 RESULTS_DIR = os.path.join(DATA_DIR, "results")
 JOBS_DIR = os.path.join(DATA_DIR, "jobs")
 MODELS_DIR = os.path.join(DATA_DIR, "models")
+PUBLISHED_MODELS_DIR = os.path.join(DATA_DIR, "published_models")
+PUBLISHED_RESULTS_DIR = os.path.join(DATA_DIR, "published_results")
+PUBLISHED_RESULTS_PATH = os.path.join(PUBLISHED_RESULTS_DIR, "catalog.json")
 JULIA_BIN = os.environ.get("BCELLAPP_JULIA", "/home/simon/juliaModel_fast/julia-1.13.5/bin/julia")
 PORT = int(os.environ.get("BCELLAPP_PORT", "8030"))
 
@@ -957,6 +961,10 @@ def run_job(job_id):
             env["BCELL_CALLBACKS_FILE"] = _cbk_path
             if "switch" in (_model_manifest.get("callbacks") or {}):
                 env["SPATIAL_RB_CONTINUOUS"] = "1"  # custom Rb switch needs the continuous-callback path
+        if _model_manifest and _model_manifest.get("skip_param_overrides"):
+            env["BCELL_SKIP_PARAM_OVERRIDES"] = "1"
+        if _model_manifest and _model_manifest.get("distribute_mutated"):
+            env["BCELL_DISTRIBUTE_MUTATED"] = "1"
 
     imported_slugs = []
     base_name = str(spec.get("name") or "").strip() or (("Multi-condition run") if multi else job_id)
@@ -1350,6 +1358,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._err(404, "not found")
                 ctype = "text/css" if rel.endswith(".css") else "application/javascript" if rel.endswith(".js") else "text/html"
                 return self._send(200, open(p, "rb").read(), ctype)
+            if path == "/api/published-results":
+                return self._json(published_results_payload())
             if path == "/api/results":
                 if cohort_mod is not None:
                     try:
@@ -1385,6 +1395,10 @@ class Handler(BaseHTTPRequestHandler):
                     dsid_q = qs.get("dataset_id", [""])[0] or None
                     return self._json(cohort_mod.get_table_public(dsid_q))
                 if path == "/api/cohort/datasets":
+                    try:
+                        cohort_mod.ensure_builtin_cohort_datasets()
+                    except Exception:
+                        pass
                     return self._json(cohort_mod.list_datasets())
                 m = re.match(r"^/api/cohort/datasets/([^/]+)/muts2params$", path)
                 if m:
@@ -1678,6 +1692,7 @@ class Handler(BaseHTTPRequestHandler):
                 data = open(p, "rb").read(2 * 1024 * 1024)
                 return self._send(200, data, "text/plain; charset=utf-8")
             if path == "/api/models":
+                ensure_builtin_models()
                 return self._json({"predefined": PREDEFINED_MODELS, "custom": list_custom_models()})
             m = re.match(r"^/api/models/([^/]+)/graph/module/(.+)$", path)
             if m:
@@ -4994,7 +5009,40 @@ PREDEFINED_MODELS = [{
 }]
 
 
+def ensure_builtin_models(force=False):
+    """Copy tracked published model definitions into data/models for normal model APIs."""
+    if not os.path.isdir(PUBLISHED_MODELS_DIR):
+        return
+    os.makedirs(MODELS_DIR, exist_ok=True)
+    for name in sorted(os.listdir(PUBLISHED_MODELS_DIR)):
+        src = os.path.join(PUBLISHED_MODELS_DIR, name)
+        src_manifest = os.path.join(src, "manifest.json")
+        if not os.path.isfile(src_manifest):
+            continue
+        dst = os.path.join(MODELS_DIR, name)
+        dst_manifest = os.path.join(dst, "manifest.json")
+        needs_sync = force or not os.path.isfile(dst_manifest)
+        if not needs_sync:
+            try:
+                with open(src_manifest, "rb") as f:
+                    src_bytes = f.read()
+                with open(dst_manifest, "rb") as f:
+                    dst_bytes = f.read()
+                needs_sync = src_bytes != dst_bytes
+            except OSError:
+                needs_sync = True
+        if needs_sync:
+            try:
+                if os.path.isdir(dst):
+                    shutil.copytree(src, dst, dirs_exist_ok=True)
+                else:
+                    shutil.copytree(src, dst)
+            except Exception:
+                pass
+
+
 def list_custom_models():
+    ensure_builtin_models()
     out = []
     if os.path.isdir(MODELS_DIR):
         for name in sorted(os.listdir(MODELS_DIR)):
@@ -5007,6 +5055,185 @@ def list_custom_models():
                 except Exception:
                     pass
     return out
+
+
+_PUBLISHED_CATALOG_CACHE = {"stamp": None, "data": None}
+_PUBLISHED_CATALOG_LOCK = threading.Lock()
+
+
+def load_published_results_catalog():
+    """Load the tracked verified published-result catalog (entries with builder configs)."""
+    try:
+        st = os.stat(PUBLISHED_RESULTS_PATH)
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {"papers": []}
+    with _PUBLISHED_CATALOG_LOCK:
+        if _PUBLISHED_CATALOG_CACHE["stamp"] == stamp and isinstance(_PUBLISHED_CATALOG_CACHE["data"], dict):
+            return copy.deepcopy(_PUBLISHED_CATALOG_CACHE["data"])
+        try:
+            with open(PUBLISHED_RESULTS_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = {"papers": []}
+        if not isinstance(data, dict) or not isinstance(data.get("papers"), list):
+            data = {"papers": []}
+        _PUBLISHED_CATALOG_CACHE["stamp"] = stamp
+        _PUBLISHED_CATALOG_CACHE["data"] = data
+        return copy.deepcopy(data)
+
+
+def _published_result_meta(slug):
+    try:
+        p = os.path.join(RESULTS_DIR, str(slug), "metadata.json")
+        if os.path.isfile(p):
+            with open(p, encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                return d
+    except Exception:
+        pass
+    return None
+
+
+def _published_result_info(meta):
+    slug = str(meta.get("slug") or "")
+    if not slug:
+        return None
+    fp = None
+    try:
+        fpp = os.path.join(RESULTS_DIR, slug, "figure_presets.json")
+        if os.path.isfile(fpp):
+            with open(fpp, encoding="utf-8") as f:
+                fp = json.load(f)
+    except Exception:
+        fp = None
+    rep = meta.get("reproduction") if isinstance(meta.get("reproduction"), dict) else {}
+    return {
+        "slug": slug,
+        "title": str(meta.get("title") or slug),
+        "url": "#/run/" + urllib.parse.quote(slug, safe=""),
+        "n_patients": meta.get("n_patients"),
+        "n_completed": meta.get("n_completed"),
+        "default_panel_id": (fp or {}).get("default_panel_id") or rep.get("default_panel_id"),
+        "created": meta.get("created"),
+    }
+
+
+def _published_meta_matches(meta, entry):
+    if not isinstance(meta, dict):
+        return False
+    if str(meta.get("kind", "")).lower() != "cohort":
+        return False
+    match = entry.get("match") if isinstance(entry.get("match"), dict) else {}
+    model_ids = {str(x) for x in (match.get("model_ids") or [])}
+    if model_ids and str(meta.get("model_id") or "") not in model_ids:
+        return False
+    if match.get("dataset_id") and str(meta.get("dataset_id") or "") != str(match.get("dataset_id")):
+        return False
+    try:
+        if match.get("n_founders") is not None and int(meta.get("n_founders")) != int(match.get("n_founders")):
+            return False
+    except Exception:
+        return False
+    try:
+        if match.get("seed") is not None and int(meta.get("seed")) != int(match.get("seed")):
+            return False
+    except Exception:
+        return False
+    try:
+        if match.get("duration_h") is not None and abs(float(meta.get("duration_h")) - float(match.get("duration_h"))) > 1e-9:
+            return False
+    except Exception:
+        return False
+    try:
+        if match.get("divCV") is not None and abs(float(meta.get("divCV")) - float(match.get("divCV"))) > 1e-9:
+            return False
+    except Exception:
+        return False
+    if match.get("screened") is not None and bool(meta.get("screened")) != bool(match.get("screened")):
+        return False
+    try:
+        if int(meta.get("n_failed") or 0) != 0:
+            return False
+        if meta.get("n_patients") is not None and entry.get("n_patients") is not None and int(meta.get("n_patients")) != int(entry.get("n_patients")):
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def _published_existing_result(entry):
+    """Return the matching existing cohort result if an exact published setup already exists."""
+    slugs = []
+    preferred = str(entry.get("result_slug") or "").strip()
+    if preferred:
+        slugs.append(preferred)
+    idx_path = os.path.join(RESULTS_DIR, "results_index.json")
+    if os.path.isfile(idx_path):
+        try:
+            with open(idx_path, encoding="utf-8") as f:
+                idx_entries = json.load(f) or []
+            for ent in idx_entries:
+                if isinstance(ent, dict) and ent.get("slug"):
+                    sl = str(ent["slug"])
+                    if sl not in slugs:
+                        slugs.append(sl)
+        except Exception:
+            pass
+    try:
+        for name in os.listdir(RESULTS_DIR):
+            if name not in slugs and os.path.isfile(os.path.join(RESULTS_DIR, name, "metadata.json")):
+                slugs.append(name)
+    except OSError:
+        pass
+    candidates = []
+    for sl in slugs:
+        meta = _published_result_meta(sl)
+        if not meta:
+            continue
+        if sl == preferred or _published_meta_matches(meta, entry):
+            info = _published_result_info(meta)
+            if info:
+                if sl == preferred:
+                    return info
+                candidates.append(info)
+    if candidates:
+        candidates.sort(key=lambda x: str(x.get("created") or ""), reverse=True)
+        return candidates[0]
+    return None
+
+
+def published_results_payload():
+    """GET /api/published-results: verified published-result entries grouped by paper."""
+    ensure_builtin_models()
+    if cohort_mod is not None:
+        try:
+            cohort_mod.ensure_builtin_cohort_datasets()
+            cohort_mod.ensure_builtin_cohort_results()
+        except Exception:
+            pass
+    catalog = load_published_results_catalog()
+    papers = []
+    for paper in catalog.get("papers") or []:
+        if not isinstance(paper, dict):
+            continue
+        p = {k: copy.deepcopy(v) for k, v in paper.items() if k != "entries"}
+        entries = []
+        for ent in paper.get("entries") or []:
+            if not isinstance(ent, dict):
+                continue
+            e = copy.deepcopy(ent)
+            existing = _published_existing_result(ent)
+            e["existing_result"] = existing
+            if existing and existing.get("url"):
+                e["result_url"] = existing["url"]
+                e["result_slug"] = existing.get("slug") or e.get("result_slug")
+            entries.append(e)
+        p["entries"] = entries
+        if entries:
+            papers.append(p)
+    return {"schema": catalog.get("schema", 1), "papers": papers}
 
 
 # ---------------------------------------------------------------- sheet / notebook import
@@ -6768,8 +6995,10 @@ def arrangements():
 def main():
     for d in [RESULTS_DIR, JOBS_DIR, MODELS_DIR, STATIC_DIR]:
         os.makedirs(d, exist_ok=True)
+    ensure_builtin_models()
     if cohort_mod is not None:
         try:
+            cohort_mod.ensure_builtin_cohort_datasets()
             cohort_mod.ensure_builtin_cohort_results()
         except Exception as e:  # noqa: BLE001
             print("Could not materialize built-in reproduced cohorts: %s" % e, flush=True)

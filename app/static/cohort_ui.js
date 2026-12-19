@@ -653,6 +653,29 @@
         await init();
         if (id) { await loadDatasetsList(id); await loadDataset(id); }
       },
+      configureOncoKB: opts => {
+        opts = opts || {};
+        const en = $('#cohortOncoEnabled', host);
+        const keyWrap = $('#cohortOncoKeyWrap', host);
+        const optsWrap = $('#cohortOncoOpts', host);
+        const keyInp = $('#cohortOncoKey', host);
+        const scopeSel = $('#cohortOncoScope', host);
+        if (!en) return;
+        en.checked = opts.enabled !== false;
+        const show = !!en.checked;
+        if (keyWrap) keyWrap.classList.toggle('hidden-section', !show);
+        if (optsWrap) optsWrap.classList.toggle('hidden-section', !show);
+        if (keyInp) keyInp.value = '';
+        if (scopeSel && opts.scope) scopeSel.value = String(opts.scope);
+        if (show) {
+          statusEl(oncoStatus, opts.message || 'OncoKB filtering enabled. Enter your OncoKB API key, then click “Annotate & apply filter”.', 'info');
+          if (keyInp && opts.focus_key !== false) {
+            setTimeout(() => { try { keyInp.focus(); } catch (e) { /* ignore */ } }, 0);
+          }
+        } else {
+          statusEl(oncoStatus, '', '');
+        }
+      },
       setBusy: b => { state.busy = b; },
       reloadDatasets: async () => { await loadDatasetsList(state.datasetId); },
       refresh: async () => { if (state.datasetId) await loadDataset(state.datasetId, { keepTable: true }); }

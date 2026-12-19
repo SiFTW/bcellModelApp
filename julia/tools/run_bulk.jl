@@ -285,7 +285,9 @@ const MARKER_NAMES_BULK = ("Cdh1", "cycA", "cycE", "cycB", "cycD", "Mass")
 const MARKER_IDX_BULK = [findfirst(==(m), syms) for m in MARKER_NAMES_BULK]
 
 # Spatial setup pattern: basal fixed values in the shared initial conditions.
-InitConds[indexOfBcl2t] = 277.0
+indexOfBcl2t !== nothing && (InitConds[indexOfBcl2t] = 277.0)
+indexOfBclxLt !== nothing && (InitConds[indexOfBclxLt] = 277.0)
+indexOfMcl1t !== nothing && (InitConds[indexOfMcl1t] = 277.0)
 indexOfLigand !== nothing && (InitConds[indexOfLigand] = 0.0)
 
 # ---------------- input curves (TLR/BCR/NIK + any imported extra signals) ----------------
@@ -370,9 +372,12 @@ const MUTATED_PNAMES = Set{String}([String(m[1]) for m in CFG_MUTATIONS])
 isempty(MUTATED_PNAMES) || println("mutated parameters excluded from founder distribution: ", join(sort(collect(MUTATED_PNAMES)), ", ")); flush(stdout)
 const DIST_IDX = begin
     v = Int[]
+    _include_mut = get(ENV, "BCELL_DISTRIBUTE_MUTATED", "0") == "1"
     for (pname, distbool) in distributeDict
         distbool == 1 || continue
-        String(pname) in MUTATED_PNAMES && continue  # mutated parameters are no longer distributed
+        if !_include_mut && String(pname) in MUTATED_PNAMES
+            continue  # packaged TF7 sheet excludes mutated params from founder draws
+        end
         j = findfirst(==(pname), parameterNameList)
         j !== nothing && push!(v, j)
     end

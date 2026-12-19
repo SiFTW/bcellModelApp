@@ -2540,9 +2540,14 @@ async function renderHome(app, query) {
   let allSpecies = cacheSpeciesNames ? cacheSpeciesNames.slice() : [];
   let speciesLoaded = !!cacheSpeciesNames;
   const selectedSpecies = new Set(DEFAULT_STORED_SPECIES);
+  let publishedResultsCatalog = null;
 
   app.innerHTML =
     '<div class="page-head"><h1>New run</h1><p class="subtitle">Configure a bulk or spatial multiscale simulation — choose a model, signalling curves, treatment, and submit.</p></div>' +
+    '<details id="publishedResultsPanel" class="card published-results-panel">' +
+      '<summary><span class="published-results-title">Reproduce published result</span><span class="published-results-count" id="publishedResultsCount"></span></summary>' +
+      '<div id="publishedResultsBody" class="published-results-body"><p class="muted">Loading verified published results…</p></div>' +
+    '</details>' +
     '<div id="recreateNotice" class="status-box" style="display:none"></div>' +
     '<form id="builderForm" novalidate>' +
 
@@ -4942,6 +4947,16 @@ async function renderHome(app, query) {
       }
       syncStoreAllToggle();
       renderSpeciesList();
+      // condition tab name
+      if (cfg.condition_name) {
+        const cond = activeCondition();
+        if (cond) {
+          cond.name = String(cfg.condition_name);
+          const cn = $('#conditionName');
+          if (cn) cn.value = cond.name;
+          renderConditionTabs();
+        }
+      }
       // input curves (including extra imported signals)
       const curves = cfg.curves && typeof cfg.curves === 'object' ? cfg.curves : {};
       const curveKeys = Object.keys(curves);
@@ -5030,12 +5045,98 @@ async function renderHome(app, query) {
         try { await window.CohortBuilder.setDataset(String(cfg.cohort_dataset_id)); }
         catch (e) { warnings.push('Could not load cohort dataset "' + cfg.cohort_dataset_id + '".'); }
       }
+      if (mode === 'cohort' && window.CohortBuilder && typeof window.CohortBuilder.configureOncoKB === 'function' && cfg.oncokb) {
+        try { window.CohortBuilder.configureOncoKB(cfg.oncokb); }
+        catch (e) { warnings.push('Could not configure OncoKB controls.'); }
+      }
       let txt = 'Loaded all settings from result "' + (cfg.title || cfg.slug) + '". Press “Submit run” to recreate the identical simulation, or adjust input curves, mutations or other options first.';
+      if (cfg.published_result_link) {
+        txt = 'Loaded all settings needed to reproduce “' + (cfg.title || cfg.slug) + '”.' +
+          (cfg.oncokb ? ' Only your OncoKB API key remains for you to enter (it is never stored).' : '') +
+          ' Press “Submit run” after entering your key.';
+      }
       if (warnings.length) txt += ' Notes: ' + warnings.join(' ');
-      if (notice) setStatus(notice, txt, warnings.length ? 'info' : 'success');
+      if (notice) {
+        if (cfg.published_result_link) {
+          notice.className = 'status-box ' + (warnings.length ? 'info' : 'success');
+          const link = String(cfg.published_result_link);
+          notice.innerHTML = esc(txt) + ' <a class="published-notice-link" href="' + esc(link) + '">Exact published result already exists &mdash; open it &rarr;</a>';
+          notice.style.display = '';
+        } else {
+          setStatus(notice, txt, warnings.length ? 'info' : 'success');
+        }
+      }
     } catch (err) {
       if (notice) setStatus(notice, 'Could not populate builder from result: ' + (err && err.message ? err.message : err), 'error');
     }
+  }
+
+  function findPublishedEntry(entryId) {
+    if (!publishedResultsCatalog || !Array.isArray(publishedResultsCatalog.papers)) return null;
+    for (const paper of publishedResultsCatalog.papers) {
+      for (const entry of (paper.entries || [])) {
+        if (String(entry.id) === String(entryId)) return { paper, entry };
+      }
+    }
+    return null;
+  }
+  async function applyPublishedResult(entryId) {
+    const found = findPublishedEntry(entryId);
+    if (!found) return;
+    const { paper, entry } = found;
+    const bc = entry.builder_config && typeof entry.builder_config === 'object' ? entry.builder_config : {};
+    const existing = entry.existing_result && entry.existing_result.slug ? entry.existing_result : null;
+    const cfg = Object.assign({}, bc, {
+      title: entry.label || entry.id,
+      slug: entry.result_slug || entry.id,
+      published_paper_heading: paper.heading || '',
+      published_result_link: existing ? (existing.url || ('#/run/' + enc(String(existing.slug)))) : '',
+      published_result_title: existing ? (existing.title || existing.slug) : '',
+      published_oncokb_note: entry.oncokb_note || ''
+    });
+    await applyRecreateConfig(cfg);
+  }
+  function renderPublishedResults(data) {
+    publishedResultsCatalog = data && typeof data === 'object' ? data : { papers: [] };
+    const host = $('#publishedResultsBody');
+    const count = $('#publishedResultsCount');
+    if (!host) return;
+    const papers = Array.isArray(publishedResultsCatalog.papers) ? publishedResultsCatalog.papers.filter(p => p && Array.isArray(p.entries) && p.entries.length) : [];
+    const total = papers.reduce((n, p) => n + p.entries.length, 0);
+    if (count) count.textContent = total ? (total + ' verified setup' + (total === 1 ? '' : 's')) : '';
+    if (!papers.length) {
+      host.innerHTML = '<p class="muted" style="margin:8px 0 0">No verified published result reproductions are available for this build.</p>';
+      return;
+    }
+    host.innerHTML = papers.map(paper => {
+      const entries = paper.entries.map(entry => {
+        const ex = entry.existing_result && entry.existing_result.slug ? entry.existing_result : null;
+        const panels = Array.isArray(entry.panels) ? entry.panels.map(p => p.label || p.id).filter(Boolean).join(' · ') : '';
+        const cfg = entry.builder_config || {};
+        const metaBits = [];
+        if (cfg.cohort_dataset_id) metaBits.push(String(cfg.n_patients || cfg.n_founders || '') ? 'cohort' : 'cohort');
+        if (entry.description) metaBits.push(entry.description);
+        return '<div class="published-entry" data-entry-id="' + esc(entry.id) + '">' +
+          '<button type="button" class="published-entry-btn" data-published-entry="' + esc(entry.id) + '">' +
+            '<span class="published-entry-kicker">' + esc(panels || entry.short_label || 'Published result') + '</span>' +
+            '<strong>' + esc(entry.label || entry.id) + '</strong>' +
+            '<span class="published-entry-desc">' + esc(entry.description || '') + '</span>' +
+            '<span class="published-entry-meta">' + esc([entry.n_patients ? (entry.n_patients + ' patients') : '', cfg.n_founders ? (cfg.n_founders + ' founder' + (Number(cfg.n_founders) === 1 ? '' : 's')) : '', cfg.duration_h ? (cfg.duration_h + ' h') : '', 'model ' + (cfg.model_id || '')].filter(Boolean).join(' · ')) + '</span>' +
+            '<span class="published-entry-cta">Fill run settings &rarr;</span>' +
+          '</button>' +
+          (ex ? '<a class="published-existing-link" href="' + esc(ex.url || ('#/run/' + enc(String(ex.slug)))) + '" data-published-existing="' + esc(ex.slug) + '">Exact published result already exists in Results &middot; Open &rarr;</a>' : '') +
+        '</div>';
+      }).join('');
+      return '<section class="published-paper-group" data-paper-id="' + esc(paper.id || '') + '">' +
+        '<h3 class="published-paper-heading">' + esc(paper.heading || paper.citation || 'Published paper') + '</h3>' +
+        (paper.citation ? '<p class="published-paper-citation">' + esc(paper.citation) + '</p>' : '') +
+        (paper.notes ? '<p class="published-paper-notes">' + esc(paper.notes) + '</p>' : '') +
+        '<div class="published-entry-grid">' + entries + '</div>' +
+      '</section>';
+    }).join('');
+    host.querySelectorAll('[data-published-entry]').forEach(btn => {
+      btn.addEventListener('click', () => { applyPublishedResult(btn.getAttribute('data-published-entry')); });
+    });
   }
 
   /* --- load presets / params / treatments / arrangements --- */
@@ -5045,7 +5146,8 @@ async function renderHome(app, query) {
     fetchJSON('/api/treatments/presets'),
     fetchJSON('/api/arrangements'),
     cacheSpeciesNames ? Promise.resolve(cacheSpeciesNames) : fetchJSON('/api/model/species'),
-    fetchJSON('/api/models')
+    fetchJSON('/api/models'),
+    fetchJSON('/api/published-results')
   ]);
   const errors = [];
   if (results[0].status === 'fulfilled') {
@@ -5086,6 +5188,13 @@ async function renderHome(app, query) {
     rebuildModelOptions();
   } else {
     rebuildModelOptions();
+  }
+  if (results[6] && results[6].status === 'fulfilled') {
+    renderPublishedResults(results[6].value);
+  } else {
+    const pubErr = results[6] && results[6].reason ? results[6].reason.message : 'unknown error';
+    const pubHost = $('#publishedResultsBody');
+    if (pubHost) pubHost.innerHTML = '<p class="error-text" style="margin:8px 0 0">Could not load published result setups: ' + esc(pubErr) + '</p>';
   }
 
   try {
@@ -5140,9 +5249,10 @@ async function renderResults(app) {
     const feats = all.filter(r => r && String(r.kind || '').toLowerCase() === 'cohort' && r.reproduction && r.reproduction.featured)
       .sort((a, b) => Number((a.reproduction || {}).order || 99) - Number((b.reproduction || {}).order || 99));
     if (!feats.length) { host.innerHTML = ''; return; }
-    host.innerHTML = '<section class="card featured-cohorts-card">' +
-      '<div class="page-head" style="margin-bottom:8px"><h2 style="margin:0">Featured reproduced cohorts</h2>' +
-      '<p class="subtitle" style="margin:3px 0 0">Click a cohort to open its cohort result view with Norris et al. Figure 4 / Figure 5 Kaplan–Meier plots selected by default.</p></div>' +
+    host.innerHTML = '<details class="card featured-cohorts-card published-results-tray" open>' +
+      '<summary><span class="featured-cohorts-title">Featured published results</span><span class="featured-cohorts-count">' + feats.length + ' cohort result' + (feats.length === 1 ? '' : 's') + '</span></summary>' +
+      '<div class="featured-cohorts-body">' +
+      '<p class="subtitle" style="margin:3px 0 8px">Click a published result to open its cohort result view with Norris et al. Figure 4 / Figure 5 Kaplan–Meier plots selected by default.</p>' +
       '<div class="featured-cohort-grid">' + feats.map(r => {
         const rep = r.reproduction || {};
         const slug = String(r.slug || '');
@@ -5151,7 +5261,7 @@ async function renderResults(app) {
           '<strong>' + esc(r.title || slug) + '</strong>' +
           '<span class="featured-cohort-desc">' + esc(rep.description || r.dataset_name || '') + '</span>' +
           '<span class="featured-cohort-cta">Open cohort results &middot; KM plots &rarr;</span></a>';
-      }).join('') + '</div></section>';
+      }).join('') + '</div></div></details>';
   }
   function updateAdminUi() {
     const btn = $('#resAdminBtn'), st = $('#resAdminState');

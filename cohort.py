@@ -44,6 +44,7 @@ DATASETS_DIR = os.path.join(COHORT_DIR, "datasets")
 RESULTS_ROOT = os.path.join(DATA_DIR, "results")
 DEFAULT_TABLE_PATH = os.path.join(COHORT_DIR, "muts2params_norris.csv")
 BUILTIN_REPRO_DIR = os.path.join(COHORT_DIR, "reproduced")
+BUILTIN_DATASET_DIR = os.path.join(COHORT_DIR, "reproduced_datasets")
 ONCOKB_BASE = os.environ.get("ONCOKB_API_BASE", "https://www.oncokb.org/api/v1").rstrip("/")
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
 MAX_EXTRACT_BYTES = 4 * 1024 ** 3
@@ -53,6 +54,7 @@ MAX_TAR_MEMBERS = 60000
 _DATASET_LOCK = threading.RLock()
 _TABLE_CACHE = {"mtime": None, "rows": None}
 _BUILTIN_ENSURED = False
+_BUILTIN_DATASETS_ENSURED = False
 
 
 # ---------------------------------------------------------------------------
@@ -2172,9 +2174,49 @@ def _write_builtin_result_files(bundle, force=False):
     return meta
 
 
+def ensure_builtin_cohort_datasets(force=False):
+    """Materialize tracked reproduced cohort datasets + exact mapping tables into data/cohort/datasets."""
+    global _BUILTIN_DATASETS_ENSURED
+    if _BUILTIN_DATASETS_ENSURED and not force:
+        return []
+    if not os.path.isdir(BUILTIN_DATASET_DIR):
+        _BUILTIN_DATASETS_ENSURED = True
+        return []
+    os.makedirs(DATASETS_DIR, exist_ok=True)
+    out = []
+    for fn in sorted(os.listdir(BUILTIN_DATASET_DIR)):
+        if not fn.endswith('.json.gz'):
+            continue
+        path = os.path.join(BUILTIN_DATASET_DIR, fn)
+        try:
+            with gzip.open(path, 'rt', encoding='utf-8') as f:
+                bundle = json.load(f)
+            ds = bundle.get('dataset') or {}
+            slug = str(bundle.get('slug') or ds.get('id') or fn[:-8])
+            if not valid_dataset_id(slug):
+                continue
+            ddir = dataset_dir(slug)
+            dpath = os.path.join(ddir, 'dataset.json')
+            tpath = os.path.join(ddir, 'muts2params.json')
+            if force or not os.path.isfile(dpath) or not os.path.isfile(tpath):
+                os.makedirs(ddir, exist_ok=True)
+                ds['id'] = slug
+                _json_dump(dpath, ds)
+                _json_dump(tpath, bundle.get('table') or [])
+            out.append({'id': slug, 'dataset': ds})
+        except Exception:
+            continue
+    _BUILTIN_DATASETS_ENSURED = True
+    return out
+
+
 def ensure_builtin_cohort_results(force=False):
     """Ensure tracked reproduced cohorts are present as built-in cohort results."""
     global _BUILTIN_ENSURED
+    try:
+        ensure_builtin_cohort_datasets(force=force)
+    except Exception:
+        pass
     if _BUILTIN_ENSURED and not force:
         return []
     if not os.path.isdir(BUILTIN_REPRO_DIR):

@@ -1,0 +1,22 @@
+{
+ "id": "norris-legacy-multiscale",
+ "name": "Norris et al. 2024 legacy multiscale model",
+ "predefined": false,
+ "published_reproduction": true,
+ "source": "https://github.com/SiFTW/norrisEtAl + siftw/norrisetal:latest (exact published module files)",
+ "modules": [
+  "NFkB",
+  "cellCycle",
+  "apoptosis",
+  "differentiation"
+ ],
+ "linking": "linking",
+ "skip_param_overrides": true,
+ "signal_parameters": {
+  "IKK_activity": "ikk1_ikkactivity-NFkB",
+  "Exp_bcl2": "k5_bcl2Exp-linking",
+  "Exp_cycD": "k5_cycDExp-linking",
+  "Exp_myc": "k5_mycExp-linking"
+ },
+ "distribute_mutated": true
+}

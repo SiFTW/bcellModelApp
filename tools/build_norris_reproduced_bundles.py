@@ -438,7 +438,7 @@ def build_cohort(key, cfg):
         "series_vars": [],
         "created": "2026-12-19T04:30:00",
         "source": "Norris et al. Figure 4/5 reproduction (verified raw-data patient mapping + old multiscale model simulations)",
-        "model_id": "norris-old-multiscale",
+        "model_id": "norris-legacy-multiscale",
         "dataset_id": cfg["dataset_id"],
         "dataset_name": cfg["dataset_name"],
         "n_patients": len(patients),
