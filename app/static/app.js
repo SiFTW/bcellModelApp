@@ -846,6 +846,15 @@ function drawChart(canvas, series, opts) {
     wireCanvasAxisEditor(canvas);
     return canvas._geom;
   }
+  if (!Number.isFinite(yMin) || !Number.isFinite(yMax)) {
+    ctx.fillStyle = '#8593a3'; ctx.textAlign = 'center';
+    ctx.fillText(opts.logY ? 'No positive values for log scale' : 'No data', cssW / 2, cssH / 2);
+    canvas._geom = { cssW, cssH, padL, padR, padT, padB, plotW, plotH, xMin: 0, xMax: 1, yMin: 0, yMax: 1 };
+    canvas._axisMeta = { yLabel: String(opts.yLabel || ''), logY: !!opts.logY };
+    canvas._redrawAxis = () => { drawChart(canvas, series, opts); };
+    wireCanvasAxisEditor(canvas);
+    return canvas._geom;
+  }
   if (Number.isFinite(Number(opts.xMin))) xMin = Math.min(xMin, Number(opts.xMin));
   if (Number.isFinite(Number(opts.xMax))) xMax = Math.max(xMax, Number(opts.xMax));
   if (xMin === xMax) { xMin -= 1; xMax += 1; }
@@ -992,9 +1001,8 @@ function steadyPanelLabel(text) {
   return s;
 }
 function steadyAxisLabel(varName) {
-  const base = seriesDisplayBase(varName) || 'concentration';
-  if (/^(n_|.*count|birth|death|genmax|time)/i.test(base)) return base;
-  return base + ' (nM)';
+  // Match the run/compare chart labels (model units are not uniformly nM).
+  return seriesDisplayBase(varName) || 'concentration';
 }
 /* Return the absolute t=0 steady-state mean and (optional) SD from a series. */
 function steadyValueAtZero(points, sdPoints) {
@@ -4036,7 +4044,10 @@ async function renderHome(app, query) {
     }
     cond.curves = collectConditionCurves();
     cond.treatment = collectConditionTreatment();
-    cond.mutations = collectConditionMutations();
+    // The current builder has no mutation-row editor (legacy/imported specs still
+    // carry mutations per condition); preserve stored values instead of wiping them.
+    if ($('#mutationRows')) cond.mutations = collectConditionMutations();
+    else if (!Array.isArray(cond.mutations)) cond.mutations = [];
   }
   function renderConditionTabs() {
     const host = $('#conditionTabs');
@@ -4208,24 +4219,6 @@ async function renderHome(app, query) {
       return k.toUpperCase() + (phases.length ? ' (' + phases.join(', ') + ')' : '');
     }).join('; ');
   }
-  function renderImportConditionDetail(idx) {
-    const el = $('#importConditionDetail');
-    const a = importState.analysis;
-    if (!el || !a) return;
-    const conds = Array.isArray(a.conditions) ? a.conditions : [];
-    const cond = conds[idx];
-    if (!cond) { el.textContent = 'No active condition selected.'; return; }
-    const muts = Array.isArray(cond.mutations) ? cond.mutations : [];
-    const mTxt = muts.length ? muts.map(m => esc(m[0]) + ' × ' + esc(m[1])).join(', ') : 'none';
-    const sigs = cond.signals || {};
-    const sTxt = Object.keys(sigs).length
-      ? Object.keys(sigs).map(k => {
-          const d = sigs[k] || {};
-          return k.toUpperCase() + ' [' + ['SS', 'TC'].filter(ph => d[ph]).map(ph => ph + ': ' + esc(d[ph].function || '')).join(', ') + ']';
-        }).join('; ')
-      : 'inherits notebook signal assignments';
-    el.innerHTML = '<strong>Mutations:</strong> ' + mTxt + '<br><strong>Inputs:</strong> ' + sTxt;
-  }
   function renderImportSummary(a) {
     const host = $('#importNotebookSummary');
     if (!host) return;
@@ -4366,12 +4359,13 @@ async function renderHome(app, query) {
       });
       if (!added) addMutationRow('', 1);
     }
-    if (cond && cond.name) {
+    if (cond) {
       const activeCond = activeCondition();
       if (activeCond) {
-        activeCond.name = String(cond.name);
+        if (cond.name) activeCond.name = String(cond.name);
+        activeCond.mutations = Array.isArray(cond.mutations) ? copyJsonValue(cond.mutations) : [];
         const cnEl = $('#conditionName');
-        if (cnEl) cnEl.value = activeCond.name;
+        if (cnEl && cond.name) cnEl.value = activeCond.name;
         renderConditionTabs();
       }
     }
@@ -4857,6 +4851,11 @@ async function renderHome(app, query) {
     }
     const sf = $('#screenFounders');
     if (sf && sf.dataset.auto !== '0') sf.checked = mode === 'spatial';
+    const repInput = $('#replicates');
+    if (repInput) {
+      repInput.disabled = mode === 'cohort';
+      if (mode === 'cohort') repInput.value = '1';
+    }
     drawSpatial();
     scheduleBuilderFieldFetch();
   }));
@@ -5322,6 +5321,9 @@ async function renderHome(app, query) {
       let divCV;
       if ($('#divCVSel').value === 'custom') { divCV = num($('#divCVCustom').value); if (!Number.isFinite(divCV)) throw new Error('Custom divCV must be a number.'); }
       else divCV = num($('#divCVSel').value, 0);
+      if (!Number.isFinite(divCV) || divCV < 0) throw new Error('divCV must be a non-negative number.');
+      const repsReq = mode === 'cohort' ? 1 : parseInt($('#replicates') ? $('#replicates').value : '1', 10);
+      if (!Number.isFinite(repsReq) || repsReq < 1 || repsReq > 50) throw new Error('Replicates must be an integer between 1 and 50.');
 
       snapshotActiveCondition();
       const conditionPayload = conditionState.conditions.map((c, i) => ({
@@ -5369,7 +5371,7 @@ async function renderHome(app, query) {
         divCV,
         duration_h: durationH,
         seed: parseInt($('#seed').value, 10) || 0,
-        replicates: mode === 'cohort' ? 1 : Math.max(1, parseInt($('#replicates') ? $('#replicates').value : '1', 10) || 1),
+        replicates: mode === 'cohort' ? 1 : repsReq,
         cores,
         screen: $('#screenFounders') ? !!$('#screenFounders').checked : (mode === 'spatial'),
         curves,
@@ -5422,7 +5424,7 @@ async function renderHome(app, query) {
       $('#durationH').value = Number.isFinite(Number(cfg.duration_h)) ? Number(cfg.duration_h) : 72;
       $('#seed').value = Number.isFinite(Number(cfg.seed)) ? Number(cfg.seed) : 123;
       const repEl = $('#replicates');
-      if (repEl) repEl.value = Math.max(1, parseInt(cfg.replicates, 10) || 1);
+      if (repEl) repEl.value = clamp(parseInt(cfg.replicates, 10) || 1, 1, 50);
       const screenCb = $('#screenFounders');
       if (screenCb) { screenCb.checked = (cfg.screen === undefined || cfg.screen === null) ? (mode === 'spatial') : !!cfg.screen; screenCb.dataset.auto = '0'; }
       if (cfg.cores !== undefined && cfg.cores !== null && Number.isFinite(Number(cfg.cores))) {
@@ -5731,7 +5733,9 @@ async function renderHome(app, query) {
     builderFormForMatch.addEventListener('change', () => scheduleExactResultCheck(), true);
     builderFormForMatch.addEventListener('click', () => scheduleExactResultCheck(160), true);
   }
-  window.addEventListener('cohort-dataset-changed', () => scheduleExactResultCheck(0));
+  window.addEventListener('cohort-dataset-changed', () => {
+    if ($('#builderForm')) scheduleExactResultCheck(0);
+  });
 
   /* --- load presets / params / treatments / arrangements --- */
   const results = await Promise.allSettled([
@@ -6050,7 +6054,7 @@ async function renderRun(app, slug) {
           '<canvas id="runSteadyChart" class="steady-chart" width="220" height="300" role="img" aria-label="Absolute steady-state box plots"></canvas>' +
           '<div class="chart-note" id="runSteadyNote"></div>' +
         '</aside>' +
-        '<div class="timecourse-main"><canvas id="seriesChart" class="main-chart" width="980" height="360"></canvas></div>' +
+        '<div class="timecourse-main"><canvas id="seriesChart" class="main-chart" width="980" height="360" role="img" aria-label="Run time-course plot"></canvas></div>' +
       '</div>' +
       '<div id="seriesNote" class="chart-note"></div></section>' +
     '<section class="card hidden-section" id="inputCurvesCard"><h2>Input curves <span id="runInputNote" class="muted" style="font-size:12.5px;font-weight:400"></span></h2>' +
@@ -6155,7 +6159,7 @@ async function renderRun(app, slug) {
       '<button type="button" id="lineageExportPng">PNG</button><button type="button" id="lineageExportTiff">TIFF</button><button type="button" id="lineageExportSvg">SVG</button></div>' +
       '<div id="lineageStatus" class="status-box" style="display:none"></div>' +
       '<div id="lineageInfo" class="chart-note"></div>' +
-      '<div class="lineage-resize-wrap"><canvas id="lineageChart" class="main-chart lineage-chart" width="1100" height="460"></canvas>' +
+      '<div class="lineage-resize-wrap"><canvas id="lineageChart" class="main-chart lineage-chart" width="1100" height="460" role="img" aria-label="Lineage tree"></canvas>' +
         '<div id="lineageResizeHandle" class="lineage-resize-handle" role="separator" aria-label="Drag to resize lineage tree height" title="Drag to resize height (double-click resets)"></div></div>' +
       '<div id="lineageLegend" class="gradient-legend"><div class="gradient-bar"></div><div class="gradient-labels"><span id="lineageGenMin">generation min</span><span id="lineageGenMax">generation max</span></div></div>' +
       '<div id="lineageRegionLegend" class="lineage-region-legend hidden-section"></div>' +
@@ -6197,7 +6201,7 @@ async function renderRun(app, slug) {
         '<div id="rotateHint3d" class="muted hidden-section" style="font-size:12.5px;margin-bottom:6px">Drag the canvas to rotate the 3D view.</div>' +
         '<div id="note3d" class="note-3d hidden-section">3D run — drag the canvas to rotate; cells away from the focal plane are faded.</div>' +
         '<div class="snap-canvas-wrap">' +
-          '<canvas id="snapCanvas" class="snap-canvas" width="600" height="600"></canvas>' +
+          '<canvas id="snapCanvas" class="snap-canvas" width="600" height="600" role="img" aria-label="Spatial snapshot frame"></canvas>' +
           '<div id="bufferWrap" class="buffer-overlay" aria-live="polite">' +
             '<span id="bufferStatus" class="buffer-status"></span>' +
             '<span class="buffer-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="bufferFill" class="buffer-fill" style="width:0%"></span></span>' +
@@ -6231,7 +6235,7 @@ async function renderRun(app, slug) {
       '</div>' +
       '<div id="regionStatus" class="status-box" style="display:none"></div>' +
       '<div id="regionList" class="region-list muted">No regions defined yet — press “Select region”, then drag a rectangle on a frame above.</div>' +
-      '<canvas id="regionChart" class="main-chart region-chart" width="1000" height="460"></canvas>' +
+      '<canvas id="regionChart" class="main-chart region-chart" width="1000" height="460" role="img" aria-label="Region comparison chart"></canvas>' +
       '<div id="regionStats" class="region-stats"></div>' +
     '</section>' +
     '<section class="card" id="runModelCard"><h2>Model diagram <span class="muted" style="font-size:13px;font-weight:400">click a module, then a species node for concentration mean ± SD or an arrow for its rate-law flux</span></h2>' +
@@ -8252,7 +8256,7 @@ async function renderRun(app, slug) {
         finishPolygon();
       });
       window.addEventListener('keydown', e => {
-        if (!regionMode) return;
+        if (!document.body.contains(regionCanvasEl) || !regionMode) return;
         if (e.key === 'Escape') {
           regionPoly = []; regionPolyHover = null; regionDrag = null; regionPending = null;
           if (currentFrame) drawSnapshot(currentFrame);
@@ -8544,6 +8548,12 @@ async function renderCompare(app, query) {
   const wantLog = logParam === '1' || logParam.toLowerCase() === 'true';
   const wantNorm = normParam === '1' || normParam.toLowerCase() === 'true';
   const wantTreat = treatParam === '1' || treatParam.toLowerCase() === 'true';
+  const foldParam = String(q.get('fold') || '');
+  const errParam = String(q.get('err') || '');
+  const steadyParam = String(q.get('steady') || '');
+  const wantFold = foldParam === '1' || foldParam.toLowerCase() === 'true';
+  const wantErrCell = errParam === 'cell';
+  const wantSteady = !(steadyParam === '0' || steadyParam.toLowerCase() === 'false');
   const EMPTY_PROMPT = 'No runs selected. Pick a whole set above or use the filters to tick runs, then press “Plot selected”. You can also go to Previous results, tick “select for compare” on at least two runs, then press “Compare selected”.';
 
   app.innerHTML =
@@ -8586,7 +8596,7 @@ async function renderCompare(app, query) {
           '<canvas id="cmpSteadyChart" class="steady-chart" width="220" height="440" role="img" aria-label="Absolute steady-state box plots"></canvas>' +
           '<div class="chart-note" id="cmpSteadyNote"></div>' +
         '</aside>' +
-        '<canvas id="cmpChart" class="main-chart compare-chart cmp-chart" width="1100" height="520"></canvas>' +
+        '<canvas id="cmpChart" class="main-chart compare-chart cmp-chart" width="1100" height="520" role="img" aria-label="Compare runs time-course plot"></canvas>' +
         '<div id="cmpLegend" class="cmp-legend-panel"><div class="cmp-legend-head"><div id="cmpLegendTitle" class="cmp-legend-title">run</div><div class="cmp-legend-actions"><button type="button" id="cmpLegendSelectAll" class="small" disabled>Select all</button><button type="button" id="cmpLegendDeselectAll" class="small" disabled>Deselect all</button><label class="cmp-gen-show" title="Overlay per-generation counts on the cell-number curves (generation 1 = line colour, each generation lighter towards white, semi-transparent)"><span>Show generation</span><select id="cmpGenShow"><option value="off">Off</option><option value="all">All generations</option></select></label></div></div><div id="cmpLegendEntries" class="cmp-legend-entries"></div></div>' +
       '</div>' +
       '<div class="chart-note">Move the mouse over the chart to read values at the nearest time. Click a legend entry to show or hide a curve.</div>' +
@@ -8630,7 +8640,7 @@ async function renderCompare(app, query) {
       '<button type="button" id="cmpLineageExportPng">PNG</button><button type="button" id="cmpLineageExportTiff">TIFF</button><button type="button" id="cmpLineageExportSvg">SVG</button></div>' +
       '<div id="cmpLineageStatus" class="status-box" style="display:none"></div>' +
       '<div id="cmpLineageInfo" class="chart-note"></div>' +
-      '<div class="lineage-resize-wrap"><canvas id="cmpLineageChart" class="main-chart lineage-chart" width="1100" height="460"></canvas>' +
+      '<div class="lineage-resize-wrap"><canvas id="cmpLineageChart" class="main-chart lineage-chart" width="1100" height="460" role="img" aria-label="Compare runs lineage tree"></canvas>' +
         '<div id="cmpLineageResizeHandle" class="lineage-resize-handle" role="separator" aria-label="Drag to resize lineage tree height" title="Drag to resize height (double-click resets)"></div></div>' +
       '<div id="cmpLineageLegend" class="gradient-legend"><div class="gradient-bar"></div><div class="gradient-labels"><span id="cmpLineageGenMin">generation min</span><span id="cmpLineageGenMax">generation max</span></div></div>' +
       '</div></details>';
@@ -8659,9 +8669,14 @@ async function renderCompare(app, query) {
   const normEl = $('#cmpNorm');
   const cmpTreatLineEl = $('#cmpTreatLine');
   if (cmpTreatLineEl) cmpTreatLineEl.checked = wantTreat;
+  if (cmpValueModeEl) cmpValueModeEl.value = wantFold ? 'fold' : 'absolute';
+  if (cmpSteadyToggle) cmpSteadyToggle.checked = wantSteady;
   const cmpErrModeEl = $('#cmpErrMode');
   const cmpErrWrap = $('#cmpErrWrap');
-  if (cmpErrModeEl) cmpErrModeEl.addEventListener('change', () => drawCompare(null));
+  if (cmpErrModeEl) {
+    if (wantErrCell) cmpErrModeEl.value = 'cell';
+    cmpErrModeEl.addEventListener('change', () => redrawOnly());
+  }
   const setSel = $('#cmpSet');
   const kindEl = $('#cmpKind');
   const divCVEl = $('#cmpDivCV');
@@ -8922,6 +8937,9 @@ async function renderCompare(app, query) {
     if (logEl.checked) parts.push('log=1');
     if (normEl.checked) parts.push('norm=1');
     if (cmpTreatLineEl && cmpTreatLineEl.checked) parts.push('treat=1');
+    if (cmpValueModeEl && cmpValueModeEl.value === 'fold') parts.push('fold=1');
+    if (cmpErrModeEl && cmpErrModeEl.value === 'cell') parts.push('err=cell');
+    if (cmpSteadyToggle && !cmpSteadyToggle.checked) parts.push('steady=0');
     const hash = '#/compare' + (parts.length ? '?' + parts.join('&') : '');
     try { history.replaceState(null, '', hash); } catch (e) { /* ignore */ }
   }
@@ -9413,7 +9431,7 @@ async function renderCompare(app, query) {
   if (cmpValueModeEl) cmpValueModeEl.addEventListener('change', redrawOnly);
   if (cmpSteadyToggle) cmpSteadyToggle.addEventListener('change', () => {
     if (cmpSteadyCanvas) cmpSteadyCanvas._steadyKey = '';
-    drawCompare(null);
+    redrawOnly();
   });
   if (cmpSteadyTab) cmpSteadyTab.addEventListener('click', () => {
     if (!cmpSteadyToggle) return;
@@ -9478,13 +9496,19 @@ async function renderCompare(app, query) {
         }
         if (base === null || !Number.isFinite(base) || Math.abs(base) < 1e-300) return;
       }
+      // s.points were already converted to per-100 founders by visibleCompareSeries;
+      // scale the SD column by the same factor before any fold-change division.
+      const sdFactor = ctx.normalize && Number(s.n_founders) > 0 ? 100 / Number(s.n_founders) : 1;
       s.points.forEach((p, i) => {
         const yv = ctx.foldMode ? (Number(p[1]) / base) : p[1];
         let line = csvEscape(s.slug) + ',' + csvEscape(s.label) + ',' + csvEscape(p[0]) + ',' + csvEscape(Number.isFinite(Number(yv)) ? yv : '');
         if (useSd) {
           const sp = Array.isArray(srcSd) ? srcSd[i] : null;
           let sdv = sp === null || sp === undefined ? '' : (Array.isArray(sp) ? sp[1] : sp);
-          if (ctx.foldMode && sdv !== '' && sdv !== null && sdv !== undefined) sdv = Number(sdv) / base;
+          if (sdv !== '' && sdv !== null && sdv !== undefined) {
+            sdv = Number(sdv) * sdFactor;
+            if (ctx.foldMode) sdv = sdv / base;
+          }
           line += ',' + csvEscape(sdv === null || sdv === undefined ? '' : sdv);
         }
         lines.push(line);
@@ -9786,6 +9810,7 @@ async function renderModel(app) {
       const id = btn.getAttribute('data-id') || btn.getAttribute('data-model-id');
       if (!id) return;
       const statusEl = $('#customModelsStatus');
+      if (!window.confirm('Delete the custom model "' + id + '"? This cannot be undone.')) return;
       try {
         const res = await fetch('/api/models/' + enc(id), { method: 'DELETE' });
         let data = null;
@@ -9797,6 +9822,8 @@ async function renderModel(app) {
         }
         deletedModelIds.add(String(id));
         await loadCustomModels();
+        populateDiagramModelSelect();
+        if ($('#modelDiagramSelect') && $('#modelDiagramHost')) loadModelDiagram('view');
         if (statusEl) setStatus(statusEl, 'Model deleted.', 'success');
       } catch (err) {
         if (statusEl) setStatus(statusEl, 'Could not delete model: ' + (err && err.message ? err.message : err), 'error');

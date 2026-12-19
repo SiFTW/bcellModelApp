@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build tracked compact bundles for the three Norris et al. reproduced cohorts.
 
-Reads the verified reproduction outputs from /home/simon/norris_repro/results and
+Reads verified reproduction outputs from $NORRIS_REPRO_ROOT/results (default ~/norris_repro) and
 writes gzip-compressed JSON bundles under data/cohort/reproduced/ so the app can
 materialize them as built-in cohort results (with exact published Figure 4/5 KM
 stratification presets) on startup.
@@ -16,7 +16,7 @@ from collections import OrderedDict
 import pandas as pd
 
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REPRO_ROOT = os.environ.get("NORRIS_REPRO_ROOT", "/home/simon/norris_repro")
+REPRO_ROOT = os.environ.get("NORRIS_REPRO_ROOT", os.path.expanduser("~/norris_repro"))
 REPRO_RES = os.path.join(REPRO_ROOT, "results")
 OUT_DIR = os.path.join(APP_ROOT, "data", "cohort", "reproduced")
 

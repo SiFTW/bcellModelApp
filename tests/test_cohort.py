@@ -14,6 +14,31 @@ if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 import cohort  # noqa: E402
 
+_TEST_ROOT = None
+_ORIG_RUNTIME_DIRS = {}
+
+
+def setUpModule():
+    """Keep built-in dataset/result materialization out of the checkout."""
+    global _TEST_ROOT
+    _TEST_ROOT = tempfile.mkdtemp(prefix="bcell-cohort-tests-")
+    for name, sub in (("RESULTS_ROOT", "results"), ("DATASETS_DIR", "cohort_datasets")):
+        _ORIG_RUNTIME_DIRS[name] = getattr(cohort, name)
+        d = os.path.join(_TEST_ROOT, sub)
+        os.makedirs(d, exist_ok=True)
+        setattr(cohort, name, d)
+    _ORIG_RUNTIME_DIRS["_BUILTIN_ENSURED"] = cohort._BUILTIN_ENSURED
+    _ORIG_RUNTIME_DIRS["_BUILTIN_DATASETS_ENSURED"] = cohort._BUILTIN_DATASETS_ENSURED
+    cohort._BUILTIN_ENSURED = False
+    cohort._BUILTIN_DATASETS_ENSURED = False
+
+
+def tearDownModule():
+    for name, old in _ORIG_RUNTIME_DIRS.items():
+        setattr(cohort, name, old)
+    if _TEST_ROOT:
+        shutil.rmtree(_TEST_ROOT, ignore_errors=True)
+
 
 class CohortParsingTests(unittest.TestCase):
     def _make_tiny_study(self, root):

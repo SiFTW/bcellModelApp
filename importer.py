@@ -16,6 +16,12 @@ import time
 
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
 RESULTS_ROOT = os.path.join(APP_ROOT, "data", "results")
+# Optional workstation archive locations for tools/import_results.py (overridable).
+BULK_FINAL_DIR = os.environ.get("BCELLAPP_IMPORT_BULK_FINAL", os.path.expanduser("~/juliaModel_final/runs"))
+BULK_SHEET13_DIR = os.environ.get("BCELLAPP_IMPORT_BULK_SHEET13", os.path.expanduser("~/juliaModel_latest"))
+BULK_SCREENED_DIR = os.environ.get("BCELLAPP_IMPORT_BULK_SCREENED", os.path.expanduser("~/juliaModel_latest_screened"))
+SPATIAL_OUT_DIR = os.environ.get("BCELLAPP_IMPORT_SPATIAL_OUT", os.path.expanduser("~/spatialBcellModel/outputs"))
+SPATIAL_SCREENED_DIR = os.environ.get("BCELLAPP_IMPORT_SPATIAL_SCREENED", os.path.expanduser("~/spatialBcellModel/outputs_screened"))
 SNAPSHOT_CAP_BYTES = 120 * 1024 * 1024
 DEFAULT_SNAPSHOT_CAP_MB = 120
 MIN_SNAPSHOT_CAP_MB = 60
@@ -1092,8 +1098,18 @@ def build_index():
                     pass
     entries.sort(key=lambda e: e.get("created", ""), reverse=True)
     os.makedirs(RESULTS_ROOT, exist_ok=True)
-    with open(os.path.join(RESULTS_ROOT, "results_index.json"), "w") as f:
-        json.dump(entries, f, indent=1)
+    idx = os.path.join(RESULTS_ROOT, "results_index.json")
+    fd, tmp = tempfile.mkstemp(prefix=".results-index-", dir=RESULTS_ROOT)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(entries, f, indent=1)
+        os.replace(tmp, idx)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return entries
 
 
@@ -1107,16 +1123,16 @@ def _dirs(pat_root, pattern="*"):
 def main():
     total = 0
     # --- Bulk sheet runs ---
-    for rd in _dirs("/home/simon/juliaModel_final/runs"):
+    for rd in _dirs(BULK_FINAL_DIR):
         name = os.path.basename(rd)
         divcv = "0.072" if "divcv072" in name else "0"
         n = len(import_bulk_sheet_run(rd, f"packaged-{name.split('_')[0].lower()}", divcv, False))
         print(f"bulk packaged {name}: {n} conditions"); total += n
-    for rd in _dirs("/home/simon/juliaModel_latest", "Overexpression_and_NIK*"):
+    for rd in _dirs(BULK_SHEET13_DIR, "Overexpression_and_NIK*"):
         n = len(import_bulk_sheet_run(rd, "sheet13", "0", False))
         print(f"bulk sheet13 {os.path.basename(rd)}: {n}"); total += n
     # Promoted screened sheet: supervisor order is div072 first, then div0.
-    scr_dirs = _dirs("/home/simon/juliaModel_latest_screened", "Overexpression_and_NIK*")
+    scr_dirs = _dirs(BULK_SCREENED_DIR, "Overexpression_and_NIK*")
     for rd, divcv in zip(scr_dirs, ["0.072", "0", "0"]):
         n = len(import_bulk_sheet_run(rd, f"sheet13-screened-div{divcv}", divcv, True))
         print(f"bulk sheet13-screened(divCV={divcv}) {os.path.basename(rd)}: {n}"); total += n
@@ -1129,11 +1145,11 @@ def main():
         n = len(import_bulk_sheet_run(rd, "sheet13-screened-check", "0.072", True))
         print(f"bulk sheet13-screened-check: {n}"); total += n
     # --- Spatial runs ---
-    for rd in _dirs("/home/simon/spatialBcellModel/outputs"):
+    for rd in _dirs(SPATIAL_OUT_DIR):
         slug = import_spatial_run_dir(rd, screened=False)
         if slug:
             print(f"spatial {slug}"); total += 1
-    for rd in _dirs("/home/simon/spatialBcellModel/outputs_screened"):
+    for rd in _dirs(SPATIAL_SCREENED_DIR):
         slug = import_spatial_run_dir(rd, screened=True)
         if slug:
             print(f"spatial(screened) {slug}"); total += 1

@@ -13,3 +13,6 @@ Norris et al. code repository:
 The table is bundled unchanged as the default mutation -> model-parameter
 mapping (`TYPE,ALTERATION,GENE,PARAMETER,AMOUNT`) and is copied per uploaded
 cohort dataset where it can be edited, extended or reset from the UI.
+
+See the repository-level `NOTICE.md` for complete attribution and
+data-provenance notes covering the bundled patient-cohort reproductions.

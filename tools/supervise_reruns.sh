@@ -3,13 +3,22 @@
 # then screened spatial reruns (headline, throughout treatments, delayed treatments).
 # Safe to relaunch: completed stages are skipped. Status appended to logs/STATUS.txt.
 set -u
-APP=/home/simon/bcellModelApp
-SHEET=/home/simon/juliaModel_latest_screened
-SPAT=/home/simon/spatialBcellModel
-J=/home/simon/juliaModel_fast/julia-1.13.5/bin/julia
+APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SHEET="${BCELLAPP_SUPERVISE_SHEET_DIR:-$HOME/juliaModel_latest_screened}"
+SPAT="${BCELLAPP_SUPERVISE_SPATIAL_DIR:-$HOME/spatialBcellModel}"
+J="${BCELLAPP_JULIA:-$HOME/juliaModel_fast/julia-1.13.5/bin/julia}"
+NBCONVERT_CFG="${BCELLAPP_NBCONVERT_CONFIG:-}"
 mkdir -p "$APP/logs" "$SPAT/outputs_screened/configs_scr"
 STATUS="$APP/logs/STATUS.txt"
 say() { echo "$(date '+%F %T') $*" | tee -a "$STATUS"; }
+run_nbconvert() {
+  local nb="$1" out="$2" log="$3"
+  if [ -n "$NBCONVERT_CFG" ]; then
+    (cd "$SHEET" && timeout 14400 jupyter nbconvert --config "$NBCONVERT_CFG" --to notebook --execute "$nb" --output "$out" --ExecutePreprocessor.timeout=10800 > "$log" 2>&1)
+  else
+    (cd "$SHEET" && timeout 14400 jupyter nbconvert --to notebook --execute "$nb" --output "$out" --ExecutePreprocessor.timeout=10800 > "$log" 2>&1)
+  fi
+}
 
 say "SUPERVISOR START (screened reruns)"
 
@@ -18,7 +27,7 @@ if [ -f "$SHEET/TF5_screened_divCV0072.executed.ipynb" ]; then
   say "sheet div072: already executed, skipping"
 else
   say "sheet div072: running (all conditions, screened)..."
-  (cd "$SHEET" && timeout 14400 jupyter nbconvert --config /tmp/opencode/jcfg13.py --to notebook --execute TF5_screened_divCV0072.ipynb --output TF5_screened_divCV0072.executed.ipynb --ExecutePreprocessor.timeout=10800 > "$APP/logs/sheet_div072.log" 2>&1)
+  run_nbconvert TF5_screened_divCV0072.ipynb TF5_screened_divCV0072.executed.ipynb "$APP/logs/sheet_div072.log"
   say "sheet div072: exit=$? done"
 fi
 
@@ -27,7 +36,7 @@ if [ -f "$SHEET/TF5_screened_divCV0.executed.ipynb" ]; then
   say "sheet div0: already executed, skipping"
 else
   say "sheet div0: running (all conditions, screened)..."
-  (cd "$SHEET" && timeout 14400 jupyter nbconvert --config /tmp/opencode/jcfg13.py --to notebook --execute TF5_screened_divCV0.ipynb --output TF5_screened_divCV0.executed.ipynb --ExecutePreprocessor.timeout=10800 > "$APP/logs/sheet_div0.log" 2>&1)
+  run_nbconvert TF5_screened_divCV0.ipynb TF5_screened_divCV0.executed.ipynb "$APP/logs/sheet_div0.log"
   say "sheet div0: exit=$? done"
 fi
 

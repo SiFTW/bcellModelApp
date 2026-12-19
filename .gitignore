@@ -16,3 +16,17 @@ data/models/
 
 # runtime cohort datasets (uploaded/parsed)
 data/cohort/datasets/
+
+# local secrets, virtualenvs, tool caches and scratch data
+.env
+.env.*
+*.pem
+*.key
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.DS_Store
+data/tmp/
+Downloads/

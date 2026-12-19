@@ -1,7 +1,7 @@
 # run_bulk.jl -- bulk (non-spatial) driver for the B-cell model.
 #
 # Usage:
-#   JULIA_NUM_THREADS=4 julia --project=/home/simon/bcellModelApp/julia \
+#   JULIA_NUM_THREADS=4 julia --project=<repo>/julia \
 #       julia/tools/run_bulk.jl <config.json> <outdir>
 #
 # config.json keys: {name, n_founders, divCV, duration_h, seed,

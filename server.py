@@ -71,7 +71,16 @@ PUBLISHED_MODELS_DIR = os.path.join(DATA_DIR, "published_models")
 PUBLISHED_RESULTS_DIR = os.path.join(DATA_DIR, "published_results")
 PUBLISHED_RESULTS_PATH = os.path.join(PUBLISHED_RESULTS_DIR, "catalog.json")
 PUBLISHED_REPRO_DIR = os.path.join(PUBLISHED_RESULTS_DIR, "reproduced")
-JULIA_BIN = os.environ.get("BCELLAPP_JULIA", "/home/simon/juliaModel_fast/julia-1.13.5/bin/julia")
+def _default_julia_bin():
+    """Prefer the pinned lab Julia 1.13.5 when present, else Julia on PATH."""
+    legacy = os.path.expanduser("~/juliaModel_fast/julia-1.13.5/bin/julia")
+    if os.path.isfile(legacy) and os.access(legacy, os.X_OK):
+        return legacy
+    return shutil.which("julia") or "julia"
+
+
+JULIA_BIN = os.environ.get("BCELLAPP_JULIA") or _default_julia_bin()
+HOST = os.environ.get("BCELLAPP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("BCELLAPP_PORT", "8030"))
 
 CPU = os.cpu_count() or 4
@@ -80,8 +89,9 @@ MAX_CORES = max(1, min(MAX_CORES_HARD, CPU - 4 if CPU > 8 else CPU))
 MEM_LIMIT_GB = float(os.environ.get("BCELLAPP_MEM_LIMIT_GB", "20"))
 JOB_DISK_LIMIT_GB = float(os.environ.get("BCELLAPP_JOB_DISK_GB", "10"))
 JOBS_DISK_LIMIT_GB = float(os.environ.get("BCELLAPP_JOBS_DISK_GB", "200"))
-# Password for admin-only result deletion. Override with BCELLAPP_ADMIN_PASSWORD.
-ADMIN_PASSWORD = os.environ.get("BCELLAPP_ADMIN_PASSWORD", "bcell-admin")
+# Password for admin-only result/dataset deletion. There is no built-in default:
+# set BCELLAPP_ADMIN_PASSWORD in the environment (or systemd EnvironmentFile).
+ADMIN_PASSWORD = os.environ.get("BCELLAPP_ADMIN_PASSWORD", "")
 
 import importer as importer_mod  # noqa: E402
 
@@ -216,7 +226,32 @@ def process_rss_gb(pid):
 
 
 def slug_ok(s):
-    return bool(re.fullmatch(r"[A-Za-z0-9_.-]+", s or ""))
+    """Validate a result/dataset slug: no leading dot, no traversal segments."""
+    s = str(s or "")
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}", s)) and ".." not in s
+
+
+def model_id_ok(s):
+    """Validate a model id used as a directory name under data/models."""
+    s = str(s or "")
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,120}", s)) and ".." not in s
+
+
+def _atomic_write_text(path, text, encoding="utf-8"):
+    """Write a file via a unique temporary in the same directory then os.replace."""
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding=encoding) as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 # ---------------------------------------------------------------- frames cache
@@ -1390,11 +1425,21 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, body, "application/json")
 
     def _read_json(self, cap=20 * 1024 * 1024):
-        n = int(self.headers.get("Content-Length", 0))
+        try:
+            n = int(self.headers.get("Content-Length", 0) or 0)
+        except (TypeError, ValueError):
+            raise ValueError("invalid Content-Length")
+        if n < 0:
+            raise ValueError("invalid Content-Length")
         if n > cap:
             raise ValueError("request too large")
         raw = self.rfile.read(n) if n else b"{}"
-        return json.loads(raw.decode() or "{}")
+        def _reject_constant(tok):
+            raise ValueError("invalid JSON constant: %s" % tok)
+        try:
+            return json.loads(raw.decode("utf-8") or "{}", parse_constant=_reject_constant)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as e:
+            raise ValueError("invalid JSON body: %s" % e)
 
     def _err(self, code, msg):
         self._json({"error": msg}, code)
@@ -1406,7 +1451,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/" or path == "/index.html":
                 p = os.path.join(STATIC_DIR, "index.html")
-                html = open(p, encoding="utf-8").read()
+                with open(p, encoding="utf-8") as f:
+                    html = f.read()
                 # Cache-bust local assets by mtime so a browser that kept an old SPA bundle
                 # reloads the matching JS/CSS after server updates.
                 for fn in ("style.css", "overnight.css", "help.css", "analysis_ui.js", "model_graph_ui.js", "cohort_ui.js", "app.js", "help_ui.js"):
@@ -1423,14 +1469,16 @@ class Handler(BaseHTTPRequestHandler):
                 _p = os.path.join(STATIC_DIR, _asset)
                 if os.path.isfile(_p):
                     _ct = "text/css" if _asset.endswith(".css") else "application/javascript" if _asset.endswith(".js") else "text/html"
-                    return self._send(200, open(_p, "rb").read(), _ct)
+                    with open(_p, "rb") as f:
+                        return self._send(200, f.read(), _ct)
             if path.startswith("/static/"):
                 rel = os.path.basename(urllib.parse.unquote(path[len("/static/"):]))
                 p = os.path.join(STATIC_DIR, rel)
                 if not os.path.isfile(p):
                     return self._err(404, "not found")
                 ctype = "text/css" if rel.endswith(".css") else "application/javascript" if rel.endswith(".js") else "text/html"
-                return self._send(200, open(p, "rb").read(), ctype)
+                with open(p, "rb") as f:
+                    return self._send(200, f.read(), ctype)
             if path == "/api/published-results":
                 return self._json(published_results_payload())
             if path == "/api/results":
@@ -1443,7 +1491,8 @@ class Handler(BaseHTTPRequestHandler):
                 idx = os.path.join(RESULTS_DIR, "results_index.json")
                 if os.path.isfile(idx):
                     try:
-                        entries = json.load(open(idx))
+                        with open(idx, encoding="utf-8") as f:
+                            entries = json.load(f)
                         if isinstance(entries, list):
                             for ent in entries:
                                 if isinstance(ent, dict):
@@ -1454,7 +1503,8 @@ class Handler(BaseHTTPRequestHandler):
                             _attach_result_disk(entries)
                         return self._json(entries)
                     except Exception:
-                        return self._send(200, open(idx, "rb").read())
+                        with open(idx, "rb") as f:
+                            return self._send(200, f.read())
                 return self._json([])
             m = re.match(r"^/api/results/([^/]+)/recreate$", path)
             if m:
@@ -1512,7 +1562,8 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         if os.path.getsize(target) > 64 * 1024 * 1024:
                             return self._err(413, "file too large to stream through this endpoint")
-                        data = open(target, "rb").read()
+                        with open(target, "rb") as f:
+                            data = f.read()
                     except OSError:
                         return self._err(404, "file not found")
                     ctype = "text/csv" if target.endswith(".csv") else ("application/json" if target.endswith(".json") else "text/plain; charset=utf-8")
@@ -1749,7 +1800,8 @@ class Handler(BaseHTTPRequestHandler):
                 p = os.path.join(RESULTS_DIR, slug, name)
                 if not slug_ok(slug) or not os.path.isfile(p):
                     return self._err(404, "file not found")
-                return self._send(200, open(p, "rb").read(), "application/octet-stream", filename=name)
+                with open(p, "rb") as f:
+                    return self._send(200, f.read(), "application/octet-stream", filename=name)
             if path in ("/api/model/parameters", "/api/model/parameters/context"):
                 _qs = urllib.parse.parse_qs(u.query)
                 if "context" in _qs or path.endswith("/context"):
@@ -1764,9 +1816,10 @@ class Handler(BaseHTTPRequestHandler):
                 rel = urllib.parse.unquote(m.group(1))
                 base = os.path.realpath(os.path.join(JULIA_DIR, "multiscaleModel_TF7_fast"))
                 p = os.path.realpath(os.path.join(base, rel))
-                if not p.startswith(base) or not os.path.isfile(p):
+                if (p != base and not p.startswith(base + os.sep)) or not os.path.isfile(p):
                     return self._err(404, "file not found")
-                data = open(p, "rb").read(2 * 1024 * 1024)
+                with open(p, "rb") as f:
+                    data = f.read(2 * 1024 * 1024)
                 return self._send(200, data, "text/plain; charset=utf-8")
             if path == "/api/models":
                 ensure_builtin_models()
@@ -2305,8 +2358,7 @@ class Handler(BaseHTTPRequestHandler):
                         except Exception:
                             pass
                     manifest["edited_from"] = base_man.get("id")
-                    with open(os.path.join(mdir, "manifest.json"), "w") as f:
-                        json.dump(manifest, f, indent=1)
+                    _atomic_write_text(os.path.join(mdir, "manifest.json"), json.dumps(manifest, indent=1))
                     with _model_drafts_lock:
                         _model_drafts.pop(m.group(1), None)
                     return self._json(manifest)
@@ -2388,17 +2440,18 @@ class Handler(BaseHTTPRequestHandler):
                             "created": time.strftime("%Y-%m-%dT%H:%M:%S")}
                 if cbks:
                     manifest["callbacks"] = cbks
-                with open(os.path.join(mdir, "manifest.json"), "w") as f:
-                    json.dump(manifest, f, indent=1)
+                _atomic_write_text(os.path.join(mdir, "manifest.json"), json.dumps(manifest, indent=1))
                 return self._json(manifest)
             if path == "/api/model/upload":
                 body = self._read_json()
                 fname = os.path.basename(str(body.get("filename", "uploaded.txt")))
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,120}", fname):
+                    return self._err(400, "invalid filename")
                 content = str(body.get("content", ""))
+                if len(content) > 5 * 1024 * 1024:
+                    return self._err(413, "uploaded file too large (maximum 5 MB)")
                 os.makedirs(MODELS_DIR, exist_ok=True)
-                p = os.path.join(MODELS_DIR, fname)
-                with open(p, "w") as f:
-                    f.write(content)
+                _atomic_write_text(os.path.join(MODELS_DIR, fname), content)
                 return self._json({"ok": True, "path": f"data/models/{fname}"})
             if path == "/api/export/transcode":
                 qs = urllib.parse.parse_qs(u.query)
@@ -2563,12 +2616,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(404, "not found")
         except BrokenPipeError:
             pass
+        except ValueError as e:
+            return self._err(400, str(e))
         except Exception as e:  # noqa: BLE001
             try:
                 self._err(500, str(e))
             except Exception:
                 pass
-
 
     def _admin_password_ok(self):
         pw = self.headers.get("X-Admin-Password", "") or ""
@@ -2594,8 +2648,9 @@ class Handler(BaseHTTPRequestHandler):
                 slug = urllib.parse.unquote(m.group(1))
                 if not slug_ok(slug):
                     return self._err(400, "invalid result id")
-                rdir = os.path.join(RESULTS_DIR, slug)
-                if not os.path.isdir(rdir):
+                results_base = os.path.realpath(RESULTS_DIR)
+                rdir = os.path.realpath(os.path.join(RESULTS_DIR, slug))
+                if os.path.dirname(rdir) != results_base or not os.path.isdir(rdir):
                     return self._err(404, "unknown result")
                 shutil.rmtree(rdir)
                 with _disk_size_lock:
@@ -2632,8 +2687,10 @@ class Handler(BaseHTTPRequestHandler):
             if any(p["id"] == mid for p in PREDEFINED_MODELS):
                 return self._err(400, "predefined models cannot be deleted")
             mp = os.path.join(MODELS_DIR, mid, "manifest.json")
-            if slug_ok(mid) and os.path.isfile(mp):
-                shutil.rmtree(os.path.join(MODELS_DIR, mid))
+            model_base = os.path.realpath(MODELS_DIR)
+            model_dir = os.path.realpath(os.path.join(MODELS_DIR, mid))
+            if model_id_ok(mid) and os.path.dirname(model_dir) == model_base and os.path.isfile(mp):
+                shutil.rmtree(model_dir)
                 return self._json({"ok": True, "deleted": mid})
             return self._err(404, "unknown custom model")
         return self._err(404, "not found")
@@ -3362,10 +3419,10 @@ end
 
 def _load_job_spec(slug):
     """Find the job spec for a result slug (direct result_slug link, job-<id> slug, or source path)."""
-    if not os.path.isdir(JOBS_DIR):
-        return None, None
+    # Runtime directories may not exist in a clean checkout; job_spec.json stored
+    # next to the result is still a valid fallback when data/jobs is absent.
     try:
-        jids = os.listdir(JOBS_DIR)
+        jids = os.listdir(JOBS_DIR) if os.path.isdir(JOBS_DIR) else []
     except OSError:
         jids = []
     def _spec_for_slug(st, slug, jid):
@@ -4152,10 +4209,6 @@ def _model_for_id_or_none(model_id):
         return get_model(mid)
     except Exception:
         return None
-
-
-def _draft_with(files, **extra):
-    return {"files": files, **extra}
 
 
 def _draft_get(draft_id):
@@ -6503,11 +6556,10 @@ def _manifest_signal_parameters(manifest, persist=False):
         manifest["signal_parameters"] = merged
         if persist:
             mid = str(manifest.get("id") or "")
-            if mid:
+            if mid and model_id_ok(mid):
                 mp = os.path.join(MODELS_DIR, mid, "manifest.json")
                 try:
-                    with open(mp, "w") as f:
-                        json.dump(manifest, f, indent=1)
+                    _atomic_write_text(mp, json.dumps(manifest, indent=1))
                 except Exception:
                     pass
     return merged
@@ -7138,20 +7190,31 @@ def _model_file_map_from_manifest(manifest):
     if manifest.get("predefined"):
         base = os.path.join(JULIA_DIR, "multiscaleModel_TF7_fast", "moduleDefinitionFiles")
     else:
-        base = os.path.join(MODELS_DIR, str(manifest.get("id", "")))
+        mid = str(manifest.get("id", ""))
+        if not model_id_ok(mid):
+            return None
+        base = os.path.join(MODELS_DIR, mid)
     out_mods = {}
     for mod in mods:
         d = os.path.join(base, mod)
         files = {}
         for key, fn in [("reactions", "reactions.csv"), ("rate_laws", "rateLaws.csv"), ("parameters", "parameters.csv")]:
             p = os.path.join(d, fn)
-            files[key] = _norm_model_text(open(p, encoding="utf-8-sig", errors="replace").read()) if os.path.isfile(p) else None
+            if os.path.isfile(p):
+                with open(p, encoding="utf-8-sig", errors="replace") as f:
+                    files[key] = _norm_model_text(f.read())
+            else:
+                files[key] = None
         out_mods[mod] = files
     d = os.path.join(base, link)
     lfiles = {}
     for key, fn in [("reactions", "reactions.csv"), ("rate_laws", "rateLaws.csv"), ("parameters", "parameters.csv")]:
         p = os.path.join(d, fn)
-        lfiles[key] = _norm_model_text(open(p, encoding="utf-8-sig", errors="replace").read()) if os.path.isfile(p) else None
+        if os.path.isfile(p):
+            with open(p, encoding="utf-8-sig", errors="replace") as f:
+                lfiles[key] = _norm_model_text(f.read())
+        else:
+            lfiles[key] = None
     return {"modules": out_mods, "linking": {"name": link, "files": lfiles}, "modules_order": mods}
 
 
@@ -7404,8 +7467,7 @@ def resolve_imported_model(modules_payload, linking_payload, name=None, notebook
             manifest["source_notebook"] = "source_notebook.ipynb"
         except Exception:
             pass
-    with open(os.path.join(mdir, "manifest.json"), "w") as f:
-        json.dump(manifest, f, indent=1)
+    _atomic_write_text(os.path.join(mdir, "manifest.json"), json.dumps(manifest, indent=1))
     return {"created": manifest}
 
 
@@ -7413,10 +7475,13 @@ def get_model(model_id):
     for m in PREDEFINED_MODELS:
         if m["id"] == model_id:
             return m
+    if not model_id_ok(model_id):
+        return None
     mp = os.path.join(MODELS_DIR, str(model_id), "manifest.json")
     if os.path.isfile(mp):
         try:
-            man = json.load(open(mp))
+            with open(mp, encoding="utf-8") as f:
+                man = json.load(f)
             _manifest_signal_parameters(man, persist=True)
             return man
         except Exception:
@@ -7426,6 +7491,8 @@ def get_model(model_id):
 
 def stage_custom_model(model_id, jobdir):
     """Copy a custom model's module dirs into jobdir/moduleDefinitionFiles; return (dir, manifest) or (None,None)."""
+    if not model_id_ok(model_id):
+        return None, None, None
     mdir = os.path.join(MODELS_DIR, str(model_id))
     mp = os.path.join(mdir, "manifest.json")
     if not os.path.isfile(mp):
@@ -7489,8 +7556,12 @@ def main():
             write_status(st["id"], st)
             job_queue.put(st["id"])
     threading.Thread(target=worker_loop, daemon=True).start()
-    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    print(f"B-cell model app on port {PORT} (max cores {MAX_CORES}, mem limit {MEM_LIMIT_GB} GiB, "
+    if not ADMIN_PASSWORD:
+        print("NOTE: BCELLAPP_ADMIN_PASSWORD is not set; admin delete endpoints are disabled.", flush=True)
+    elif ADMIN_PASSWORD == "bcell-admin":
+        print("WARNING: BCELLAPP_ADMIN_PASSWORD is the example value; choose a strong secret for shared deployments.", flush=True)
+    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    print(f"B-cell model app on {HOST}:{PORT} (max cores {MAX_CORES}, mem limit {MEM_LIMIT_GB} GiB, "
           f"job disk limit {JOB_DISK_LIMIT_GB} GiB, jobs disk cap {JOBS_DISK_LIMIT_GB} GiB)", flush=True)
     srv.serve_forever()
 

@@ -20,7 +20,6 @@
     if (p === null || p === undefined) return '—';
     const n = Number(p);
     if (!Number.isFinite(n)) return '—';
-    if (n < 0.0001) return n.toExponential(2);
     if (n < 0.001) return n.toExponential(2);
     return n.toFixed(4);
   }
@@ -55,8 +54,6 @@
     }
     return await res.json();
   }
-  function isDirtyTable() { return false; }
-  window.__cohortRouteState = window.__cohortRouteState || {};
 
   /* ---------------------------------------------------------------------
    * Admin password modal + verify (used by Results page)
@@ -367,9 +364,17 @@
       const idx = Number(tr && tr.getAttribute('data-idx'));
       if (!Number.isFinite(idx) || !state.table[idx]) return;
       const field = inp.getAttribute('data-f');
-      state.table[idx][field] = field === 'amount' ? Number(inp.value) : inp.value;
+      if (field === 'amount') {
+        const raw = String(inp.value || '').trim();
+        state.table[idx].amount = raw === '' ? '' : Number(raw);
+      } else {
+        state.table[idx][field] = inp.value;
+      }
       state.dirty = true;
-      tr.querySelector('.cohort-effect-cell').textContent = (String(state.table[idx].parameter || '').trim() === '0' || String(state.table[idx].parameter || '').trim() === '') ? 'neutral' : (Number(state.table[idx].amount) > 1 ? 'GOF' : (Number(state.table[idx].amount) < 1 ? 'LOF' : 'neutral'));
+      const amtVal = Number(state.table[idx].amount);
+      tr.querySelector('.cohort-effect-cell').textContent =
+        (String(state.table[idx].parameter || '').trim() === '0' || String(state.table[idx].parameter || '').trim() === '') ? 'neutral' :
+        (!Number.isFinite(amtVal) ? 'invalid' : (amtVal > 1 ? 'GOF' : (amtVal < 1 ? 'LOF' : 'neutral')));
       if (!state._dirtyBound) state._dirtyBound = true;
       const sum = $('#cohortTableSummary', host);
       if (sum) sum.textContent = '— ' + state.table.length + ' table rows (unsaved changes)';
@@ -425,12 +430,19 @@
       state.busy = true;
       saveBtn.disabled = true;
       try {
+        for (let i = 0; i < state.table.length; i++) {
+          const r = state.table[i];
+          const amt = Number(r.amount);
+          if (r.amount === '' || r.amount === null || r.amount === undefined || !Number.isFinite(amt)) {
+            statusEl(tableStatus, 'Row ' + (i + 1) + ': amount must be a finite number.', 'error');
+            return null;
+          }
+        }
         if (showStatus) statusEl(tableStatus, 'Saving mappings…', 'info');
         const rows = state.table.map(r => ({ type: String(r.type || '').trim() || 'MISSENSE', gene: String(r.gene || '').trim(), alteration: String(r.alteration || '').trim(), parameter: String(r.parameter || '0').trim() || '0', amount: Number(r.amount), source: r.source || 'custom', notes: r.notes || '' }));
         const pub = await fetchJSON('/api/cohort/datasets/' + encodeURIComponent(state.datasetId) + '/muts2params', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rows, unassigned_limit: state.unassignedLimit })
         });
-        state.defaultTable = state.defaultTable; // unchanged
         state.table = rows.map((r, i) => {
           const hit = rows[i];
           return { ...hit, effect: (String(hit.parameter) === '0' || String(hit.parameter) === '') ? 'neutral' : (Number(hit.amount) > 1 ? 'GOF' : (Number(hit.amount) < 1 ? 'LOF' : 'neutral')) };
@@ -493,6 +505,12 @@
     async function loadDataset(id, opts2) {
       opts2 = opts2 || {};
       if (!id) return;
+      if (!opts2.keepTable && state.dirty) {
+        if (!window.confirm('Discard unsaved mutations-to-parameters edits and load another dataset?')) {
+          if (datasetSelect) datasetSelect.value = state.datasetId || '';
+          return;
+        }
+      }
       statusEl(uploadStatus, 'Loading dataset…', 'info');
       try {
         const ds = await fetchJSON('/api/cohort/datasets/' + encodeURIComponent(id) + '?unassigned_limit=' + state.unassignedLimit);
@@ -503,7 +521,7 @@
         state.datasetId = id;
         state.dataset = ds;
         if (tbl) state.table = (tbl.rows || []).map(r => ({ type: r.type, gene: r.gene, alteration: r.alteration, parameter: r.parameter, amount: r.amount, source: r.source, notes: r.notes || '' }));
-        state.dirty = false;
+        if (!opts2.keepTable) state.dirty = false;
         state.unassigned = ds.unassigned || [];
         state.unassignedTotal = ds.unassigned_total || 0;
         if (!opts2.keepTable) {
@@ -528,6 +546,10 @@
       const f = fileInput.files && fileInput.files[0];
       if (!f) { statusEl(uploadStatus, 'Choose a cBioPortal .tar.gz file first.', 'error'); return; }
       if (state.busy) return;
+      if (state.dirty && !window.confirm('Uploading a new dataset will discard unsaved mutations-to-parameters edits. Continue?')) {
+        fileInput.value = '';
+        return;
+      }
       state.busy = true;
       const btn = $('#cohortUploadBtn', host); btn.disabled = true;
       try {
@@ -869,7 +891,7 @@
         figurePresets.panels.map(p => '<button type="button" role="tab" class="figure-km-tab" data-panel-id="' + esc(p.id) + '">' + esc(p.label) + '</button>').join('') +
       '</div>' +
       '<div id="cohortFigurePanelInfo"></div>' +
-      '<div class="cohort-km-wrap"><canvas id="cohortFigureKmCanvas" width="980" height="390"></canvas></div>' +
+      '<div class="cohort-km-wrap"><canvas id="cohortFigureKmCanvas" width="980" height="390" role="img" aria-label="Published figure Kaplan-Meier plot"></canvas></div>' +
       '<div id="cohortFigureStats" class="cohort-stats"></div>' +
       '<div id="cohortFigureTable" class="table-wrap"></div>' +
       '<div id="cohortFigureNote" class="chart-note"></div>' +
@@ -891,7 +913,7 @@
       '<div id="cohortRulesHost" class="cohort-rules-host"></div>' +
       '<div id="cohortStratStatus" class="status-box" style="display:none"></div>' +
       '<div id="cohortStratNote" class="chart-note"></div>' +
-      '<div class="cohort-km-wrap"><canvas id="cohortKmCanvas" width="980" height="390"></canvas></div>' +
+      '<div class="cohort-km-wrap"><canvas id="cohortKmCanvas" width="980" height="390" role="img" aria-label="Kaplan-Meier survival plot"></canvas></div>' +
       '<div id="cohortStrataTable" class="table-wrap"></div>' +
       '<div id="cohortLogrankStats" class="cohort-stats"></div></section>';
 
@@ -993,7 +1015,7 @@
         }
       }
       const tableHost = $('#cohortStrataTable');
-      tableHost.innerHTML = strata.length ? '<table class="data"><thead><tr><th>Stratum</th><th class="num">n</th><th class="num">Events</th><th class="num">Censored</th><th class="num">Median survival (months)</th><th class="num">RMST (months, up to max follow-up)</th><th class="num">Max follow-up</th></tr></thead><tbody>' +
+      tableHost.innerHTML = strata.length ? '<table class="data"><thead><tr><th>Stratum</th><th class="num">n</th><th class="num">Events</th><th class="num">Censored</th><th class="num">Median survival (months)</th><th class="num">RMST (months, up to max follow-up)</th><th class="num">Max follow-up (months)</th></tr></thead><tbody>' +
         strata.map(s => '<tr><td><span class="cohort-swatch" style="background:' + esc(s.color) + '"></span>' + esc(s.label) + '</td><td class="num">' + esc(s.n) + '</td><td class="num">' + esc(s.events) + '</td><td class="num">' + esc(s.censored) + '</td><td class="num">' + (s.median_survival != null ? fmt(s.median_survival, 2) : 'not reached') + '</td><td class="num">' + fmt(s.rmst, 2) + '</td><td class="num">' + fmt(s.max_time, 2) + '</td></tr>').join('') + '</tbody></table>' : '';
       const statsEl = $('#cohortLogrankStats');
       if (result.logrank) {
@@ -1070,11 +1092,13 @@
         const result = await fetchJSON('/api/results/' + encodeURIComponent(slug) + '/cohort/analysis', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
         });
-        state.analysis = result;
-        if (result && result.ok === false) {
-          statusEl(statusStrat, result.error || 'Analysis could not be completed.', 'error');
-          if (includeReg) statusEl(statusReg, result.error || 'Regression could not be completed.', 'error');
+        if (!result || result.ok === false) {
+          const msg = (result && result.error) || 'Analysis could not be completed.';
+          if (includeReg || opts2.multivariate_metrics) statusEl(statusReg, msg, 'error');
+          else statusEl(statusStrat, msg, 'error');
+          return;
         }
+        state.analysis = result;
         renderStrata(result);
         if (includeReg) {
           state.regression = result.regression || [];

@@ -55,7 +55,7 @@ the exact spatial config, template and engine.
 - **Patient cohort workflow (replaces individual-mutation rows):** the New run builder's **Run type** selector offers **Bulk**, **Spatial** and **Cohort**. The legacy per-condition individual-mutation editor was removed from the UI; patient-specific mutations now come from a cBioPortal `.tar.gz` dataset (for example `dlbcl_dfci_2018.tar.gz`, unpacked on the server and parsed for clinical patient/sample tables, MAF mutations, `data_sv.txt` structural variants and optional `data_cna.txt` CNAs, with clinical annotations paired to unique sample/patient IDs). The cohort panel lets you upload a dataset or reuse an uploaded one, optionally apply **OncoKB filtering** with an API key (key required, never stored; annotate all coding variants or genes in the mapping table, keep Oncogenic/Likely Oncogenic variants, cache responses, and remove/reactivate the filter), and edit/add the **`muts2params` table** — defaulting to the bundled Norris et al. `Figure3/muts2ParamsNEW.csv` table (`data/cohort/muts2params_norris.csv`, SiFTW/norrisEtAl) — with autocomplete text boxes for type/gene/alteration/parameter, per-dataset persistence, reset-to-default and saved edits. Active variants not matched by the table are listed under **Unassigned mutations** in dataset frequency order (patient count, then rows) with an **Assign** action that prefills a new table row; inferred **GOF/LOF** effects come from OncoKB when annotated and otherwise from a transparent local heuristic (truncating/splice → LOF, CNA amp/hetloss, curated gene sets). For each patient, unique active variant mappings are grouped like the Norris pipeline: repeated `(parameter, amount)` pairs count *n* and contribute `amount^n`, then factors for the same parameter multiply. Submitting a cohort job queues **one long cohort run** (`mode`/`run_type` `cohort`, job progress shows patient i/N and current patient) that sequentially runs the bulk engine for every patient using the shared model, run parameters, species storage, seed, first-condition curves and treatment. Results are stored as one `kind: cohort` result (`data/results/cohort-<job_id>/`) with per-patient `series.csv`/`species_series.csv`/logs, patient metadata, `metrics.csv`/`metrics.json`, `clinical.csv`, `patient_parameters.csv`, aggregate mean cell-count `series.csv`, and a reproduction zip. The cohort result page shows summary tiles and downloads, the patient/clinical table, **survival stratification by one or more model/protein metrics** (above/below cohort average, median, or custom thresholds, combined across rules), **Kaplan–Meier plots** with censor ticks, median survival, RMST and **log-rank** statistics plus pairwise hazard ratio for two groups, and **regression analysis** of all model-derived predictors by univariate Cox proportional hazards (HR per SD, 95% CI, z, p, Benjamini–Hochberg q, concordance) with optional multivariable Cox fitting of selected predictors. Clinical survival metrics (OS, PFS, DSS, DFS, …) are auto-detected from time/status column pairs (months, days→months, years→months) and selectable in the UI.
 - **Built-in reproduced patients cohorts (Norris et al. Figure 4 / Figure 5):** three verified reproduced cohorts are bundled as featured cohort results — **Chapuy/DFCI 2018 (C1, 112 patients)**, **Lacy 2020 strict (C2, 354 patients)** and **MSK-IMPACT 2024 (C4, 276 patients)** (`data/cohort/reproduced/*.json.gz`, materialized into `data/results/norris-*` on startup). They appear as cards at the top of **Results** and as `kind: cohort` rows in the Results table. Clicking any of them opens the cohort result view with a **Published figure KM plots** card at the top, defaulting to Figure 4A/C/E (AAPP vs non-AAPP) and offering panel tabs for the exact Figure 4 and Figure 5 stratifications (AAPP vs non-AAPP, AAPP/AA-or-PP/neither, IPI + AAPP, genetic cluster + AAPP, stage + AAPP, prior treatment + AAPP). The card draws the Kaplan–Meier curves, log-rank/Cox statistics, and per-stratum medians/120-month survival/events from the reproduced category tables; the existing custom threshold stratification, patient table, regression analysis and reproduction-download cards remain available below. `GET /api/results/<slug>/cohort/figure-presets` returns the panels for a built-in reproduced cohort.
 - **“or reproduce published results” tray in the Model panel (New run) and collapsible Featured published results tray (Results):** a collapsible tray at the bottom of the **Model** panel on **New run**, titled **or reproduce published results**, lists published-result reproductions grouped by paper heading (`GET /api/published-results`, tracked catalog `data/published_results/catalog.json`). Clicking an entry auto-completes every builder field — model, cohort dataset and exact muts2params mapping table, run type, founders, divCV, duration, seed, species storage, signalling curves, treatment, condition name and job name — and enables the cohort OncoKB panel while clearing the API-key input so the user's own OncoKB key is the only thing left to enter (the key is never stored). Only when every simulation parameter and condition currently in the builder matches a published setup whose result already exists in Results (detected live against the catalog and existing-result metadata), a link to that result appears next to the **Submit run** button; changing any parameter/curve/treatment/condition/dataset hides it again. When a paper figure overlays several simulations, the catalog entry populates them as **multiple condition tabs in one simulation run** (not separate entries): included entries are (1) the three Norris et al. 2024 Figure 4/5 cohorts (C1 Chapuy/DFCI, C2 Lacy strict, C4 MSK-IMPACT) with the exact legacy multiscale model (`norris-legacy-multiscale`); (2) Vareli et al. 2025 Figure 7D (`vareli-2025-fig7d`, one run with WT / IκBε KO / IκBα mutant conditions; matches saved 141-species mean/SD outputs to ~10⁻⁶ relative) and Figures 6A–B (`vareli-2025-fig6ab`, one run with SUDHL8 / RIVA cross-talk conditions using the saved founder draws; 141-species mean/SD matches to ~3×10⁻⁶ relative); and (3) Jayawant et al. 2023 Figure 5B–E (`jayawant-2023-fig5`, one run with all nine cell-line/mutation conditions, with RIVA using the published `RIVA_TLR` condition — RelA synth ×0.4 and wild-type BCR=0 — rather than the later `RIVA_TLR_TLR`/BCR=0.05 notebook run; accepted close reproduction, with the built-in Figure 5 curves taken from the saved 25-cell paper reference outputs so RIVA sits at the bottom of Figure 5B and top of Figure 5E; app reruns preserve that ordering and match unaffected conditions within 0.43% curve L2 / 0.04% peak, while four saved conditions contain cells where the original adaptive solver stepped over the 20-min TLR pulse: `RIVA_TLR` 1/25, `U2932R2_noMuts_TLR` 1/25, `U2932R1_TAK1muts_TLR` 2/25, and `U2932R2_TAK1muts_TLR` 6/25). Paper-specific module files live under `data/published_models/`, and each model manifest supplies its bulk defaults (step size, pre-simulation time, founder RNG mode, initial conditions and `zero_myd88`); a per-entry `founder_draws` matrix can pin a published saved founder realization. Additional modelling papers at `mitchell.science/publication/` were investigated (Kennedy 2026, Cloete 2023, Agnarelli 2022/MMModel, Mitchell 2023 reviewModel, Mitchell 2018 PNAS) but not added because reproducible published-result reproduction was not confirmed (MATLAB-only code/expired license, missing helper files, or model/result runs not matching published figures); details are in the [published-results README](data/published_results/README.md). On **Results**, the **Featured published results** `<details>` tray is collapsed by default and lists every published reproduction we can recreate as one card per paper figure: the three Norris cohort cards open their cohort result / Figure 4–5 KM panels, while the Vareli and Jayawant multi-condition figure cards open the Compare runs view with all of the figure's conditions. Built-in reproduction bundles in `data/published_results/reproduced/` are materialized on startup into `data/results/` so all built-in published results also appear as rows in the Results list (marked `published`).
-- **Disk usage and password-protected result deletion:** Results and Jobs tables (and job/result detail views) show the disk space used by each result directory (`disk_bytes` / result disk usage; job workspace size when no result exists yet). The Results page has a password-protected **Admin: delete results** button: it opens a password prompt, verifies via `POST /api/admin/verify`, reveals per-result **Delete** buttons, and sends `DELETE /api/results/<slug>` with the admin password header (`X-Admin-Password`) after confirmation; the result directory is removed and the results index is rebuilt. The admin password is `BCELLAPP_ADMIN_PASSWORD` (default `bcell-admin`; change for deployments). Admin-authenticated dataset deletion is also available at `DELETE /api/cohort/datasets/<id>`.
+- **Disk usage and password-protected result deletion:** Results and Jobs tables (and job/result detail views) show the disk space used by each result directory (`disk_bytes` / result disk usage; job workspace size when no result exists yet). The Results page has a password-protected **Admin: delete results** button: it opens a password prompt, verifies via `POST /api/admin/verify`, reveals per-result **Delete** buttons, and sends `DELETE /api/results/<slug>` with the admin password header (`X-Admin-Password`) after confirmation; the result directory is removed and the results index is rebuilt. The admin password is set with `BCELLAPP_ADMIN_PASSWORD` (no built-in default; admin deletion is disabled unless it is set). Admin-authenticated dataset deletion is also available at `DELETE /api/cohort/datasets/<id>`.
 - **Multi-condition runs:** the New run builder has browser-style condition tabs (`+ Add condition`, close `×`, editable condition name). Model selection, run parameters (mode, founders, duration, seed, cores, divCV), species storage and spatial arrangement are shared across all conditions, while presenting curves, treatment and mutations are defined per condition tab. Submitting a multi-condition run queues one job that runs every condition sequentially and imports each as its own result (`job-<id>-c1`, `job-<id>-c2`, … with metadata `condition`, `condition_name`, `condition_index`, `run_group` and `group_title`). The job page lists each condition result with individual links plus a **Compare conditions** button; results appear separately in the Results tab, and the Compare runs page exposes a **Conditions · <job name>** whole-set option that loads all conditions of the job together. Recreate/analysis-notebook/reproduction-package links for each condition result use that condition's specific curves, treatment and mutations. Analysing/importing a Jupyter/Julia notebook sheet that defines multiple active conditions immediately creates one condition tab per detected condition in the run builder (with its own curves and mutations), rather than requiring you to load them one at a time.
 The app **defaults to the TF7 combined model** used in the reproduction
 package (TLR + BCR + NFκB-new + cellCycle + apoptosis-new + differentiation
@@ -91,25 +91,51 @@ mid-hour), so no simulation time is skipped after divisions.
 
 ## Run it
 
+Requirements: Python 3.8+ for the web server (standard library only; no pip
+installs), Julia 1.13.5 for simulation jobs, and Node.js only for optional
+JavaScript syntax checks/CI.
+
 ```bash
-python3 server.py                 # stdlib only, no pip installs needed
-# env overrides: BCELLAPP_PORT (8030), BCELLAPP_JULIA, BCELLAPP_MAX_CORES,
-# BCELLAPP_MEM_LIMIT_GB, BCELLAPP_JOB_DISK_GB, BCELLAPP_JOBS_DISK_GB,
-# BCELLAPP_ADMIN_PASSWORD (default bcell-admin), ONCOKB_API_BASE
+BCELLAPP_JULIA=/path/to/julia-1.13.5/bin/julia python3 server.py   # http://127.0.0.1:8030/
 ```
 
-On this workstation:
-http://simon-hp-z6-g4-workstation.tailc06534.ts.net:8030/
+The server binds loopback by default. For a shared deployment, put it on a
+private network (host firewall/Tailscale) or behind an authenticated TLS
+reverse proxy; see [SECURITY.md](SECURITY.md) for the trust boundary (uploaded
+notebooks/callbacks run Julia code and the API has no built-in user accounts).
 
-Julia jobs need the project in `julia/` (Julia 1.13.5):
-`julia --project=julia julia/src/spatial.jl <config.jl>` (spatial) or
-`julia --project=julia julia/tools/run_bulk.jl <config.json> <outdir>` (bulk).
+Environment overrides:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `BCELLAPP_HOST` | `127.0.0.1` | HTTP bind address (the included live unit sets `0.0.0.0` for the firewalled tailnet host) |
+| `BCELLAPP_PORT` | `8030` | HTTP port |
+| `BCELLAPP_JULIA` | workstation Julia 1.13.5 at `~/juliaModel_fast/...` if present, else `julia` on `PATH` | Julia executable used for jobs and the spatial engine |
+| `BCELLAPP_MAX_CORES` | `16` | upper bound for per-job threads (also capped at `cpu_count − 4` when `> 8` CPUs) |
+| `BCELLAPP_MEM_LIMIT_GB` | `20` | per-job RSS limit |
+| `BCELLAPP_JOB_DISK_GB` / `BCELLAPP_JOBS_DISK_GB` | `10` / `200` | per-job / total `data/jobs` disk limits |
+| `BCELLAPP_ADMIN_PASSWORD` | unset | password for admin result/dataset deletion; unset disables those endpoints |
+| `BCELLAPP_COHORT_POLL` | `2` | seconds between cohort patient subprocess polls |
+| `ONCOKB_API_BASE` | `https://www.oncokb.org/api/v1` | OncoKB REST endpoint; user API keys are sent only for the requested annotation and never stored |
+
+Julia jobs use the project in `julia/` (Julia 1.13.5, pinned in
+`julia/Manifest.toml`). Instantiate once and run manually with:
+
+```bash
+julia --project=julia -e 'using Pkg; Pkg.instantiate()'
+julia --project=julia julia/src/spatial.jl <config.jl>
+julia --project=julia julia/tools/run_bulk.jl <config.json> <outdir>
+```
+
+Node.js is only needed for frontend syntax checks/CI; optional maintenance
+helpers under `tools/` may also use pandas/plotly.
 
 ## Resource guardrails (protecting other users of the machine)
 
 - **One job at a time** (queue); jobs page shows queue position.
 - **Cores**: user-selectable (1–16 in the UI); the server clamps to
-  `BCELLAPP_MAX_CORES` (default 16) and to `cpu_count − 4`.
+  `BCELLAPP_MAX_CORES` (default 16) and, on hosts with more than 8 CPUs, to
+  `cpu_count − 4`.
 - **Memory**: per-job RSS limit (default 20 GiB) — exceeding jobs are
   terminated automatically.
 - **Disk**: per-job limit (default 10 GiB) and a total `data/jobs` cap
@@ -118,11 +144,57 @@ Julia jobs need the project in `julia/` (Julia 1.13.5):
   usage and progress (stage, %, ETA estimated from output-file row rate)
   are shown on the Jobs pages.
 
+## Live deployment and automatic updates
+
+The live workstation deployment uses per-user systemd units tracked in
+`deploy/systemd/`:
+
+- `bcell-model-app.service` runs `python3 server.py` on port 8030 and restarts
+  on failure. Optional local overrides (admin password, Julia path, guardrail
+  limits) belong in `~/.config/bcell-model-app.env`, outside the repository.
+- `bcell-model-app-update.timer` polls `origin/main` every 60 seconds and runs
+  `tools/update_live.sh`, which fast-forwards the live checkout, repeats the
+  compile/unit-test/JavaScript syntax checks, rolls back on verification
+  failure, restarts the web service, and waits for a health check. It skips the
+  update while tracked working-tree changes exist or a queued/running simulation
+  job would be interrupted. Progress is logged to `logs/live_update.log`.
+
+Install/start the units on a host checkout (adjust paths if the repository is
+not at `~/bcellModelApp`):
+
+```bash
+cp deploy/systemd/bcell-model-app.service \
+   deploy/systemd/bcell-model-app-update.service \
+   deploy/systemd/bcell-model-app-update.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now bcell-model-app.service bcell-model-app-update.timer
+loginctl enable-linger "$USER"   # start user services at boot
+systemctl --user list-timers bcell-model-app-update.timer
+```
+
+Once the units are active, `git push origin main` from any clone is all that is
+needed: within about a minute (or after the active simulation finishes) the
+live checkout updates and the server restarts. No webhook or stored deployment
+secret is required. To preview/update immediately, run
+`systemctl --user start bcell-model-app-update.service` and inspect
+`logs/live_update.log` and `systemctl --user status bcell-model-app.service`.
+A failed test suite leaves the live service on the previous verified revision.
+The update script skips dirty/diverged checkouts and writes its checks to
+`logs/live_update.log`; never expose this service directly to the public
+internet (see [SECURITY.md](SECURITY.md)). An optional
+`~/.config/bcell-model-app.env` (not tracked) supplies local secrets such as
+`BCELLAPP_ADMIN_PASSWORD`.
+
 ## Layout
 
 | Path | What |
 |---|---|
 | `server.py` | stdlib HTTP server + JSON API + job queue/progress/guardrails |
+| `tests/` | unit/regression tests for cohort analysis, published-result catalog/model contracts, path validation and statistics |
+| `.github/workflows/ci.yml` | GitHub Actions CI: Python compile, unit tests, JavaScript syntax and shell checks |
+| `deploy/systemd/` | systemd user units for the live server and automatic GitHub update timer |
+| `tools/update_live.sh` | verifies, fast-forwards and restarts the live service from `origin/main` |
+| `SECURITY.md` / `NOTICE.md` | deployment trust boundary and licensing/attribution/provenance |
 | `cellcycle.py` | spatial snapshot cell-cycle phase analysis (Get_CC_transitions logic) |
 | `notebook_analyses.py` | notebook plotting/analysis detection + Julia analysis notebook export |
 | `diagram_analysis.py` | on-demand result-diagram concentration mean ± SD and rate-law flux evaluation |
@@ -132,12 +204,14 @@ Julia jobs need the project in `julia/` (Julia 1.13.5):
 | `data/cohort/datasets/` | parsed uploaded cohort datasets (cache/tables; created at runtime) |
 | `data/published_models/` | tracked built-in published model definitions (Norris legacy multiscale, Vareli 2025 BCR/TLR/NF-κB, Jayawant 2023 BCR/TLR/NF-κB) materialized into `data/models/` on startup |
 | `data/published_results/` | verified published-result catalog (`catalog.json`) + [research notes](data/published_results/README.md) powering `/api/published-results` and the New run reproduction panel |
-| `app/static/` | frontend (`index.html`, `style.css`, `app.js`, `analysis_ui.js`, `model_graph_ui.js`, `cohort_ui.js`, `overnight.css`; vanilla JS/canvas, works offline) |
+| `app/static/` | frontend (`index.html`, `style.css`, `app.js`, `analysis_ui.js`, `model_graph_ui.js`, `cohort_ui.js`, `help_ui.js`, `overnight.css`, `help.css`; vanilla JS/canvas, works offline) |
 | `importer.py` | imports bulk-sheet and spatial outputs into `data/results/<slug>/` |
-| `tools/import_results.py` | CLI wrapper for the importer |
-| `tools/supervise_reruns.sh` | resume-aware supervisor: screened sheet reruns (divCV 0.072 + 0, all conditions) then screened spatial reruns; logs to `logs/STATUS.txt` |
-| `tools/make_scr_config.py` | makes `_scr` spatial configs (screened, separate outdir) |
-| `tools/make_plotly.py` | regenerates the Plotly pages in `juliaModel_latest/figs_plotly/` |
+| `tools/import_results.py` | optional workstation CLI wrapper for importing local legacy run archives (`BCELLAPP_IMPORT_*` overrides) |
+| `tools/supervise_reruns.sh` | optional resume-aware workstation supervisor for screened sheet/spatial reruns (paths via env) |
+| `tools/make_scr_config.py` | optional helper making `_scr` spatial configs (outdir via `BCELLAPP_SPATIAL_SCREENED_OUT`) |
+| `tools/make_plotly.py` | optional helper regenerating Plotly pages (requires `BCELLAPP_PLOTLY_SRC`/`DST` plus pandas/plotly) |
+| `LICENSE`, `NOTICE.md` | GPL-3.0 license and third-party/published-data attribution |
+| `SECURITY.md` | deployment scope, trust boundary and vulnerability reporting |
 | `julia/src/spatial.jl` | spatial engine copy (see divergence note below) |
 | `julia/tools/run_bulk.jl` | bulk (non-spatial) driver built on the same core |
 | `julia/core_setup.jl`, `julia/multiscaleModel_TF7_fast/` | core model machinery + module definitions (parameters, rate laws, reactions, linking) |
@@ -149,16 +223,16 @@ Julia jobs need the project in `julia/` (Julia 1.13.5):
 
 ## Previous results
 
-`tools/import_results.py` imports, with no re-running needed:
+`data/results/` is runtime storage and starts almost empty in a fresh clone;
+built-in published reproductions are materialized automatically on server
+startup. Optional local legacy archives can be imported with
+`tools/import_results.py` (override its external archive roots with the
+`BCELLAPP_IMPORT_BULK_*`, `BCELLAPP_IMPORT_SPATIAL_*` environment variables):
 
-- packaged bulk runs (`juliaModel_final/runs/NB*`, divCV 0 and 0.072,
+- packaged bulk runs (`~/juliaModel_final/runs/NB*`, divCV 0 and 0.072,
   mutation variants),
-- TF5 sheet runs on Julia 1.6.1/1.13.5 (checks) and the current
-  **screened** `juliaModel_latest_screened` sheet runs (divCV 0.072 and 0,
-  all 30 conditions),
-- every spatial run in `spatialBcellModel/outputs/` (portal runs,
-  treatment sweeps throughout/delayed, controls, tests) and the screened
-  reruns in `outputs_screened/`,
+- TF5 sheet runs on Julia 1.6.1/1.13.5 and screened sheet runs,
+- spatial runs from `~/spatialBcellModel/outputs*`,
 - runs submitted through this app (`job-<id>`).
 
 Each result gets a uniform `series.csv` (time, cell number, mean
@@ -192,12 +266,74 @@ Bulk jobs use continuous core callbacks (the sheet's semantics); spatial
 jobs use the spatial engine's default discrete-Rb callbacks (flat memory
 on Julia 1.13.5 — see the memory-leak notes in the project history).
 
-## Testing
+## Reproducibility status and known limitations
 
-- Importer run: 157 pre-existing results imported and served.
-- API smoke tests: results/series/frames/parameters/arrangements/jobs.
-- End-to-end web jobs: tiny spatial (30 founders, 6 h, preset template,
-  custom curves) and tiny bulk (12 founders, 24 h, CpG) jobs submitted via
-  `POST /api/jobs`, completing with progress/ETA reporting and imported
-  results.
-- Bulk driver standalone test: 12 founders, 24 h (see `julia/tools/run_bulk.jl`).
+The catalogue and its verification scope are documented in
+[data/published_results/README.md](data/published_results/README.md). The
+following boundaries are explicit for scientific interpretation:
+
+- **Solver settings are preserved for published reproductions.** The Julia
+  engine retains the historical tolerances, step sizes, founder RNG modes and
+  callback semantics needed to match the saved outputs. Known artifacts are
+  documented in the catalogue (for example a few Jayawant saved-reference cells
+  whose original adaptive solver stepped over the 20-min TLR pulse). Changes to
+  tolerances, `force_dtmin`, breakpoint stepping or parameter-combination rules
+  would change reproduced values and must be versioned rather than applied
+  silently.
+- **Determinism scope.** Legacy founder draws and pinned `founder_draws` match
+  the published seeds. Some stochastic/screening code paths (for example
+  spatial division/seed hashing and thread-local sampling) can depend on thread
+  count, Julia version or scheduling; spatial runs with custom models lacking
+  the cell-cycle/apoptosis species may fail or require TF7 module definitions.
+  Results record configuration/job metadata, but cross-thread spatial repeats
+  are not claimed to be bit-identical.
+- **Bulk vs spatial engines differ by design.** Bulk uses continuous core
+  callbacks and a pending-newborn integration loop; spatial uses its
+  step-quantized agent-based update and discrete-Rb callbacks. See "Divergences
+  from the upstream spatial engine copy" above.
+- **Model combination retains legacy duplicate-name behaviour.** Parameter
+  tables in published models include duplicated names and the combination
+  pipeline preserves them to maintain exact column ordering with saved
+  `founder_draws`; when editing models, check parameter/reaction context in the
+  diagram inspector.
+- **Reproduction-bundle generators** (`tools/build_norris_*.py`) require local
+  upstream reproduction archives (overridable environment roots plus
+  `NORRIS_RAW_TSV`); they are not needed to run or test the web application, and
+  their saved input archives are not bundled in git. Bundled reference bundles
+  carry their config/job specs with repo-relative model directories.
+- **Test coverage.** Automated tests cover catalogue/model contracts, cohort
+  mapping/statistics and path-validation regressions; the full Julia solver
+  requires Julia 1.13.5 and is validated separately using the documented manual
+  commands. CI checks Python (3.8 and 3.12), JavaScript syntax and shell
+  syntax.
+
+## Testing and continuous integration
+
+Run the same checks locally and in GitHub Actions (`.github/workflows/ci.yml`):
+
+```bash
+python3 -m py_compile server.py importer.py cohort.py cellcycle.py \
+  diagram_analysis.py model_graph.py notebook_analyses.py tools/*.py
+python3 -m unittest discover -s tests -q
+for f in app/static/*.js; do node --check "$f"; done
+bash -n tools/update_live.sh
+```
+
+The unit/regression tests cover the published-result catalog contracts
+(verified entries, multi-condition grouping, model manifests, portable bundle
+configs and reference data), cohort parsing/mutation-to-parameter
+mapping/survival statistics, tied-event concordance, path validation and OncoKB
+filter state. CI runs on pushes to `main` and pull requests.
+
+## License and provenance
+
+The application code and bundled model definitions are released under the GNU
+General Public License v3.0 (`LICENSE`), consistent with the upstream
+`SiFTW/multiscale-bcell` project from which the core multiscale model code is
+derived. Published model parameters, patient-cohort tables, and reference
+outputs are included for reproducibility with attribution to their papers and
+upstream repositories; see [NOTICE.md](NOTICE.md),
+`data/published_results/README.md` and `data/cohort/NOTICE.md`. OncoKB API
+keys are supplied by the user at request time and are never written to disk or
+included in logs/exports. Deployment trust boundaries are in
+[SECURITY.md](SECURITY.md).

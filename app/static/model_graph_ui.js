@@ -689,22 +689,34 @@
         } catch (e) { fallback(); }
       } else fallback();
     }
+    function cleanupGlobalDiagramListeners(onFs, onKey, onResize) {
+      document.removeEventListener('fullscreenchange', onFs);
+      document.removeEventListener('webkitfullscreenchange', onFs);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
+    }
     function onFullscreenChange() {
-      const shell = el('.sbgn-shell'); if (!shell) return;
-      const nativeFs = document.fullscreenElement || document.webkitFullscreenElement;
+      const shell = el('.sbgn-shell');
+      if (!shell || !shell.isConnected) { cleanupGlobalDiagramListeners(onFullscreenChange, onFsKey, onDiagramResize); return; }
       const on = document.fullscreenElement === shell || document.webkitFullscreenElement === shell;
       if (on) { state._fsFallback = false; setFullscreenUi(true); }
       else if (state._fsFallback) setTimeout(() => syncCanvasSize(), 60);
       else setFullscreenUi(false);
     }
+    function onFsKey(e) {
+      if (e.key !== 'Escape') return;
+      const shell = el('.sbgn-shell');
+      if (!shell || !shell.isConnected) { cleanupGlobalDiagramListeners(onFullscreenChange, onFsKey, onDiagramResize); return; }
+      if (shell.classList.contains('is-fullscreen') && !(document.fullscreenElement || document.webkitFullscreenElement)) { state._fsFallback = false; setFullscreenUi(false); }
+    }
+    function onDiagramResize() {
+      if (!canvasEl.isConnected) { cleanupGlobalDiagramListeners(onFullscreenChange, onFsKey, onDiagramResize); return; }
+      syncCanvasSize();
+    }
     el('#sbgnFullscreenBtn').addEventListener('click', toggleFullscreen);
     document.addEventListener('fullscreenchange', onFullscreenChange);
     document.addEventListener('webkitfullscreenchange', onFullscreenChange);
-    document.addEventListener('keydown', e => {
-      if (e.key !== 'Escape') return;
-      const shell = el('.sbgn-shell');
-      if (shell && shell.classList.contains('is-fullscreen') && !(document.fullscreenElement || document.webkitFullscreenElement)) { state._fsFallback = false; setFullscreenUi(false); }
-    });
+    document.addEventListener('keydown', onFsKey);
     // Details panel show/hide toggle
     function setInspectorOpen(open) {
       state.inspectorOpen = !!open;
@@ -729,10 +741,13 @@
       }
     }
     if (window.ResizeObserver) {
-      const ro = new ResizeObserver(() => syncCanvasSize());
+      const ro = new ResizeObserver(() => {
+        if (!canvasEl.isConnected) { ro.disconnect(); return; }
+        syncCanvasSize();
+      });
       ro.observe(canvasEl);
     }
-    window.addEventListener('resize', () => syncCanvasSize());
+    window.addEventListener('resize', onDiagramResize);
 
     function isMapControlTarget(t) { return !!(t && t.closest && t.closest('.sbgn-map-controls')); }
     canvasEl.addEventListener('wheel', e => {
@@ -1711,7 +1726,7 @@
             (canChoose ? '<label class="field" style="max-width:180px;margin:4px 0"><span class="lbl">Error region</span><select id="sbgnSpeciesErrMode"><option value="replicate">Replicates</option><option value="cell">Cells</option></select></label>' : '') +
             '<label class="field" style="max-width:200px;margin:4px 0"><span class="lbl">Values</span><select id="sbgnSpeciesValueMode"><option value="absolute">Absolute values</option><option value="fold">Fold change from t=0</option></select></label>' +
             '</div>' +
-            '<canvas id="sbgnRunSpeciesCanvas" style="width:100%;height:220px" class="main-chart"></canvas>' +
+            '<canvas id="sbgnRunSpeciesCanvas" style="width:100%;height:220px" class="main-chart" role="img" aria-label="Species concentration time course"></canvas>' +
             '<p class="muted sbgn-plot-note">' + xesc((foldMode && !view.ok ? 'Fold change unavailable (baseline at t=0 is zero). ' : '') + (res.note || '')) + '</p>';
           const sel = $('#sbgnSpeciesErrMode', wrap);
           if (sel) { sel.value = errMode; sel.addEventListener('change', () => { errMode = sel.value === 'cell' ? 'cell' : 'replicate'; renderSpeciesPlot(); }); }
@@ -1774,7 +1789,7 @@
         }
         const peakTxt = res.peak ? ('Peak |flux| = ' + fmt(res.peak.value) + ' at t = ' + fmt(res.peak.time) + ' h') : '';
         wrap.innerHTML = roleLine + exprHtml +
-          '<canvas id="sbgnFluxCanvas" style="width:100%;height:220px" class="main-chart"></canvas>' +
+          '<canvas id="sbgnFluxCanvas" style="width:100%;height:220px" class="main-chart" role="img" aria-label="Reaction flux time course"></canvas>' +
           '<p class="muted sbgn-plot-note">' + xesc(res.method || '') + (peakTxt ? ' · ' + xesc(peakTxt) : '') + '</p>';
         const canvas = $('#sbgnFluxCanvas', wrap);
         if (canvas && typeof drawChart === 'function') {

@@ -2098,8 +2098,9 @@
             }
           } else if (fmt === 'svg') {
             if (typeof chartToSVG === 'function') {
-              const svg = chartToSVG(entry.seriesArr, Object.assign({}, entry.opts, { width: 1000, height: 340 }));
-              downloadBlob(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), base + '.svg');
+              // chartToSVG returns a Blob; pass it straight through (do not wrap in new Blob([blob])).
+              const svgBlob = chartToSVG(entry.seriesArr, Object.assign({}, entry.opts, { width: 1000, height: 340 }));
+              downloadBlob(svgBlob, base + '.svg');
             }
           }
         } catch (err) {

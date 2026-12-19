@@ -200,7 +200,9 @@ def _manifest_copy(manifest):
 
 def _resolve_manifest_and_base(manifest, base_dir=None):
     if isinstance(manifest, str):
-        mid = manifest
+        mid = str(manifest)
+        if mid != PREDEFINED_MODEL_ID and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,120}", mid):
+            raise ValueError("invalid model id: %r" % (mid,))
         if mid == PREDEFINED_MODEL_ID:
             manifest = {
                 "id": PREDEFINED_MODEL_ID,
@@ -224,7 +226,10 @@ def _resolve_manifest_and_base(manifest, base_dir=None):
     elif predef:
         base = PREDEFINED_BASE_DIR
     else:
-        base = os.path.join(MODELS_DIR, str(man.get("id", "")))
+        mid = str(man.get("id", ""))
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,120}", mid):
+            raise ValueError("invalid model id in manifest: %r" % (mid,))
+        base = os.path.join(MODELS_DIR, mid)
     # Be forgiving if caller passed a parent directory containing moduleDefinitionFiles.
     if not os.path.isdir(base) and os.path.isdir(os.path.join(base, "moduleDefinitionFiles")):
         base = os.path.join(base, "moduleDefinitionFiles")

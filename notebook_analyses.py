@@ -1521,11 +1521,8 @@ generate_julia_analysis_cells = generate_julia_analysis_notebook_code
 # Self-test
 # ---------------------------------------------------------------------------
 
-_TEST_NOTEBOOKS = [
-    "/tmp/opencode/uploads/e81f804d-1bb1-45e7-9f8c-4d957feb11d5/runMM_auto_sm-2023 (1).ipynb",
-    "/tmp/opencode/uploads/dd3ba18c-1423-415f-a53c-ff752463d307/with Graphs FINAL - GR Validation (1).ipynb",
-    "/home/simon/juliaModel_latest/runMM_auto_sm-2023-withRas-cellcountgraphs_TF5_100cells_overexpression.ipynb",
-]
+# Optional developer self-test notebooks (path list separated by os.pathsep).
+_TEST_NOTEBOOKS = [p for p in os.environ.get("BCELLAPP_NOTEBOOK_TEST_PATHS", "").split(os.pathsep) if p]
 
 
 if __name__ == "__main__":
@@ -1533,7 +1530,8 @@ if __name__ == "__main__":
         if not os.path.isfile(path):
             print("MISSING:", path)
             continue
-        text = open(path, encoding="utf-8", errors="replace").read()
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
         specs = detect_sheet_analyses(text)
         print("=" * 78)
         print(os.path.basename(path))

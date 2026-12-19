@@ -1,5 +1,7 @@
 # UX Plan — Multiscale Modelling Tool
 
+> **Historical implementation plan.** This document records an earlier design/roadmap and is not current feature documentation; see `README.md` and the in-app Help centre for current behaviour.
+
 Companion stylesheet: `app/static/overnight.css` (additive, loaded **after** `style.css`; no external dependencies). This plan covers the four upcoming feature groups without changing existing functionality or URLs.
 
 ---

@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 import pandas as pd
 
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REPRO_ROOT = os.environ.get('NORRIS_REPRO_ROOT', '/home/simon/norris_repro')
+REPRO_ROOT = os.environ.get('NORRIS_REPRO_ROOT', os.path.expanduser('~/norris_repro'))
 REPRO_RES = os.path.join(REPRO_ROOT, 'results')
 OUT_DIR = os.path.join(APP_ROOT, 'data', 'cohort', 'reproduced_datasets')
 
@@ -43,7 +43,8 @@ def infer_type(gene, alt, source_type=None):
 
 
 def build_events_c1(ids):
-    raw = pd.read_csv('/home/simon/mutationalData/cobinedOutput2.tsv', sep='\t').dropna(subset=['PATIENT','GENE','ALTERATION','TYPE'])
+    raw_path = os.environ.get('NORRIS_RAW_TSV', os.path.expanduser('~/mutationalData/cobinedOutput2.tsv'))
+    raw = pd.read_csv(raw_path, sep='\t').dropna(subset=['PATIENT','GENE','ALTERATION','TYPE'])
     m = pd.read_csv(os.path.join(REPRO_ROOT, 'data', 'Figure3__muts2ParamsNEW.csv'))
     m = m[m.PARAMETER.astype(str) != '0']
     mp = defaultdict(list)

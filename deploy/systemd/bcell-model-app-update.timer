@@ -1,0 +1,12 @@
+[Unit]
+Description=Poll GitHub main and update the live Multiscale Modelling Tool
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=60s
+AccuracySec=15s
+Persistent=true
+Unit=bcell-model-app-update.service
+
+[Install]
+WantedBy=timers.target

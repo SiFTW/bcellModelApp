@@ -1,0 +1,10 @@
+[Unit]
+Description=Fast-forward update live Multiscale Modelling Tool from GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/bcellModelApp
+EnvironmentFile=-%h/.config/bcell-model-app.env
+ExecStart=%h/bcellModelApp/tools/update_live.sh

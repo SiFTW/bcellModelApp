@@ -11,6 +11,27 @@ if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 import server  # noqa: E402
 
+_TEST_ROOT = None
+_ORIG_RUNTIME_DIRS = {}
+
+
+def setUpModule():
+    """Keep all test materialization inside a temporary runtime data root."""
+    global _TEST_ROOT
+    _TEST_ROOT = tempfile.mkdtemp(prefix="bcell-published-tests-")
+    for name, sub in (("RESULTS_DIR", "results"), ("JOBS_DIR", "jobs"), ("MODELS_DIR", "models")):
+        _ORIG_RUNTIME_DIRS[name] = getattr(server, name)
+        d = os.path.join(_TEST_ROOT, sub)
+        os.makedirs(d, exist_ok=True)
+        setattr(server, name, d)
+
+
+def tearDownModule():
+    for name, old in _ORIG_RUNTIME_DIRS.items():
+        setattr(server, name, old)
+    if _TEST_ROOT:
+        shutil.rmtree(_TEST_ROOT, ignore_errors=True)
+
 
 class PublishedResultsCatalogTests(unittest.TestCase):
     def test_catalog_groups_verified_norris_results(self):
@@ -323,6 +344,25 @@ class PublishedResultsCatalogTests(unittest.TestCase):
         for mod in man["modules"] + [man["linking"]]:
             for fn in ("reactions.csv", "parameters.csv", "rateLaws.csv"):
                 self.assertTrue(os.path.isfile(os.path.join(APP_ROOT, "data", "published_models", "norris-legacy-multiscale", mod, fn)))
+
+    def test_builtin_bundle_configs_are_portable_and_match_job_specs(self):
+        import gzip as _gzip
+        keys = ("n_founders", "divCV", "duration_h", "seed", "screen", "step_min",
+                "pre_sim_time_min", "rng_mode", "param_draw_mode", "zero_myd88")
+        base = os.path.join(APP_ROOT, "data", "published_results", "reproduced")
+        for fn in ("jayawant-2023-fig5.json.gz", "vareli-2025-fig7d.json.gz", "vareli-2025-fig6ab.json.gz"):
+            with _gzip.open(os.path.join(base, fn), "rt", encoding="utf-8") as f:
+                bundle = json.load(f)
+            for cond in bundle["conditions"]:
+                files = cond["files"]
+                raw_cfg = files["config.json"]
+                self.assertNotIn("/home/", raw_cfg, cond["slug"])
+                cfg = json.loads(raw_cfg)
+                spec = json.loads(files["job_spec.json"])
+                self.assertEqual(cfg.get("model_modules_dir"), "data/published_models/" + spec["model_id"])
+                for key in keys:
+                    if key in spec:
+                        self.assertEqual(cfg.get(key), spec[key], (cond["slug"], key))
 
     def test_existing_exact_result_detection_prefers_builtin_and_matches_rerun(self):
         tmp = tempfile.mkdtemp(prefix="published-results-test-")

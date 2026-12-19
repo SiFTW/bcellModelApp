@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Regenerate the Plotly cell-count pages (served on port 8025 from
-/home/simon/juliaModel_latest/figs_plotly/) from the screened sheet runs in
-/home/simon/juliaModel_latest_screened/. Supervisor order: divCV=0.072 first,
-then divCV=0 (assign by run-dir mtime order)."""
+"""Optional helper: regenerate static Plotly cell-count HTML pages from legacy
+screened sheet runs. Set BCELLAPP_PLOTLY_SRC (run directories) and
+BCELLAPP_PLOTLY_DST (output directory). Order: divCV=0.072 then divCV=0
+(assign by run-dir mtime order). Requires pandas and plotly."""
 import glob
 import os
 
 import pandas as pd
 import plotly.graph_objects as go
 
-SRC = "/home/simon/juliaModel_latest_screened"
-DST = "/home/simon/juliaModel_latest/figs_plotly"
+SRC = os.environ.get("BCELLAPP_PLOTLY_SRC", "")
+DST = os.environ.get("BCELLAPP_PLOTLY_DST", "")
+if not SRC or not DST:
+    raise SystemExit("Set BCELLAPP_PLOTLY_SRC and BCELLAPP_PLOTLY_DST to run this optional helper.")
 
 
 def load_run(run_dir):

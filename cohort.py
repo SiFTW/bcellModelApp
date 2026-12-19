@@ -85,10 +85,20 @@ def _clean_json_value(v):
 
 
 def _json_dump(path, obj):
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(_clean_json_value(obj), f, indent=1, allow_nan=False)
-    os.replace(tmp, path)
+    """Atomically write JSON via a unique temp file in the destination directory."""
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(_clean_json_value(obj), f, indent=1, allow_nan=False)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _json_load(path, default=None):
@@ -1486,8 +1496,22 @@ def _oncokb_cache_path(dsid):
     return os.path.join(dataset_dir(dsid), "oncokb_cache.json")
 
 
+class _SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only when scheme and host stay the same (never leak Authorization)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old = urllib.parse.urlsplit(req.full_url)
+        new = urllib.parse.urlsplit(newurl)
+        if (old.scheme, old.netloc.lower()) != (new.scheme, new.netloc.lower()):
+            raise RuntimeError("OncoKB redirect to a different origin was blocked")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _oncokb_fetch(gene, alteration, api_key, base_url=None):
     base = (base_url or ONCOKB_BASE).rstrip("/")
+    parsed = urllib.parse.urlsplit(base)
+    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+        raise RuntimeError("invalid OncoKB API base URL")
     qs = urllib.parse.urlencode({
         "hugoSymbol": gene,
         "alteration": alteration,
@@ -1499,8 +1523,9 @@ def _oncokb_fetch(gene, alteration, api_key, base_url=None):
         "Accept": "application/json",
         "User-Agent": "bcellModelApp-cohort/1.0",
     })
+    opener = urllib.request.build_opener(_SameOriginRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with opener.open(req, timeout=20) as resp:
             raw = resp.read()
         data = json.loads(raw.decode("utf-8", errors="replace") or "{}")
         if not isinstance(data, dict):
@@ -1617,7 +1642,10 @@ def annotate_oncokb(dsid, api_key, scope="mapped", apply_filter=True, base_url=N
                 rec["oncokb_keep"] = False
         elif rec.get("variant_id") in target_ids:
             rec["oncokb_keep"] = False
-        # non-target variants (CNA/SV/genes outside mapped scope) are kept if filter applied
+        else:
+            # Non-target variants (CNA/SV/genes outside mapped scope) are not
+            # filtered; clear any stale keep=False from an earlier wider scope.
+            rec["oncokb_keep"] = True
     # if filter is disabled, mark all keep true conceptually; active flag drives exclusion
     total_targets = len(target_ids)
     annotated = sum(1 for _g, _a, rec in targets if isinstance(rec.get("oncokb"), dict))
@@ -2694,20 +2722,22 @@ def _c_index(times, events, risk_scores):
                     conc += 1.0
                 elif risk_scores[j] == risk_scores[i]:
                     conc += 0.5
-            elif ti == tj and ei == 1 and ej == 1:
-                comparable += 1.0
-                if risk_scores[i] > risk_scores[j]:
-                    conc += 1.0
-                elif risk_scores[i] < risk_scores[j]:
-                    conc += 0.0
-                else:
-                    conc += 0.5
+            elif ti == tj:
+                # At tied times an event precedes censoring; tied events or tied
+                # censorings are not comparable (Harrell convention, order-invariant).
+                if ei == 1 and ej == 0:
+                    comparable += 1.0
+                    if risk_scores[i] > risk_scores[j]:
+                        conc += 1.0
+                    elif risk_scores[i] == risk_scores[j]:
+                        conc += 0.5
+                elif ej == 1 and ei == 0:
+                    comparable += 1.0
+                    if risk_scores[j] > risk_scores[i]:
+                        conc += 1.0
+                    elif risk_scores[j] == risk_scores[i]:
+                        conc += 0.5
     return (conc / comparable) if comparable > 0 else None
-
-
-def _prepare_survival(ds_or_patients, metric_id):
-    """Extract (pid, time, event, survival_map) from patients list or cohort payload."""
-    pass
 
 
 def cohort_analysis(slug, body=None):
