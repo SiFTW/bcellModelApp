@@ -1391,6 +1391,7 @@ class Handler(BaseHTTPRequestHandler):
                                     ent["replicates"] = _meta_replicates(ent)
                                     ent.setdefault("single_replicate", ent["replicates"] == 1)
                                     ent.setdefault("run_type", ent.get("kind", ""))
+                                    _apply_result_model_capabilities(ent, ent.get("model_id") or "tf7-combined")
                             _attach_result_disk(entries)
                         return self._json(entries)
                     except Exception:
@@ -5207,16 +5208,16 @@ def load_published_results_catalog():
         return copy.deepcopy(data)
 
 
-def _enrich_result_model_capabilities(slug, meta):
-    """Attach model module capabilities to a result metadata payload."""
-    if not isinstance(meta, dict):
-        return
-    spec = None
-    try:
-        spec, _jid = _load_job_spec(slug)
-    except Exception:
-        spec = None
-    mid = str((spec or {}).get("model_id") or meta.get("model_id") or "tf7-combined")
+_MODEL_CAPABILITY_CACHE = {}
+_MODEL_CAPABILITY_LOCK = threading.Lock()
+
+
+def _model_capabilities(model_id):
+    mid = str(model_id or "tf7-combined")
+    with _MODEL_CAPABILITY_LOCK:
+        cached = _MODEL_CAPABILITY_CACHE.get(mid)
+    if cached is not None:
+        return cached
     modules = []
     try:
         man = get_model(mid) if mid else None
@@ -5232,10 +5233,34 @@ def _enrich_result_model_capabilities(slug, meta):
         # Unknown/legacy result without a model manifest: keep existing behaviour/features visible.
         has_cc = True
         has_apop = True
+    out = (modules, bool(has_cc), bool(has_apop))
+    with _MODEL_CAPABILITY_LOCK:
+        _MODEL_CAPABILITY_CACHE[mid] = out
+    return out
+
+
+def _apply_result_model_capabilities(meta, model_id):
+    if not isinstance(meta, dict):
+        return
+    mid = str(model_id or "tf7-combined")
+    modules, has_cc, has_apop = _model_capabilities(mid)
     meta["model_id"] = mid
     meta["model_modules"] = modules
     meta["has_cellcycle"] = bool(has_cc)
     meta["has_apoptosis"] = bool(has_apop)
+
+
+def _enrich_result_model_capabilities(slug, meta):
+    """Attach model module capabilities to a result metadata payload."""
+    if not isinstance(meta, dict):
+        return
+    spec = None
+    try:
+        spec, _jid = _load_job_spec(slug)
+    except Exception:
+        spec = None
+    mid = str((spec or {}).get("model_id") or meta.get("model_id") or "tf7-combined")
+    _apply_result_model_capabilities(meta, mid)
 
 
 def _published_result_meta(slug):

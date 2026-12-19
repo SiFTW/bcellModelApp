@@ -517,6 +517,26 @@ function seriesDisplayBase(varName) {
   s = s.replace(/^rep_sd_mean_/, '').replace(/^rep_sd_/, '').replace(/^mean_/, '').replace(/^sd_/, '');
   return s;
 }
+function defaultSeriesVariable(vars) {
+  const list = Array.isArray(vars) ? vars.map(String) : [];
+  const has = v => list.indexOf(v) !== -1;
+  if (has('n_tumour')) return 'n_tumour';
+  for (const cand of ['mean_RelAnp50n', 'RelAnp50n', 'mean_RelAnp50', 'RelAnp50']) {
+    if (has(cand)) return cand;
+  }
+  return list.length ? list[0] : '';
+}
+function compareSeriesVarAllowed(meta, raw) {
+  const m = meta || {};
+  const hasCC = (m.has_cellcycle === undefined || m.has_cellcycle === null) ? true : !!m.has_cellcycle;
+  const hasApop = (m.has_apoptosis === undefined || m.has_apoptosis === null) ? true : !!m.has_apoptosis;
+  const s = String(raw === null || raw === undefined ? '' : raw);
+  const base = seriesDisplayBase(s);
+  if (!hasCC && (s === 'n_genmax' || base === 'n_genmax' || s === 'births' || base === 'births')) return false;
+  if (!hasApop && (s === 'deaths_mito' || base === 'deaths_mito' || s === 'deaths_other' || base === 'deaths_other')) return false;
+  if (!hasCC && !hasApop && (s === 'n_tumour' || base === 'n_tumour')) return false;
+  return true;
+}
 function seriesFriendlyLabel(varName, hasSd) {
   const s = String(varName === null || varName === undefined ? '' : varName);
   const m = /^mean_(.+)$/.exec(s);
@@ -5904,8 +5924,8 @@ async function renderRun(app, slug) {
     const hasSdForVar = v => !!(sdColumnFor(v, columns) || repSdColumnFor(v, columns));
     const varFriendly = v => seriesFriendlyLabel(v, hasSdForVar(v));
     if (varOptionsEl) varOptionsEl.innerHTML = vars.map(v => '<option value="' + esc(varFriendly(v)) + '"></option>').join('');
-    if (vars.indexOf('n_tumour') !== -1) sel.value = varFriendly('n_tumour');
-    else if (vars.length) sel.value = varFriendly(vars[0]);
+    const defaultVar = defaultSeriesVariable(vars);
+    if (defaultVar) sel.value = varFriendly(defaultVar);
     const timeIdx = columns.indexOf('time_h') !== -1 ? columns.indexOf('time_h') : 0;
     runExportState = { columns, rows, timeIdx, replicates: runReplicates, vars };
     const errWrap = $('#runErrWrap');
@@ -8252,7 +8272,7 @@ async function renderCompare(app, query) {
     if (r) return r;
     const fallback = text.trim() || urlVar || '';
     if (fallback && !/^(rep_sd_|sd_)/.test(fallback)) return fallback;
-    return 'n_tumour';
+    return defaultSeriesVariable(cmpVarVars) || 'mean_RelAnp50n';
   }
   function syncCmpVarInput(canonical) {
     if (!varSel) return;
@@ -8402,7 +8422,12 @@ async function renderCompare(app, query) {
     rebuildMatchList(new Set(set.slugs));
   }
   function rebuildVarOptions(preferred, preserveIfMissing) {
-    let pref = preferred || cmpCurrentVar() || urlVar || 'n_tumour';
+    let pref = preferred || '';
+    if (!pref && varSel) {
+      const curText = String(varSel.value || '').trim();
+      if (curText) pref = resolveSeriesVarName(curText, cmpVarVars, null) || curText;
+    }
+    if (!pref) pref = urlVar || '';
     const union = [];
     const pushVar = v => {
       const value = String(v === null || v === undefined ? '' : v);
@@ -8411,7 +8436,11 @@ async function renderCompare(app, query) {
     if (activeSlugs.length) {
       activeSlugs.forEach(slug => {
         const meta = resultsBySlug.get(slug);
-        if (meta && Array.isArray(meta.series_vars)) meta.series_vars.forEach(pushVar);
+        if (meta && Array.isArray(meta.series_vars)) {
+          meta.series_vars.forEach(v => {
+            if (compareSeriesVarAllowed(meta, v)) pushVar(v);
+          });
+        }
       });
     }
     if (union.indexOf('n_tumour') !== -1) {
@@ -8431,17 +8460,15 @@ async function renderCompare(app, query) {
     if (activeSlugs.length) {
       const metas = activeSlugs.map(slug => resultsBySlug.get(slug)).filter(Boolean);
       if (metas.length) {
-        common = union.filter(v => metas.every(m => Array.isArray(m.series_vars) && m.series_vars.map(String).indexOf(v) !== -1));
+        common = union.filter(v => metas.every(m => Array.isArray(m.series_vars) && m.series_vars.map(String).indexOf(v) !== -1 && compareSeriesVarAllowed(m, v)));
       }
     }
     let chosen = '';
     if (pref && union.indexOf(pref) !== -1) chosen = pref;
-    else if (preserveIfMissing && pref) { pushVar(pref); chosen = pref; }
-    else if (common.indexOf('n_tumour') !== -1) chosen = 'n_tumour';
-    else if (common.length) chosen = common[0];
-    else if (union.indexOf('n_tumour') !== -1) chosen = 'n_tumour';
-    else if (union.length) chosen = union[0];
-    else chosen = pref || 'n_tumour';
+    else if (preserveIfMissing && pref && pref !== 'n_tumour') { pushVar(pref); chosen = pref; }
+    else if (common.length) chosen = defaultSeriesVariable(common) || common[0];
+    else if (union.length) chosen = defaultSeriesVariable(union) || union[0];
+    else chosen = pref || 'mean_RelAnp50n';
     if (union.indexOf(chosen) === -1) union.push(chosen);
     if (!union.length) union.push(chosen);
     cmpVarVars = union.slice();
@@ -8611,7 +8638,7 @@ async function renderCompare(app, query) {
       return;
     }
     if (opts.resetHidden) hiddenSlugs.clear();
-    const v = cmpCurrentVar() || 'n_tumour';
+    const v = cmpCurrentVar() || defaultSeriesVariable(cmpVarVars) || 'mean_RelAnp50n';
     const cacheKey = activeSlugs.slice().sort().join(',') + '|' + v;
     const seq = ++fetchSeq;
     setStatus(statusEl, 'Loading ' + seriesFriendlyLabel(v, cmpVarHasSd(v)) + ' for ' + activeSlugs.length + ' runs…', 'info');
