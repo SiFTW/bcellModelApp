@@ -1,0 +1,456 @@
+"""Unit tests for the isolated Julia sandbox archive, spawner and client."""
+import base64
+import io
+import json
+import os
+import shutil
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if APP_ROOT not in sys.path:
+    sys.path.insert(0, APP_ROOT)
+
+from sandbox import common  # noqa: E402
+import server  # noqa: E402
+from sandbox import spawner  # noqa: E402
+from sandbox.client import SandboxClient, SandboxError, SandboxProcess  # noqa: E402
+
+
+def _tar_with(entries):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for name, data, kind in entries:
+            ti = tarfile.TarInfo(name)
+            if kind == "file":
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
+            elif kind == "dir":
+                ti.type = tarfile.DIRTYPE
+                tf.addfile(ti)
+            elif kind == "symlink":
+                ti.type = tarfile.SYMTYPE
+                ti.linkname = data
+                tf.addfile(ti)
+    return buf.getvalue()
+
+
+class ArchiveTests(unittest.TestCase):
+    def test_input_roundtrip_and_validation(self):
+        files = {"bulk_config.json": b'{"seed":123}', "moduleDefinitionFiles/BCR/reactions.csv": b"a,b\n"}
+        raw = common.build_input_archive(files)
+        parsed = common.validate_input_archive(raw)
+        self.assertEqual(parsed, files)
+        self.assertEqual(len(common.build_input_archive({"a": b"x"})), 10240)
+
+    def test_input_rejects_traversal_and_links(self):
+        bad = _tar_with([("../evil", b"x", "file")])
+        with self.assertRaises(ValueError):
+            common.validate_input_archive(bad)
+        bad2 = _tar_with([("link", "/etc/passwd", "symlink")])
+        with self.assertRaises(ValueError):
+            common.validate_input_archive(bad2)
+        bad3 = _tar_with([("/abs", b"x", "file")])
+        with self.assertRaises(ValueError):
+            common.validate_input_archive(bad3)
+
+    def test_output_sanitize_and_extract(self):
+        raw = _tar_with([
+            ("output/", b"", "dir"),
+            ("output/series.csv", b"time,value\n0,1\n", "file"),
+            ("output/run/a.txt", b"hello", "file"),
+        ])
+        clean = common.sanitize_output_tar(raw)
+        with tarfile.open(fileobj=io.BytesIO(clean), mode="r:*") as tf:
+            names = sorted(tf.getnames())
+        self.assertEqual(names, ["run", "run/a.txt", "series.csv"])
+        tmp = tempfile.mkdtemp(prefix="sandbox-extract-")
+        try:
+            common.extract_tar_bytes(clean, tmp)
+            with open(os.path.join(tmp, "series.csv"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), "time,value\n0,1\n")
+            with open(os.path.join(tmp, "run", "a.txt"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), "hello")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_output_rejects_links(self):
+        raw = _tar_with([("output/link", "/etc/passwd", "symlink")])
+        with self.assertRaises(ValueError):
+            common.sanitize_output_tar(raw)
+
+    def test_docker_log_demux(self):
+        def frame(stream, data):
+            return bytes([stream, 0, 0, 0]) + len(data).to_bytes(4, "big") + data
+        raw = frame(1, b"hello ") + frame(2, b"world\n")
+        self.assertEqual(spawner.demux_docker_logs(raw), "hello world\n")
+        self.assertEqual(spawner.demux_docker_logs(b"plain text"), "plain text")
+
+
+class FakeDocker:
+    def __init__(self):
+        self.bodies = {}
+        self.created = []
+        self.started = []
+        self.helpers = set()
+        self.inputs = {}
+        self.removed = []
+        self.logs_data = ""
+        self.state = "running"
+        self.exit_code = 0
+        self.archive_raw = _tar_with([
+            ("output/", b"", "dir"),
+            ("output/series.csv", b"a,b\n1,2\n", "file"),
+        ])
+        self._next = 0
+
+    def image_exists(self, image):
+        return True
+
+    def request_json(self, method, path, obj=None, timeout=30, body=None):
+        if method == "POST" and path.startswith("/containers/create"):
+            self._next += 1
+            cid = "cid%d" % self._next
+            self.created.append((cid, obj, path))
+            if isinstance(obj, dict) and obj.get("Cmd") == ["chmod", "1777", "/work"]:
+                self.helpers.add(cid)
+            return {"Id": cid}
+        if method == "POST" and path.endswith("/start"):
+            cid = path.split("/")[2]
+            self.started.append(cid)
+            return {}
+        if method == "POST" and "/cancel" in path:
+            return {}
+        if method == "GET" and path.startswith("/containers/json"):
+            return []
+        if method == "GET" and path.startswith("/images/"):
+            return {}
+        return {}
+
+    def put_archive(self, container_id, path, data, timeout=60):
+        self.inputs.setdefault(container_id, []).append((path, data))
+        return {}
+
+    def archive_to_bytes(self, container_id, path, max_bytes, timeout=60):
+        if path == "/work/output":
+            return self.archive_raw
+        return None
+
+    def logs(self, container_id, max_bytes=2 * 1024 * 1024):
+        return self.logs_data
+
+    def inspect(self, container_id):
+        if container_id in self.helpers:
+            return {"State": {"Running": False, "ExitCode": 0}}
+        if self.state == "running":
+            return {"State": {"Running": True, "ExitCode": 0}}
+        return {"State": {"Running": False, "ExitCode": self.exit_code, "OOMKilled": False}}
+
+    def kill(self, container_id, signal="SIGKILL"):
+        self.state = "exited"
+        self.exit_code = 137
+
+    def remove(self, container_id):
+        self.removed.append(container_id)
+
+    def list_managed(self):
+        return []
+
+    def create_volume(self, name, labels=None):
+        self.volumes = getattr(self, "volumes", [])
+        self.volumes.append(name)
+        return {"Name": name}
+
+    def remove_volume(self, name):
+        self.volumes = [v for v in getattr(self, "volumes", []) if v != name]
+
+    def list_managed_volumes(self):
+        return []
+
+    def disk_usage_kb(self, container_id, timeout=8):
+        return 0
+
+
+class SpawnerTests(unittest.TestCase):
+    def _manager(self):
+        cfg = spawner.SpawnerConfig()
+        cfg.token = "test-token"
+        cfg.image = "test-image"
+        cfg.max_jobs = 2
+        cfg.max_timeout_s = 600
+        cfg.max_mem_mb = 2048
+        cfg.max_work_mb = 1024
+        cfg.max_output_mb = 16
+        cfg.retain_s = 60
+        cfg.cleanup_interval_s = 3600
+        fake = FakeDocker()
+        return spawner.JobManager(cfg, fake), fake, cfg
+
+    def test_submit_create_body_is_hardened_and_limits(self):
+        mgr, fake, cfg = self._manager()
+        try:
+            files = common.build_input_archive({"bulk_config.json": b"{}"})
+            jid = mgr.submit({
+                "kind": "bulk",
+                "files_tar_b64": base64.b64encode(files).decode(),
+                "env": {"BCELL_MODEL_MODULES": "BCR,TLR", "PATH": "/evil", "BCELLAPP_SANDBOX_TOKEN": "x"},
+                "timeout_s": 60, "mem_limit_mb": 512, "cpus": 2,
+                "pids_limit": 128, "work_mb": 512, "output_limit_mb": 8,
+            })
+            self.assertTrue(jid)
+            job_created = [c for c in fake.created if c[1].get("Cmd") == ["/opt/bcell/bin/run-job"]]
+            helper_created = [c for c in fake.created if c[1].get("Cmd") == ["chmod", "1777", "/work"]]
+            self.assertEqual(len(job_created), 1)
+            self.assertEqual(len(helper_created), 1)
+            job_cid, body, _ = job_created[0]
+            hc = body["HostConfig"]
+            self.assertEqual(hc["NetworkMode"], "none")
+            self.assertTrue(hc["ReadonlyRootfs"])
+            self.assertFalse(hc["Privileged"])
+            self.assertEqual(hc["CapDrop"], ["ALL"])
+            self.assertIn("no-new-privileges:true", hc["SecurityOpt"])
+            self.assertEqual(hc["PidsLimit"], 128)
+            self.assertEqual(hc["Memory"], 512 * 1024 * 1024)
+            self.assertEqual(hc["NanoCpus"], 2_000_000_000)
+            self.assertNotIn("Binds", hc)
+            self.assertEqual(len(hc["Mounts"]), 1)
+            self.assertEqual(hc["Mounts"][0]["Type"], "volume")
+            self.assertEqual(hc["Mounts"][0]["Target"], "/work")
+            self.assertEqual(hc["Mounts"][0]["Source"], "bcell-vol-" + jid)
+            self.assertEqual(body["User"], "10001:10001")
+            self.assertEqual(body["Cmd"], ["/opt/bcell/bin/run-job"])
+            self.assertNotIn("/work", hc["Tmpfs"])
+            self.assertIn("/tmp", hc["Tmpfs"])
+            env = body["Env"]
+            self.assertIn("BCELL_MODEL_MODULES=BCR,TLR", env)
+            self.assertIn("BCELL_JOB_KIND=bulk", env)
+            self.assertFalse(any(e.startswith("PATH=/evil") for e in env))
+            self.assertFalse(any(e.startswith("BCELLAPP_SANDBOX_TOKEN") for e in env))
+            # Inputs + readiness marker were copied in (not bind-mounted) to the job container.
+            self.assertIn(job_cid, fake.started)
+            self.assertEqual(len(fake.inputs[job_cid]), 2)
+            self.assertEqual(fake.volumes, ["bcell-vol-" + jid])
+        finally:
+            mgr.shutdown()
+
+    def test_status_logs_and_archive_flow(self):
+        mgr, fake, _ = self._manager()
+        try:
+            files = common.build_input_archive({"bulk_config.json": b"{}"})
+            jid = mgr.submit({"kind": "bulk", "files_tar_b64": base64.b64encode(files).decode()})
+            fake.logs_data = "running step 1/2"
+            st = mgr.status(jid)
+            self.assertEqual(st["status"], "running")
+            self.assertIn("step 1/2", st["log"])
+            fake.state = "exited"
+            fake.exit_code = 0
+            fake.logs_data = "done"
+            st = mgr.status(jid)
+            self.assertEqual(st["status"], "done")
+            self.assertEqual(st["exit_code"], 0)
+            code, archive, err = mgr.get_archive(jid)
+            self.assertEqual(code, 200, err)
+            self.assertIsNotNone(archive)
+            self.assertEqual(mgr.get_archive(jid)[0], 410)
+            job_cid = [c[0] for c in fake.created if c[1].get("Cmd") == ["/opt/bcell/bin/run-job"]][0]
+            self.assertIn(job_cid, fake.removed)
+        finally:
+            mgr.shutdown()
+
+    def test_failure_timeout_cancel_and_auth_server(self):
+        mgr, fake, cfg = self._manager()
+        try:
+            files = common.build_input_archive({"bulk_config.json": b"{}"})
+            jid = mgr.submit({"kind": "bulk", "files_tar_b64": base64.b64encode(files).decode()})
+            fake.state = "exited"
+            fake.exit_code = 1
+            fake.logs_data = "failed log"
+            st = mgr.status(jid)
+            self.assertEqual(st["status"], "failed")
+            self.assertEqual(st["exit_code"], 1)
+            jid2 = mgr.submit({"kind": "bulk", "files_tar_b64": base64.b64encode(files).decode()})
+            st2 = mgr.cancel(jid2)
+            self.assertEqual(st2["status"], "cancelled")
+            # Tiny HTTP server with fake manager for auth/status protocol.
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), spawner.Handler)
+            srv.config = cfg
+            srv.manager = mgr
+            srv.daemon_threads = True
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                client = SandboxClient("http://127.0.0.1:%d" % srv.server_port, "test-token")
+                self.assertEqual(client.status(jid)["status"], "failed")
+                bad = SandboxClient("http://127.0.0.1:%d" % srv.server_port, "wrong")
+                with self.assertRaises(SandboxError):
+                    bad.status(jid)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+        finally:
+            mgr.shutdown()
+
+
+class FakeClient:
+    def __init__(self):
+        self.submitted = None
+        self.cancelled = []
+        self.status_calls = 0
+        self.archive = common.sanitize_output_tar(_tar_with([
+            ("output/", b"", "dir"),
+            ("output/series.csv", b"x\n", "file"),
+        ]))
+
+    def submit(self, kind, files, env=None, timeout_s=None, mem_limit_mb=4096,
+               cpus=2, pids_limit=256, work_mb=4096, output_limit_mb=512):
+        self.submitted = {"kind": kind, "files": files, "env": env,
+                          "timeout_s": timeout_s, "mem": mem_limit_mb, "cpus": cpus}
+        return "sandbox1"
+
+    def status(self, jid):
+        self.status_calls += 1
+        if self.status_calls < 2:
+            return {"status": "running", "log": "line 1\n"}
+        return {"status": "done", "exit_code": 0, "log": "line 1\nline 2\n"}
+
+    def cancel(self, jid):
+        self.cancelled.append(jid)
+
+    def download_archive(self, jid, dest):
+        with open(dest, "wb") as f:
+            f.write(self.archive)
+        return dest
+
+
+class ProcessAdapterTests(unittest.TestCase):
+    def test_adapter_preserves_prefix_streams_log_and_extracts_output(self):
+        tmp = tempfile.mkdtemp(prefix="sandbox-process-")
+        try:
+            outdir = os.path.join(tmp, "out")
+            os.makedirs(outdir)
+            logpath = os.path.join(tmp, "job.log")
+            with open(logpath, "w") as logf:
+                logf.write("header line\n")
+                logf.flush()
+                proc = SandboxProcess(FakeClient(), "bulk", {"bulk_config.json": b"{}"},
+                                      {"BCELL_X": "1"}, logf, outdir=outdir,
+                                      timeout_s=30, work_mb=512)
+                self.assertIsNone(proc.poll())
+                rc = proc.poll()
+                self.assertEqual(rc, 0)
+                self.assertEqual(proc.returncode, 0)
+                content = open(logpath).read()
+                self.assertIn("header line", content)
+                self.assertIn("line 2", content)
+            with open(os.path.join(outdir, "series.csv"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), "x\n")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class ServerSandboxJobTests(unittest.TestCase):
+    def test_run_job_bulk_through_sandbox_adapter_and_import(self):
+        from unittest import mock
+        tmp = tempfile.mkdtemp(prefix="sandbox-job-")
+        old_results, old_jobs = server.RESULTS_DIR, server.JOBS_DIR
+        old_imp_root = server.importer_mod.RESULTS_ROOT
+        try:
+            server.RESULTS_DIR = os.path.join(tmp, "results")
+            server.JOBS_DIR = os.path.join(tmp, "jobs")
+            server.importer_mod.RESULTS_ROOT = server.RESULTS_DIR
+            os.makedirs(server.RESULTS_DIR)
+            os.makedirs(server.JOBS_DIR)
+            fake = FakeClient()
+            fake.archive = common.sanitize_output_tar(_tar_with([
+                ("output/", b"", "dir"),
+                ("output/series.csv", b"time_h,n_tumour,mean_RelAnp50n,mean_IKK_activity\n0,1,0.1,0\n1,2,0.2,0\n", "file"),
+            ]))
+            spec = {
+                "name": "sandbox smoke", "model_id": "tf7-combined", "mode": "bulk", "run_type": "bulk",
+                "n_founders": 2, "divCV": 0.0, "duration_h": 0.1, "seed": 123,
+                "screen": False, "store_all_species": False, "curves": {},
+                "treatment": {"name": "none", "start_h": 0, "targets": []}, "mutations": [],
+            }
+            jid = "job-sandbox-test"
+            status = {
+                "id": jid, "status": "queued", "name": "sandbox smoke", "mode": "bulk",
+                "spec": spec, "progress": {}, "resources": {"cores": 1},
+                "result_slug": None,
+            }
+            server.write_status(jid, status)
+            with mock.patch.object(server, "sandbox_mode_enabled", return_value=True), \
+                 mock.patch.object(server, "_get_sandbox_client", return_value=fake):
+                server.run_job(jid)
+            st = server.read_status(jid)
+            self.assertEqual(st["status"], "done", st.get("error"))
+            self.assertEqual(st["result_slug"], "job-" + jid)
+            self.assertIsNotNone(fake.submitted)
+            self.assertEqual(fake.submitted["kind"], "bulk")
+            self.assertIn("bulk_config.json", fake.submitted["files"])
+            self.assertTrue(os.path.isfile(os.path.join(server.RESULTS_DIR, "job-" + jid, "series.csv")))
+            self.assertTrue(os.path.isfile(os.path.join(server.RESULTS_DIR, "job-" + jid, "metadata.json")))
+        finally:
+            server.RESULTS_DIR, server.JOBS_DIR = old_results, old_jobs
+            server.importer_mod.RESULTS_ROOT = old_imp_root
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class ServerSandboxHelperTests(unittest.TestCase):
+    def test_spatial_config_maps_paths_into_work(self):
+        tmp = tempfile.mkdtemp(prefix="sandbox-spatial-")
+        old = server.DEFAULT_SPATIAL_PRESET
+        try:
+            spec = {"n_founders": 3, "arrangement": {"kind": "preset", "preset": "follicle_slice2d"}}
+            cfg_path = server.build_spatial_config(spec, tmp, "jobX", os.path.join(tmp, "out"), sandbox=True)
+            txt = open(cfg_path, encoding="utf-8").read()
+            self.assertIn('"outdir" => "/work/output"', txt)
+            self.assertIn('"template_csv" => "/opt/bcell/julia/templates/follicle_slice2d.csv"', txt)
+            # Custom arrangements write a host template only for input packaging;
+            # the container config points at the container work path.
+            spec2 = {"n_founders": 2, "arrangement": {"kind": "custom", "dim": 2, "points": [[1, 2, 0, "Tfh"]]}}
+            cfg2 = server.build_spatial_config(spec2, tmp, "jobY", os.path.join(tmp, "out2"), sandbox=True)
+            txt2 = open(cfg2, encoding="utf-8").read()
+            self.assertIn('"template_csv" => "/work/custom_template.csv"', txt2)
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "custom_template.csv")))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_env_and_input_mapping(self):
+        tmp = tempfile.mkdtemp(prefix="sandbox-inputs-")
+        try:
+            jd = os.path.join(tmp, "job1")
+            md = os.path.join(jd, "moduleDefinitionFiles", "BCR")
+            os.makedirs(md)
+            with open(os.path.join(md, "reactions.csv"), "w") as f:
+                f.write("reaction\n")
+            with open(os.path.join(jd, "custom_callbacks.jl"), "w") as f:
+                f.write("# callback\n")
+            with open(os.path.join(jd, "bulk_config.json"), "w") as f:
+                f.write('{"seed":123}')
+            files = server._sandbox_input_files(jd, os.path.join(jd, "bulk_config.json"), "bulk_config.json")
+            self.assertIn("bulk_config.json", files)
+            self.assertIn("moduleDefinitionFiles/BCR/reactions.csv", files)
+            self.assertIn("custom_callbacks.jl", files)
+            env = server._sandbox_env({
+                "BCELL_MODEL_MODULES_DIR": os.path.join(jd, "moduleDefinitionFiles"),
+                "BCELL_CALLBACKS_FILE": os.path.join(jd, "custom_callbacks.jl"),
+                "JULIA_NUM_THREADS": "2",
+                "SECRET": "not-forwarded",
+            }, jd)
+            self.assertEqual(env["BCELL_MODEL_MODULES_DIR"], "/work/moduleDefinitionFiles")
+            self.assertEqual(env["BCELL_CALLBACKS_FILE"], "/work/custom_callbacks.jl")
+            self.assertEqual(env["JULIA_NUM_THREADS"], "2")
+            self.assertNotIn("SECRET", env)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

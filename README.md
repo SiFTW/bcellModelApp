@@ -102,7 +102,10 @@ BCELLAPP_JULIA=/path/to/julia-1.13.5/bin/julia python3 server.py   # http://127.
 The server binds loopback by default. For a shared deployment, put it on a
 private network (host firewall/Tailscale) or behind an authenticated TLS
 reverse proxy; see [SECURITY.md](SECURITY.md) for the trust boundary (uploaded
-notebooks/callbacks run Julia code and the API has no built-in user accounts).
+notebooks/callbacks execute Julia code and the API has no built-in user
+accounts). Configure the isolated job spawner (below / [sandbox/README.md](sandbox/README.md))
+so Julia runs in no-network, read-only, resource-capped disposable containers
+instead of on the web-server host.
 
 Environment overrides:
 
@@ -116,6 +119,12 @@ Environment overrides:
 | `BCELLAPP_JOB_DISK_GB` / `BCELLAPP_JOBS_DISK_GB` | `10` / `200` | per-job / total `data/jobs` disk limits |
 | `BCELLAPP_ADMIN_PASSWORD` | unset | password for admin result/dataset deletion; unset disables those endpoints |
 | `BCELLAPP_COHORT_POLL` | `2` | seconds between cohort patient subprocess polls |
+| `BCELLAPP_SANDBOX_SPAWNER_URL` / `BCELLAPP_SANDBOX_TOKEN` | unset | enables isolated Julia execution through `sandbox/spawner.py`; setting the URL without a valid token fails closed at startup |
+| `BCELLAPP_SANDBOX_IMAGE` | `bcell-julia-worker:1.13.5` | fixed worker image used by the spawner |
+| `BCELLAPP_SANDBOX_SPAWNER_HOST` / `PORT` | `127.0.0.1` / `8788` | spawner bind address/port (keep loopback/private; never publish through the public tunnel) |
+| `BCELLAPP_SANDBOX_RUNTIME` | unset (`runc`) | optional container runtime, e.g. `runsc` for gVisor |
+| `BCELLAPP_SANDBOX_TIMEOUT_S` / `MAX_JOBS` | `14400` / `4` | spawner wall-clock timeout and concurrent-container cap |
+| `BCELLAPP_SANDBOX_MEM_MB` / `WORK_MB` / `OUTPUT_MB` | `MEM_LIMIT_GB×1024` / `4096` / `512` | per-job memory, monitored `/work` volume and output-archive limits |
 | `ONCOKB_API_BASE` | `https://www.oncokb.org/api/v1` | OncoKB REST endpoint; user API keys are sent only for the requested annotation and never stored |
 
 Julia jobs use the project in `julia/` (Julia 1.13.5, pinned in
@@ -155,9 +164,19 @@ The live workstation deployment uses per-user systemd units tracked in
 - `bcell-model-app-update.timer` polls `origin/main` every 60 seconds and runs
   `tools/update_live.sh`, which fast-forwards the live checkout, repeats the
   compile/unit-test/JavaScript syntax checks, rolls back on verification
-  failure, restarts the web service, and waits for a health check. It skips the
-  update while tracked working-tree changes exist or a queued/running simulation
-  job would be interrupted. Progress is logged to `logs/live_update.log`.
+  failure, restarts the web service (and an active sandbox spawner), and waits
+  for a health check. It skips the update while tracked working-tree changes
+  exist or a queued/running simulation job would be interrupted. Progress is
+  logged to `logs/live_update.log`.
+- `bcell-model-app.service` can run Julia through the optional local
+  `bcell-sandbox-spawner.service` (see [sandbox/README.md](sandbox/README.md)).
+  The web server itself has no Docker socket access; the spawner starts one
+  ephemeral worker container per job with `--network none`, read-only rootfs,
+  dropped capabilities, no host mounts and memory/CPU/PID/time/output limits.
+  Build the worker image once with `bash sandbox/build_worker.sh` and configure
+  the shared token/URL in `~/.config/bcell-model-app.env`. Rebuild the worker
+  image after changing `julia/` or the worker entrypoint; the web auto-updater
+  does not rebuild Docker images.
 
 Install/start the units on a host checkout (adjust paths if the repository is
 not at `~/bcellModelApp`):
@@ -165,9 +184,12 @@ not at `~/bcellModelApp`):
 ```bash
 cp deploy/systemd/bcell-model-app.service \
    deploy/systemd/bcell-model-app-update.service \
-   deploy/systemd/bcell-model-app-update.timer ~/.config/systemd/user/
+   deploy/systemd/bcell-model-app-update.timer \
+   deploy/systemd/bcell-sandbox-spawner.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now bcell-model-app.service bcell-model-app-update.timer
+# optional isolated Julia execution:
+systemctl --user enable --now bcell-sandbox-spawner.service
 loginctl enable-linger "$USER"   # start user services at boot
 systemctl --user list-timers bcell-model-app-update.timer
 ```
@@ -190,10 +212,11 @@ internet (see [SECURITY.md](SECURITY.md)). An optional
 | Path | What |
 |---|---|
 | `server.py` | stdlib HTTP server + JSON API + job queue/progress/guardrails |
-| `tests/` | unit/regression tests for cohort analysis, published-result catalog/model contracts, path validation and statistics |
+| `tests/` | unit/regression tests for cohort analysis, published-result catalog/model contracts, path validation, statistics and sandbox tar/spawner logic |
 | `.github/workflows/ci.yml` | GitHub Actions CI: Python compile, unit tests, JavaScript syntax and shell checks |
-| `deploy/systemd/` | systemd user units for the live server and automatic GitHub update timer |
+| `deploy/systemd/` | systemd user units for the live server, isolated Julia spawner and automatic GitHub update timer |
 | `tools/update_live.sh` | verifies, fast-forwards and restarts the live service from `origin/main` |
+| `sandbox/` | isolated Julia worker image (`Dockerfile.worker`), Docker spawner (`spawner.py`), client/process adapter (`client.py`) and safe archive helpers (`common.py`) |
 | `SECURITY.md` / `NOTICE.md` | deployment trust boundary and licensing/attribution/provenance |
 | `cellcycle.py` | spatial snapshot cell-cycle phase analysis (Get_CC_transitions logic) |
 | `notebook_analyses.py` | notebook plotting/analysis detection + Julia analysis notebook export |
@@ -302,8 +325,9 @@ following boundaries are explicit for scientific interpretation:
   their saved input archives are not bundled in git. Bundled reference bundles
   carry their config/job specs with repo-relative model directories.
 - **Test coverage.** Automated tests cover catalogue/model contracts, cohort
-  mapping/statistics and path-validation regressions; the full Julia solver
-  requires Julia 1.13.5 and is validated separately using the documented manual
+  mapping/statistics, path-validation regressions and the sandbox archive,
+  spawner policy and process-adapter logic; the full Julia solver requires
+  Julia 1.13.5 and is validated separately using the documented manual
   commands. CI checks Python (3.10 and 3.12), JavaScript syntax and shell
   syntax.
 
@@ -313,10 +337,11 @@ Run the same checks locally and in GitHub Actions (`.github/workflows/ci.yml`):
 
 ```bash
 python3 -m py_compile server.py importer.py cohort.py cellcycle.py \
-  diagram_analysis.py model_graph.py notebook_analyses.py tools/*.py
+  diagram_analysis.py model_graph.py notebook_analyses.py sandbox/*.py tools/*.py
 python3 -m unittest discover -s tests -q
 for f in app/static/*.js; do node --check "$f"; done
-bash -n tools/update_live.sh
+bash -n tools/update_live.sh tools/supervise_reruns.sh sandbox/build_worker.sh
+sh -n sandbox/worker/run-job.sh
 ```
 
 The unit/regression tests cover the published-result catalog contracts

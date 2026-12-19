@@ -8,6 +8,7 @@ REPO_DIR="${BCELL_LIVE_REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd
 BRANCH="${BCELL_LIVE_BRANCH:-main}"
 REMOTE="${BCELL_LIVE_REMOTE:-origin}"
 SERVICE="${BCELL_LIVE_SERVICE:-bcell-model-app.service}"
+SANDBOX_SERVICE="${BCELL_LIVE_SANDBOX_SERVICE:-bcell-sandbox-spawner.service}"
 HEALTH_URL="${BCELL_LIVE_HEALTH_URL:-http://127.0.0.1:${BCELLAPP_PORT:-8030}/}"
 JOBS_URL="${BCELL_LIVE_JOBS_URL:-${HEALTH_URL%/}/api/jobs}"
 LOG_FILE="${BCELL_LIVE_UPDATE_LOG:-$REPO_DIR/logs/live_update.log}"
@@ -58,15 +59,27 @@ fi
 
 # Verify before touching the running service. On failure, roll back the
 # checkout so the live server stays on the last known-good revision.
-if ! ( python3 -m py_compile server.py importer.py cohort.py cellcycle.py diagram_analysis.py model_graph.py notebook_analyses.py tools/*.py && \
+if ! ( python3 -m py_compile server.py importer.py cohort.py cellcycle.py diagram_analysis.py model_graph.py notebook_analyses.py sandbox/*.py tools/*.py && \
        python3 -m unittest discover -s tests -q && \
        for f in app/static/*.js; do node --check "$f"; done && \
-       bash -n tools/update_live.sh tools/supervise_reruns.sh ); then
+       bash -n tools/update_live.sh tools/supervise_reruns.sh sandbox/build_worker.sh && sh -n sandbox/worker/run-job.sh ); then
   log "verification failed for $REMOTE_REV; rolling back to $LOCAL_REV"
   git reset --hard "$LOCAL_REV" --quiet
   exit 1
 fi
 
+if systemctl --user list-unit-files "$SANDBOX_SERVICE" --no-legend 2>/dev/null | awk '{print $1}' | grep -qx "$SANDBOX_SERVICE"; then
+  if systemctl --user is-active --quiet "$SANDBOX_SERVICE"; then
+    if ! systemctl --user restart "$SANDBOX_SERVICE"; then
+      log "warning: could not restart $SANDBOX_SERVICE"
+    else
+      sleep 1
+    fi
+  fi
+fi
+if git diff --name-only "$LOCAL_REV" "$REMOTE_REV" | grep -Eq '^(julia/|sandbox/(Dockerfile\.worker|worker/))'; then
+  log "note: Julia worker image inputs changed; run sandbox/build_worker.sh on this host to rebuild the image"
+fi
 if systemctl --user list-unit-files "$SERVICE" --no-legend 2>/dev/null | awk '{print $1}' | grep -qx "$SERVICE"; then
   systemctl --user restart "$SERVICE"
 else

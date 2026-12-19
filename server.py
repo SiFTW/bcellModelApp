@@ -58,6 +58,12 @@ try:
     import cohort as cohort_mod
 except Exception:
     cohort_mod = None
+try:
+    from sandbox import client as sandbox_client_mod
+    from sandbox import common as sandbox_common_mod
+except Exception:
+    sandbox_client_mod = None
+    sandbox_common_mod = None
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -93,7 +99,126 @@ JOBS_DISK_LIMIT_GB = float(os.environ.get("BCELLAPP_JOBS_DISK_GB", "200"))
 # set BCELLAPP_ADMIN_PASSWORD in the environment (or systemd EnvironmentFile).
 ADMIN_PASSWORD = os.environ.get("BCELLAPP_ADMIN_PASSWORD", "")
 
+# Optional isolated Julia sandbox (sandbox/spawner.py).  When both values are
+# configured, every Julia process is submitted to the spawner instead of being
+# launched on the web-server host.  Local execution remains the default so the
+# app still runs on a development workstation without Docker.
+SANDBOX_URL = os.environ.get("BCELLAPP_SANDBOX_SPAWNER_URL", "").strip()
+SANDBOX_TOKEN = os.environ.get("BCELLAPP_SANDBOX_TOKEN", "").strip()
+try:
+    SANDBOX_TIMEOUT_S = int(os.environ.get("BCELLAPP_SANDBOX_TIMEOUT_S", str(4 * 3600)))
+except (TypeError, ValueError):
+    SANDBOX_TIMEOUT_S = 4 * 3600
+try:
+    SANDBOX_MEM_LIMIT_MB = int(os.environ.get("BCELLAPP_SANDBOX_MEM_MB", str(int(MEM_LIMIT_GB * 1024))))
+except (TypeError, ValueError):
+    SANDBOX_MEM_LIMIT_MB = int(MEM_LIMIT_GB * 1024)
+try:
+    SANDBOX_WORK_MB = int(os.environ.get("BCELLAPP_SANDBOX_WORK_MB", "4096"))
+except (TypeError, ValueError):
+    SANDBOX_WORK_MB = 4096
+try:
+    SANDBOX_OUTPUT_LIMIT_MB = int(os.environ.get("BCELLAPP_SANDBOX_OUTPUT_MB", "512"))
+except (TypeError, ValueError):
+    SANDBOX_OUTPUT_LIMIT_MB = 512
+try:
+    SANDBOX_PIDS_LIMIT = int(os.environ.get("BCELLAPP_SANDBOX_PIDS_LIMIT", "256"))
+except (TypeError, ValueError):
+    SANDBOX_PIDS_LIMIT = 256
+_SANDBOX_CLIENT = None
+_SANDBOX_CLIENT_LOCK = threading.Lock()
+
 import importer as importer_mod  # noqa: E402
+
+
+def sandbox_mode_enabled():
+    return bool(SANDBOX_URL and SANDBOX_TOKEN and sandbox_client_mod is not None)
+
+
+def _get_sandbox_client():
+    global _SANDBOX_CLIENT
+    if not sandbox_mode_enabled():
+        raise RuntimeError("Julia sandbox is not configured")
+    with _SANDBOX_CLIENT_LOCK:
+        if _SANDBOX_CLIENT is None:
+            _SANDBOX_CLIENT = sandbox_client_mod.SandboxClient(
+                SANDBOX_URL, SANDBOX_TOKEN, default_timeout_s=SANDBOX_TIMEOUT_S)
+        return _SANDBOX_CLIENT
+
+
+def _sandbox_rewrite_path(value, jobdir):
+    """Map an absolute path under the host jobdir to /work inside the container."""
+    if not jobdir:
+        return value
+    job_real = os.path.realpath(jobdir)
+    val = str(value)
+    if val == jobdir or val == job_real:
+        return "/work"
+    for base in (jobdir, job_real):
+        if val.startswith(base + os.sep):
+            rel = os.path.relpath(val, base).replace(os.sep, "/")
+            return "/work/" + rel
+    return value
+
+
+def _sandbox_env(env, jobdir=None):
+    out = {}
+    for k, v in (env or {}).items():
+        vs = _sandbox_rewrite_path(str(v), jobdir)
+        out[str(k)] = vs
+    if sandbox_client_mod is not None:
+        return sandbox_client_mod.validate_env(out)
+    return out
+
+
+def _sandbox_input_files(jobdir, config_path=None, config_arc="config.json", extra_files=None):
+    """Gather config/model/callback files into {container-relative path: bytes}."""
+    files = {}
+    if config_path:
+        with open(config_path, "rb") as f:
+            files[config_arc] = f.read()
+    for arc, host in (extra_files or {}).items():
+        if host and os.path.isfile(host) and not os.path.islink(host):
+            with open(host, "rb") as f:
+                files[arc] = f.read()
+    model_dir = os.path.join(jobdir, "moduleDefinitionFiles") if jobdir else None
+    if model_dir and os.path.isdir(model_dir):
+        for root, dirs, names in os.walk(model_dir, followlinks=False):
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
+            for fn in names:
+                src = os.path.join(root, fn)
+                if os.path.islink(src) or not os.path.isfile(src):
+                    continue
+                rel = os.path.relpath(src, model_dir).replace(os.sep, "/")
+                with open(src, "rb") as f:
+                    files["moduleDefinitionFiles/" + rel] = f.read()
+    cbk = os.path.join(jobdir, "custom_callbacks.jl") if jobdir else None
+    if cbk and os.path.isfile(cbk):
+        with open(cbk, "rb") as f:
+            files["custom_callbacks.jl"] = f.read()
+    return files
+
+
+def _sandbox_process(kind, files, env, log_file, jobdir=None, outdir=None, status=None,
+                     timeout_s=None, cpus=None, want_output=None, work_mb=None):
+    client = _get_sandbox_client()
+    if work_mb is None:
+        work_mb = SANDBOX_WORK_MB
+    if cpus is None:
+        try:
+            cpus = int((status or {}).get("resources", {}).get("cores", 1))
+        except (TypeError, ValueError):
+            cpus = 1
+    cpus = max(1, min(int(cpus), 16))
+    if want_output is None:
+        want_output = bool(outdir)
+    return sandbox_client_mod.SandboxProcess(
+        client, kind, files, _sandbox_env(env, jobdir), log_file,
+        outdir=outdir, timeout_s=timeout_s or SANDBOX_TIMEOUT_S,
+        mem_limit_mb=SANDBOX_MEM_LIMIT_MB, cpus=cpus, pids_limit=SANDBOX_PIDS_LIMIT,
+        work_mb=work_mb, output_limit_mb=SANDBOX_OUTPUT_LIMIT_MB,
+        want_output=want_output,
+    )
 
 ZERO_CURVE = [[0, 0], [100000, 0]]
 PACKAGED_CPG_CURVE = [[0, 1], [4320, 1], [4321, 0], [8640, 0]]
@@ -617,7 +742,7 @@ def _normalize_spec_curves(spec):
             cond["curves"] = _normalize_curves_map(cond["curves"])
 
 
-def build_spatial_config(spec, jobdir, job_id, outdir, signal_parameters=None):
+def build_spatial_config(spec, jobdir, job_id, outdir, signal_parameters=None, sandbox=False):
     """Write a spatial.jl config file for this job; return its path."""
     curves = _normalize_curves_map(spec.get("curves", {}))
     def pts(sig, phase):
@@ -635,7 +760,7 @@ def build_spatial_config(spec, jobdir, job_id, outdir, signal_parameters=None):
         dim = 2
     cfg = {
         "runname": f"job-{job_id}",
-        "outdir": outdir,
+        "outdir": "/work/output" if sandbox else outdir,
         "dim": dim,
         "grid": "cubic" if dim == 3 else "hex",
         "domain_um": 600.0, "pitch_um": 11.0,
@@ -686,13 +811,13 @@ def build_spatial_config(spec, jobdir, job_id, outdir, signal_parameters=None):
             for p in arr.get("points", []):
                 x, y, z, typ = (list(p) + [0, "Tfh"])[:4]
                 w.writerow([x, y, z, typ])
-        cfg["template_csv"] = tpath
+        cfg["template_csv"] = "/work/custom_template.csv" if sandbox else tpath
         cfg["archetype"] = "dispersed"
     else:
         preset_name = str(arr.get("preset") or DEFAULT_SPATIAL_PRESET)
         tfile = os.path.join(JULIA_DIR, "templates", preset_name + ".csv")
         if os.path.isfile(tfile):
-            cfg["template_csv"] = tfile
+            cfg["template_csv"] = ("/opt/bcell/julia/templates/" + preset_name + ".csv") if sandbox else tfile
         cfg["archetype"] = "dispersed"
     # treatment + mutations (mutations = param_mods from founder creation, excluded from screening)
     trt = spec.get("treatment", {})
@@ -806,6 +931,7 @@ def _run_cohort_job(job_id, spec, jobdir, outdir, logpath, env, status, t_start,
     cond_spec["mutations"] = cond.get("mutations") or []
     screen_on = _spec_bool(cond_spec.get("screen"), False)
     cores = status["resources"]["cores"]
+    use_sandbox = sandbox_mode_enabled()
     env_local = dict(env, JULIA_NUM_THREADS=str(cores))
     if model_manifest and model_dir:
         env_local["BCELL_MODEL_MODULES_DIR"] = model_dir
@@ -863,7 +989,7 @@ def _run_cohort_job(job_id, spec, jobdir, outdir, logpath, env, status, t_start,
         if mods:
             bulk_cfg["mutations"] = [[str(p_), float(v_)] for p_, v_ in sorted(mods.items())]
         if model_manifest:
-            bulk_cfg["model_modules_dir"] = model_dir
+            bulk_cfg["model_modules_dir"] = "/work/moduleDefinitionFiles" if use_sandbox else model_dir
             bulk_cfg["model_modules"] = list(model_manifest.get("modules", []))
             bulk_cfg["model_linking"] = model_manifest.get("linking", "linking2023")
             if signal_parameters:
@@ -884,8 +1010,13 @@ def _run_cohort_job(job_id, spec, jobdir, outdir, logpath, env, status, t_start,
         with open(logp, "w") as logf:
             logf.write("=== patient %d/%d %s ===\n" % (idx + 1, total, pid))
             logf.flush()
-            proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=JULIA_DIR,
-                                    env=env_local, start_new_session=True)
+            if use_sandbox:
+                _files = _sandbox_input_files(jobdir, cfg_path, "bulk_config.json")
+                proc = _sandbox_process("bulk", _files, env_local, logf, jobdir=jobdir,
+                                        outdir=pdir, status=status)
+            else:
+                proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=JULIA_DIR,
+                                        env=env_local, start_new_session=True)
             last_disk_check = 0.0
             while True:
                 rc = proc.poll()
@@ -1043,6 +1174,7 @@ def run_job(job_id):
         status["result_slugs"] = []
     write_status(job_id, status)
     t_start = time.time()
+    use_sandbox = sandbox_mode_enabled()
     env = dict(os.environ, JULIA_NUM_THREADS=str(cores))
     _model_manifest = None
     _model_dir = None
@@ -1125,7 +1257,8 @@ def run_job(job_id):
             else:
                 rep_logpath = os.path.join(jobdir, "job-rep-%d.log" % (rk + 1))
             if spec.get("mode") == "spatial":
-                cfg_path = build_spatial_config(rep_spec, jobdir, job_id, rep_outdir, signal_parameters=_signal_parameters)
+                cfg_path = build_spatial_config(rep_spec, jobdir, job_id, rep_outdir,
+                                                signal_parameters=_signal_parameters, sandbox=use_sandbox)
                 cmd = [JULIA_BIN, f"--project={JULIA_DIR}", os.path.join(JULIA_DIR, "src", "spatial.jl"), cfg_path]
                 expected_steps = float(cond_spec.get("duration_h", 72))
             else:
@@ -1152,7 +1285,7 @@ def run_job(job_id):
                 if cond_spec.get("mutations"):
                     bulk_cfg["mutations"] = [[str(p), float(m)] for p, m in cond_spec["mutations"]]
                 if _model_manifest:
-                    bulk_cfg["model_modules_dir"] = _model_dir
+                    bulk_cfg["model_modules_dir"] = "/work/moduleDefinitionFiles" if use_sandbox else _model_dir
                     bulk_cfg["model_modules"] = list(_model_manifest.get("modules", []))
                     bulk_cfg["model_linking"] = _model_manifest.get("linking", "linking2023")
                     if _signal_parameters:
@@ -1171,8 +1304,22 @@ def run_job(job_id):
                 if n_rep > 1:
                     logf.write("replicate %d/%d seed=%d\n" % (rk + 1, n_rep, rep_seed))
                 logf.flush()
-                proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=JULIA_DIR,
-                                        env=env, start_new_session=True)
+                if use_sandbox:
+                    if spec.get("mode") == "spatial":
+                        extra = {}
+                        custom_tpl = os.path.join(jobdir, "custom_template.csv")
+                        if os.path.isfile(custom_tpl):
+                            extra["custom_template.csv"] = custom_tpl
+                        _files = _sandbox_input_files(jobdir, cfg_path, "spatial_config.jl", extra_files=extra)
+                        proc = _sandbox_process("spatial", _files, env, logf, jobdir=jobdir,
+                                                outdir=rep_outdir, status=status)
+                    else:
+                        _files = _sandbox_input_files(jobdir, cfg_path, "bulk_config.json")
+                        proc = _sandbox_process("bulk", _files, env, logf, jobdir=jobdir,
+                                                outdir=rep_outdir, status=status)
+                else:
+                    proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=JULIA_DIR,
+                                            env=env, start_new_session=True)
                 last_disk_check = 0.0
                 total_hint = None
                 while True:
@@ -1371,6 +1518,12 @@ def run_job(job_id):
 
 
 def _terminate(proc):
+    if getattr(proc, "is_sandbox", False):
+        try:
+            proc.terminate_sandbox()
+        except Exception:
+            pass
+        return
     try:
         os.killpg(proc.pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
@@ -5960,6 +6113,24 @@ def _extract_push_calls(code, target_pattern):
     return out
 
 
+def _parse_sheetcurve_values(stdout_bytes, tmax_min):
+    vals = {}
+    for line in (stdout_bytes or b"").decode(errors="replace").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3 and parts[0] == "SHEETCURVE":
+            arr = []
+            for i, x in enumerate(parts[2].split(",")):
+                try:
+                    v = float(x)
+                except ValueError:
+                    v = 0.0
+                if v != v:
+                    v = 0.0
+                arr.append([round(i * float(tmax_min) / 80.0, 4), round(v, 6)])
+            vals[parts[1]] = arr
+    return vals
+
+
 def _evaluate_sheet_curves(input_cells_code, func_names, tmax_min, globals_values=None):
     """Evaluate named Julia input functions from sheet code at a time grid using Julia."""
     names = sorted(set([str(x) for x in func_names if x]))
@@ -5987,6 +6158,20 @@ for _nm in _sheet_names
     end
 end
 """
+    if sandbox_mode_enabled():
+        import io as _io
+        logf = _io.StringIO()
+        try:
+            proc = _sandbox_process("curve_eval", {"curve_eval.jl": script}, {}, logf,
+                                    jobdir=None, outdir=None, status=None, timeout_s=60,
+                                    cpus=1, want_output=False, work_mb=512)
+            proc.wait(timeout=90)
+            text = logf.getvalue()
+            vals = _parse_sheetcurve_values(text.encode("utf-8", errors="replace"), tmax_min)
+            err = None if proc.returncode == 0 else text[-400:]
+            return vals, err
+        except Exception as e:
+            return {}, str(e)
     tmp_root = os.path.join(DATA_DIR, "tmp")
     os.makedirs(tmp_root, exist_ok=True)
     tmpdir = tempfile.mkdtemp(prefix="sheet-", dir=tmp_root)
@@ -5995,20 +6180,7 @@ end
         with open(sp, "w") as f:
             f.write(script)
         proc = subprocess.run([JULIA_BIN, sp], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
-        vals = {}
-        for line in (proc.stdout or b"").decode(errors="replace").splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 3 and parts[0] == "SHEETCURVE":
-                arr = []
-                for i, x in enumerate(parts[2].split(",")):
-                    try:
-                        v = float(x)
-                    except ValueError:
-                        v = 0.0
-                    if v != v:
-                        v = 0.0
-                    arr.append([round(i * float(tmax_min) / 80.0, 4), round(v, 6)])
-                vals[parts[1]] = arr
+        vals = _parse_sheetcurve_values(proc.stdout or b"", tmax_min)
         err = None if proc.returncode == 0 else (proc.stderr or b"").decode(errors="replace")[-400:]
         return vals, err
     except Exception as e:
@@ -7555,11 +7727,18 @@ def main():
             st["status"] = "queued"
             write_status(st["id"], st)
             job_queue.put(st["id"])
+    if SANDBOX_URL and not sandbox_mode_enabled():
+        print("ERROR: BCELLAPP_SANDBOX_SPAWNER_URL is set but the sandbox client/token is unavailable; refusing local Julia fallback.", flush=True)
+        raise SystemExit(2)
     threading.Thread(target=worker_loop, daemon=True).start()
     if not ADMIN_PASSWORD:
         print("NOTE: BCELLAPP_ADMIN_PASSWORD is not set; admin delete endpoints are disabled.", flush=True)
     elif ADMIN_PASSWORD == "bcell-admin":
         print("WARNING: BCELLAPP_ADMIN_PASSWORD is the example value; choose a strong secret for shared deployments.", flush=True)
+    if sandbox_mode_enabled():
+        print("Julia execution: isolated sandbox spawner at %s" % SANDBOX_URL, flush=True)
+    else:
+        print("Julia execution: local host binary (%s); configure BCELLAPP_SANDBOX_SPAWNER_URL for isolated jobs" % JULIA_BIN, flush=True)
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"B-cell model app on {HOST}:{PORT} (max cores {MAX_CORES}, mem limit {MEM_LIMIT_GB} GiB, "
           f"job disk limit {JOB_DISK_LIMIT_GB} GiB, jobs disk cap {JOBS_DISK_LIMIT_GB} GiB)", flush=True)

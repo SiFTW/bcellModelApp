@@ -25,10 +25,11 @@ jobs:
         with:
           node-version: '20'
       - name: Compile Python backend
-        run: python3 -m py_compile server.py importer.py cohort.py cellcycle.py diagram_analysis.py model_graph.py notebook_analyses.py tools/*.py
+        run: python3 -m py_compile server.py importer.py cohort.py cellcycle.py diagram_analysis.py model_graph.py notebook_analyses.py sandbox/*.py tools/*.py
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -q
       - name: Check frontend JavaScript syntax
         run: for f in app/static/*.js; do node --check "$f"; done
       - name: Check shell scripts
-        run: bash -n tools/update_live.sh tools/supervise_reruns.sh
+        run: bash -n tools/update_live.sh tools/supervise_reruns.sh sandbox/build_worker.sh
+        sh -n sandbox/worker/run-job.sh

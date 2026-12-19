@@ -1,0 +1,15 @@
+# Keep the worker build context small and free of runtime data/secrets.
+.git
+.gitignore
+.github
+data
+logs
+tests
+Downloads
+__pycache__
+*.pyc
+*.log
+*.gz
+.venv
+venv
+sandbox/__pycache__

@@ -1,0 +1,80 @@
+# Isolated Julia 1.13.5 worker for bcellModelApp.
+#
+# Build from repository root:
+#   docker build -f sandbox/Dockerfile.worker -t bcell-julia-worker:1.13.5 .
+#
+# The runtime container is created with --network none, a read-only root
+# filesystem, dropped capabilities, non-root user and a temporary /work tmpfs.
+FROM python:3.12-slim
+
+ARG JULIA_VERSION=1.13.5
+ARG GIT_SHA=unknown
+ARG WORK_UID=10001
+ARG WORK_GID=10001
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    GKSwstype=100 \
+    OPENMM_CPU_THREADS=1 \
+    OMP_NUM_THREADS=1 \
+    JULIA_NUM_THREADS=1 \
+    JULIA_PKG_PRECOMPILE_AUTO=0 \
+    PATH="/opt/julia-bin/bin:${PATH}"
+
+# Runtime shared libraries needed by Julia and the pinned scientific stack.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    libfontconfig1 \
+    libfreetype6 \
+    libgfortran5 \
+    libgl1 \
+    libglib2.0-0 \
+    libgomp1 \
+    libxext6 \
+    libxrender1 \
+    libxt6 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Official Julia binary (x86_64 Linux), installed outside the writable workspace.
+RUN curl -fsSL "https://julialang-s3.julialang.org/bin/linux/x64/1.13/julia-${JULIA_VERSION}-linux-x86_64.tar.gz" \
+      -o /tmp/julia.tar.gz \
+    && mkdir -p /opt/julia-bin \
+    && tar -xzf /tmp/julia.tar.gz -C /opt/julia-bin --strip-components=1 \
+    && rm -f /tmp/julia.tar.gz \
+    && /opt/julia-bin/bin/julia --version
+
+RUN groupadd -g "${WORK_GID}" sandbox \
+    && useradd -m -u "${WORK_UID}" -g "${WORK_GID}" -s /bin/sh sandbox \
+    && mkdir -p /opt/julia /opt/bcell/bin /work /tmp \
+    && chown -R "${WORK_UID}:${WORK_GID}" /opt/julia /opt/bcell /work
+
+# Pin the model project and precompile every dependency into the image depot.
+# Keep the worker entrypoint copy AFTER the heavy Julia layers so editing only
+# the shell entrypoint does not re-run package instantiation/precompilation.
+COPY --chown=${WORK_UID}:${WORK_GID} julia/ /opt/bcell/julia/
+
+USER ${WORK_UID}:${WORK_GID}
+ENV HOME=/work \
+    JULIA_DEPOT_PATH=/opt/julia:/work/.julia \
+    JULIA_PROJECT=/opt/bcell/julia
+
+RUN julia --startup-file=no --project=/opt/bcell/julia -e ' \
+    using Pkg; \
+    Pkg.instantiate(); \
+    Pkg.precompile(); \
+    using DifferentialEquations, CSV, DataFrames, Plots; \
+    println("bcell julia worker dependencies verified")'
+
+# Runtime rootfs is mounted read-only by the spawner; only /work and /tmp accept writes.
+USER root
+COPY --chown=root:root sandbox/worker/run-job.sh /opt/bcell/bin/run-job
+RUN chmod 0755 /opt/bcell/bin/run-job
+
+USER ${WORK_UID}:${WORK_GID}
+WORKDIR /opt/bcell/julia
+LABEL org.opencontainers.image.revision="${GIT_SHA}" \
+      org.opencontainers.image.title="bcellModelApp isolated Julia worker" \
+      org.opencontainers.image.description="Julia 1.13.5 worker for bcellModelApp sandboxed simulation jobs"
+CMD ["/opt/bcell/bin/run-job"]
