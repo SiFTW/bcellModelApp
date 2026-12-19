@@ -57,6 +57,18 @@ BASE_ENV = [
 ]
 
 
+def _default_total_mem_mb():
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    kb = int(line.split()[1])
+                    return max(512, int(kb * 0.8 / 1024))
+    except Exception:
+        pass
+    return 8192
+
+
 def _env_int(name, default, lo=0, hi=None):
     try:
         v = int(os.environ.get(name, default))
@@ -74,6 +86,7 @@ class SpawnerConfig:
         self.host = os.environ.get("BCELLAPP_SANDBOX_SPAWNER_HOST", "127.0.0.1")
         self.port = _env_int("BCELLAPP_SANDBOX_SPAWNER_PORT", 8788, 1, 65535)
         self.token = os.environ.get("BCELLAPP_SANDBOX_TOKEN", "").strip()
+        self.name = os.environ.get("BCELLAPP_SANDBOX_SERVER_NAME", "").strip() or socket.gethostname()
         self.image = os.environ.get("BCELLAPP_SANDBOX_IMAGE", "bcell-julia-worker:1.13.5").strip()
         self.runtime = os.environ.get("BCELLAPP_SANDBOX_RUNTIME", "").strip()
         self.docker_socket = os.environ.get("BCELLAPP_SANDBOX_DOCKER_SOCKET", "/var/run/docker.sock")
@@ -85,6 +98,9 @@ class SpawnerConfig:
         self.max_work_mb = _env_int("BCELLAPP_SANDBOX_MAX_WORK_MB", 4096, 256, 16384)
         self.max_pids = _env_int("BCELLAPP_SANDBOX_MAX_PIDS", 512, 64, 4096)
         self.max_output_mb = _env_int("BCELLAPP_SANDBOX_MAX_OUTPUT_MB", 512, 1, 4096)
+        self.total_cpus = float(os.environ.get("BCELLAPP_SANDBOX_TOTAL_CPUS", str(os.cpu_count() or 4)))
+        self.total_cpus = max(0.25, self.total_cpus)
+        self.total_mem_mb = _env_int("BCELLAPP_SANDBOX_TOTAL_MEM_MB", _default_total_mem_mb(), 256, 1048576)
         self.retain_s = _env_int("BCELLAPP_SANDBOX_RETAIN_S", 600, 30, 86400)
         self.cleanup_interval_s = _env_int("BCELLAPP_SANDBOX_CLEANUP_INTERVAL_S", 30, 5, 3600)
 
@@ -285,6 +301,17 @@ class DockerEngine:
         except Exception:
             return False
 
+    def image_info(self, image):
+        try:
+            info = self.request_json("GET", "/images/%s/json" % urllib.parse.quote(image, safe=""), timeout=20)
+            labels = ((info.get("Config") or {}).get("Labels") or {}) if isinstance(info, dict) else {}
+            return {
+                "image_id": str(info.get("Id") or "")[:19],
+                "image_revision": str(labels.get("org.opencontainers.image.revision") or "unknown"),
+            }
+        except Exception:
+            return {"image_id": "unknown", "image_revision": "unknown"}
+
 
 def demux_docker_logs(data):
     """Decode Docker's 8-byte multiplexed log frames (falls back to plain text)."""
@@ -364,6 +391,10 @@ class JobManager:
 
     def _active_count_locked(self):
         return sum(1 for j in self.jobs.values() if j.get("status") in ("queued", "running"))
+
+    def _active_resources_locked(self):
+        active = [j for j in self.jobs.values() if j.get("status") in ("queued", "running")]
+        return len(active), sum(float(j.get("cpus") or 0) for j in active), sum(int(j.get("mem_mb") or 0) for j in active)
 
     def _remove_container_locked(self, job):
         cid = job.get("container_id")
@@ -528,8 +559,14 @@ class JobManager:
         job_id = secrets.token_urlsafe(12)
         volume_name = "bcell-vol-" + job_id
         with self.lock:
-            if self._active_count_locked() >= self.config.max_jobs:
-                raise RuntimeError("sandbox capacity reached (maximum %d concurrent jobs)" % self.config.max_jobs)
+            active_n, used_cpus, used_mem = self._active_resources_locked()
+            if (active_n >= self.config.max_jobs
+                    or used_cpus + cpus > self.config.total_cpus + 1e-9
+                    or used_mem + mem_mb > self.config.total_mem_mb):
+                raise RuntimeError(
+                    "sandbox capacity reached (jobs %d/%d, cpus %.1f/%.1f, mem %d/%d MB)" % (
+                        active_n, self.config.max_jobs, used_cpus + cpus, self.config.total_cpus,
+                        used_mem + mem_mb, self.config.total_mem_mb))
             job = {
                 "id": job_id, "kind": kind, "status": "queued", "volume_name": volume_name,
                 "created": time.time(), "deadline": time.monotonic() + timeout_s,
@@ -700,14 +737,24 @@ class JobManager:
         return 200, clean, None
 
     def health(self):
+        info = self.docker.image_info(self.config.image)
         with self.lock:
-            active = self._active_count_locked()
+            active, used_cpus, used_mem = self._active_resources_locked()
             return {
                 "status": "ok",
+                "server_name": self.config.name,
                 "active_jobs": active,
                 "max_jobs": self.config.max_jobs,
                 "available_slots": max(0, self.config.max_jobs - active),
+                "reserved_cpus": round(used_cpus, 2),
+                "max_cpus": round(self.config.total_cpus, 2),
+                "available_cpus": round(max(0.0, self.config.total_cpus - used_cpus), 2),
+                "reserved_mem_mb": used_mem,
+                "max_mem_mb": self.config.total_mem_mb,
+                "available_mem_mb": max(0, self.config.total_mem_mb - used_mem),
                 "image": self.config.image,
+                "image_id": info.get("image_id", "unknown"),
+                "image_revision": info.get("image_revision", "unknown"),
                 "runtime": self.config.runtime or "runc",
             }
 
@@ -791,7 +838,7 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         path = u.path
         if path == "/health":
-            return self._send_json(200, {"status": "ok"})
+            return self._send_json(200, self.server.manager.health())
         if not self._auth_ok():
             return self._send_json(401, {"error": "unauthorized"})
         m = re.match(r"^/v1/jobs/([A-Za-z0-9_-]+)$", path)
@@ -858,8 +905,9 @@ def main():
     srv.config = cfg
     srv.manager = mgr
     sys.stderr.write(
-        "bcell sandbox spawner on %s:%d image=%s runtime=%s max_jobs=%d\n"
-        % (cfg.host, cfg.port, cfg.image, cfg.runtime or "runc", cfg.max_jobs)
+        "bcell sandbox spawner %s on %s:%d image=%s runtime=%s max_jobs=%d cpus=%.1f mem=%dMB\n"
+        % (cfg.name, cfg.host, cfg.port, cfg.image, cfg.runtime or "runc", cfg.max_jobs,
+           cfg.total_cpus, cfg.total_mem_mb)
     )
     sys.stderr.flush()
     try:

@@ -119,11 +119,15 @@ Environment overrides:
 | `BCELLAPP_JOB_DISK_GB` / `BCELLAPP_JOBS_DISK_GB` | `10` / `200` | per-job / total `data/jobs` disk limits |
 | `BCELLAPP_ADMIN_PASSWORD` | unset | password for admin result/dataset deletion; unset disables those endpoints |
 | `BCELLAPP_COHORT_POLL` | `2` | seconds between cohort patient subprocess polls |
-| `BCELLAPP_SANDBOX_SPAWNER_URL` / `BCELLAPP_SANDBOX_TOKEN` | unset | enables isolated Julia execution through `sandbox/spawner.py`; setting the URL without a valid token fails closed at startup |
-| `BCELLAPP_SANDBOX_IMAGE` | `bcell-julia-worker:1.13.5` | fixed worker image used by the spawner |
-| `BCELLAPP_SANDBOX_SPAWNER_HOST` / `PORT` | `127.0.0.1` / `8788` | spawner bind address/port (keep loopback/private; never publish through the public tunnel) |
+| `BCELLAPP_SANDBOX_SPAWNER_URL` / `BCELLAPP_SANDBOX_TOKEN` | unset | single-worker sandbox setup; setting the URL without a valid token fails closed at startup |
+| `BCELLAPP_SANDBOX_WORKERS` / `_FILE` | unset | multi-worker pool list (`name|url|token;…` or JSON list) or a file containing it; enables least-loaded scheduling, capacity checks and failover across spawners |
+| `BCELLAPP_JOB_WORKERS` | `1` | concurrent app job dispatcher threads (set e.g. `3` to submit jobs to several sandbox workers at once; default preserves one-at-a-time local runs) |
+| `BCELLAPP_SANDBOX_IMAGE` | `bcell-julia-worker:1.13.5` | fixed worker image used by each spawner |
+| `BCELLAPP_SANDBOX_SERVER_NAME` | hostname | optional worker display name reported by `/health` |
+| `BCELLAPP_SANDBOX_SPAWNER_HOST` / `PORT` | `127.0.0.1` / `8788` | spawner bind address/port (keep loopback/private VPN; never publish through the public tunnel) |
+| `BCELLAPP_SANDBOX_TOTAL_CPUS` / `TOTAL_MEM_MB` | host CPUs / 80% host RAM | per-worker aggregate capacity reserved across concurrent jobs and reported by `/health` |
 | `BCELLAPP_SANDBOX_RUNTIME` | unset (`runc`) | optional container runtime, e.g. `runsc` for gVisor |
-| `BCELLAPP_SANDBOX_TIMEOUT_S` / `MAX_JOBS` | `14400` / `4` | spawner wall-clock timeout and concurrent-container cap |
+| `BCELLAPP_SANDBOX_TIMEOUT_S` / `MAX_JOBS` | `14400` / `4` | spawner wall-clock timeout and concurrent-container count cap |
 | `BCELLAPP_SANDBOX_MEM_MB` / `WORK_MB` / `OUTPUT_MB` | `MEM_LIMIT_GB×1024` / `4096` / `512` | per-job memory, monitored `/work` volume and output-archive limits |
 | `ONCOKB_API_BASE` | `https://www.oncokb.org/api/v1` | OncoKB REST endpoint; user API keys are sent only for the requested annotation and never stored |
 
@@ -141,7 +145,7 @@ helpers under `tools/` may also use pandas/plotly.
 
 ## Resource guardrails (protecting other users of the machine)
 
-- **One job at a time** (queue); jobs page shows queue position.
+- **Queueing and concurrency:** `BCELLAPP_JOB_WORKERS` dispatcher threads (default 1) pull jobs from the queue; each spawner also enforces `MAX_JOBS` plus aggregate CPU/memory reservations and reports available capacity via `/health`.
 - **Cores**: user-selectable (1–16 in the UI); the server clamps to
   `BCELLAPP_MAX_CORES` (default 16) and, on hosts with more than 8 CPUs, to
   `cpu_count − 4`.
@@ -176,7 +180,11 @@ The live workstation deployment uses per-user systemd units tracked in
   Build the worker image once with `bash sandbox/build_worker.sh` and configure
   the shared token/URL in `~/.config/bcell-model-app.env`. Rebuild the worker
   image after changing `julia/` or the worker entrypoint; the web auto-updater
-  does not rebuild Docker images.
+  does not rebuild Docker images. Multiple spawners on the same or other
+  Ubuntu hosts can be configured through `BCELLAPP_SANDBOX_WORKERS`; the
+  central scheduler chooses healthy workers with capacity (least-loaded),
+  spreads concurrent jobs and retries failed starts/interrupted jobs on an
+  alternate worker. See [sandbox/README.md](sandbox/README.md).
 
 Install/start the units on a host checkout (adjust paths if the repository is
 not at `~/bcellModelApp`):
@@ -216,7 +224,7 @@ internet (see [SECURITY.md](SECURITY.md)). An optional
 | `.github/workflows/ci.yml` | GitHub Actions CI: Python compile, unit tests, JavaScript syntax and shell checks |
 | `deploy/systemd/` | systemd user units for the live server, isolated Julia spawner and automatic GitHub update timer |
 | `tools/update_live.sh` | verifies, fast-forwards and restarts the live service from `origin/main` |
-| `sandbox/` | isolated Julia worker image (`Dockerfile.worker`), Docker spawner (`spawner.py`), client/process adapter (`client.py`) and safe archive helpers (`common.py`) |
+| `sandbox/` | isolated Julia worker image (`Dockerfile.worker`), Docker spawner (`spawner.py`), multi-worker pool/client/process adapter (`client.py`) and safe archive helpers (`common.py`) |
 | `SECURITY.md` / `NOTICE.md` | deployment trust boundary and licensing/attribution/provenance |
 | `cellcycle.py` | spatial snapshot cell-cycle phase analysis (Get_CC_transitions logic) |
 | `notebook_analyses.py` | notebook plotting/analysis detection + Julia analysis notebook export |

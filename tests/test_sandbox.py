@@ -13,6 +13,7 @@ import unittest
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from unittest import mock
 
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if APP_ROOT not in sys.path:
@@ -21,7 +22,7 @@ if APP_ROOT not in sys.path:
 from sandbox import common  # noqa: E402
 import server  # noqa: E402
 from sandbox import spawner  # noqa: E402
-from sandbox.client import SandboxClient, SandboxError, SandboxProcess  # noqa: E402
+from sandbox.client import SandboxClient, SandboxError, SandboxPool, SandboxProcess  # noqa: E402
 
 
 def _tar_with(entries):
@@ -177,6 +178,9 @@ class FakeDocker:
     def disk_usage_kb(self, container_id, timeout=8):
         return 0
 
+    def image_info(self, image):
+        return {"image_id": "sha256:test", "image_revision": "testrev"}
+
 
 class EnvPolicyTests(unittest.TestCase):
     def test_unrelated_host_env_is_ignored_even_when_large(self):
@@ -194,10 +198,13 @@ class SpawnerTests(unittest.TestCase):
     def _manager(self):
         cfg = spawner.SpawnerConfig()
         cfg.token = "test-token"
+        cfg.name = "test-worker"
         cfg.image = "test-image"
         cfg.max_jobs = 2
         cfg.max_timeout_s = 600
         cfg.max_mem_mb = 2048
+        cfg.total_cpus = 4.0
+        cfg.total_mem_mb = 2048
         cfg.max_work_mb = 1024
         cfg.max_output_mb = 16
         cfg.retain_s = 60
@@ -251,6 +258,36 @@ class SpawnerTests(unittest.TestCase):
             self.assertEqual(fake.volumes, ["bcell-vol-" + jid])
         finally:
             mgr.shutdown()
+
+    def test_health_reports_capacity_and_reserves_cpu_memory(self):
+        mgr, fake, cfg = self._manager()
+        try:
+            h = mgr.health()
+            self.assertEqual(h["server_name"], "test-worker")
+            self.assertEqual(h["max_jobs"], 2)
+            self.assertEqual(h["available_slots"], 2)
+            self.assertEqual(h["max_cpus"], 4.0)
+            self.assertEqual(h["max_mem_mb"], 2048)
+            self.assertEqual(h["image_revision"], "testrev")
+            files = common.build_input_archive({"bulk_config.json": b"{}"})
+            b64 = base64.b64encode(files).decode()
+            jid = mgr.submit({"kind": "bulk", "files_tar_b64": b64,
+                              "mem_limit_mb": 1024, "cpus": 2, "work_mb": 256})
+            h2 = mgr.health()
+            self.assertEqual(h2["active_jobs"], 1)
+            self.assertEqual(h2["available_slots"], 1)
+            self.assertEqual(h2["reserved_cpus"], 2.0)
+            self.assertEqual(h2["available_cpus"], 2.0)
+            self.assertEqual(h2["reserved_mem_mb"], 1024)
+            self.assertEqual(h2["available_mem_mb"], 1024)
+            with self.assertRaises(RuntimeError) as ctx:
+                mgr.submit({"kind": "bulk", "files_tar_b64": b64,
+                            "mem_limit_mb": 1024, "cpus": 4, "work_mb": 256})
+            self.assertIn("sandbox capacity reached", str(ctx.exception))
+            self.assertTrue(jid)
+        finally:
+            mgr.shutdown()
+
 
     def test_status_logs_and_archive_flow(self):
         mgr, fake, _ = self._manager()
@@ -413,6 +450,173 @@ class ServerSandboxJobTests(unittest.TestCase):
             server.RESULTS_DIR, server.JOBS_DIR = old_results, old_jobs
             server.importer_mod.RESULTS_ROOT = old_imp_root
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class FakeWorker:
+    def __init__(self, name, active=0, max_jobs=2, cpus=8.0, mem=8192,
+                 fail_submit=False, health_error=None):
+        self.name = name
+        self.active = active
+        self.reserved_cpus = 0.0
+        self.reserved_mem = 0
+        self.max_jobs = max_jobs
+        self.max_cpus = cpus
+        self.max_mem = mem
+        self.fail_submit = fail_submit
+        self.health_error = health_error
+        self.health_calls = 0
+        self.submitted = []
+        self.cancelled = []
+        self.archives = {}
+        self.next_id = 0
+        self.statuses = {}
+
+    def health(self, timeout=2.0):
+        self.health_calls += 1
+        if self.health_error:
+            raise SandboxError(self.health_error)
+        return {
+            "status": "ok", "active_jobs": self.active, "max_jobs": self.max_jobs,
+            "available_slots": max(0, self.max_jobs - self.active),
+            "reserved_cpus": self.reserved_cpus,
+            "available_cpus": max(0.0, self.max_cpus - self.reserved_cpus),
+            "max_cpus": self.max_cpus,
+            "reserved_mem_mb": self.reserved_mem,
+            "available_mem_mb": max(0, self.max_mem - self.reserved_mem),
+            "max_mem_mb": self.max_mem,
+        }
+
+    def submit_payload(self, payload):
+        if self.fail_submit:
+            raise SandboxError("submit failed")
+        self.next_id += 1
+        jid = "%s-job%d" % (self.name, self.next_id)
+        self.submitted.append((jid, payload))
+        self.active += 1
+        self.reserved_cpus += float(payload.get("cpus", 0))
+        self.reserved_mem += int(payload.get("mem_limit_mb", 0))
+        self.statuses[jid] = {"status": "running", "log": "started\n"}
+        return jid
+
+    def status(self, jid):
+        val = self.statuses[jid]
+        if isinstance(val, Exception):
+            raise val
+        if callable(val):
+            return val()
+        return val
+
+    def finish(self, jid, exit_code=0, log="done\n"):
+        self.statuses[jid] = {"status": "done" if exit_code == 0 else "failed",
+                              "exit_code": exit_code, "log": log}
+
+    def cancel(self, jid):
+        self.cancelled.append(jid)
+        self.statuses[jid] = {"status": "cancelled", "exit_code": 137, "log": "cancel\n"}
+        return {"id": jid, "status": "cancelled"}
+
+    def download_archive(self, jid, dest):
+        raw = self.archives.get(jid)
+        if raw is None:
+            raw = common.sanitize_output_tar(_tar_with([
+                ("output/", b"", "dir"),
+                ("output/series.csv", b"a\n", "file"),
+            ]))
+        with open(dest, "wb") as f:
+            f.write(raw)
+        return dest
+
+
+class PoolTests(unittest.TestCase):
+    def _pool(self, *fakes):
+        workers = [{"name": f.name, "url": "http://%s:8788" % f.name, "token": "tok"} for f in fakes]
+        pool = SandboxPool(workers, default_timeout_s=60)
+        pool.clients = {f.name: f for f in fakes}
+        return pool
+
+    def test_least_loaded_spreads_concurrent_jobs(self):
+        a, b = FakeWorker("a"), FakeWorker("b")
+        pool = self._pool(a, b)
+        p1 = SandboxProcess(pool, "bulk", {"bulk_config.json": b"{}"}, {}, _LogSink(), timeout_s=60)
+        self.assertEqual(p1.worker, "a")
+        p2 = SandboxProcess(pool, "bulk", {"bulk_config.json": b"{}"}, {}, _LogSink(), timeout_s=60)
+        self.assertEqual(p2.worker, "b")
+        a.finish(p1.sandbox_id)
+        b.finish(p2.sandbox_id)
+        self.assertEqual(p1.poll(), 0)
+        self.assertEqual(p2.poll(), 0)
+
+    def test_capacity_skips_full_worker_and_submit_failure_fails_over(self):
+        a = FakeWorker("a", active=2, max_jobs=2)
+        b = FakeWorker("b", active=0)
+        pool = self._pool(a, b)
+        p = SandboxProcess(pool, "bulk", {"bulk_config.json": b"{}"}, {}, _LogSink(),
+                           timeout_s=60, cpus=2, mem_limit_mb=512)
+        self.assertEqual(p.worker, "b")
+        self.assertEqual(a.submitted, [])
+        b.finish(p.sandbox_id)
+        self.assertEqual(p.poll(), 0)
+
+        a2 = FakeWorker("a2", fail_submit=True)
+        b2 = FakeWorker("b2")
+        pool2 = self._pool(a2, b2)
+        p2 = SandboxProcess(pool2, "bulk", {"bulk_config.json": b"{}"}, {}, _LogSink(),
+                            timeout_s=60, cpus=2, mem_limit_mb=512)
+        self.assertEqual(p2.worker, "b2")
+        self.assertTrue(p2._pool._circuits[a2.name]["failures"] > 0)
+        b2.finish(p2.sandbox_id)
+        self.assertEqual(p2.poll(), 0)
+
+    def test_midrun_worker_loss_retries_on_another_worker(self):
+        a = FakeWorker("a")
+        b = FakeWorker("b")
+        pool = self._pool(a, b)
+        log = _LogSink()
+        p = SandboxProcess(pool, "bulk", {"bulk_config.json": b"{}"}, {}, log,
+                           timeout_s=60, cpus=2, mem_limit_mb=512)
+        self.assertEqual(p.worker, "a")
+        a.statuses[p.sandbox_id] = SandboxError("job lost", status_code=404)
+        self.assertIsNone(p.poll())  # discovers loss and resubmits to b
+        self.assertEqual(p.worker, "b")
+        self.assertIsNone(p.poll())  # still running on b
+        b.finish(p.sandbox_id, exit_code=0, log="done on b\n")
+        self.assertEqual(p.poll(), 0)
+        self.assertIn("retrying on another worker", log.getvalue())
+        self.assertEqual(len(b.submitted), 1)
+
+    def test_all_workers_unavailable_raises(self):
+        pool = self._pool(FakeWorker("a", health_error="down"), FakeWorker("b", health_error="down"))
+        with self.assertRaises(SandboxError):
+            SandboxProcess(pool, "bulk", {"bulk_config.json": b"{}"}, {}, _LogSink(), timeout_s=60)
+
+    def test_server_parser_and_client_factory(self):
+        raw = "jlp|http://100.64.0.1:8788|t1;server2|http://100.64.0.2:8788|t2"
+        workers, err = server.parse_sandbox_workers(raw)
+        self.assertIsNone(err)
+        self.assertEqual([w["name"] for w in workers], ["jlp", "server2"])
+        self.assertEqual(workers[1]["token"], "t2")
+        workers2, err2 = server.parse_sandbox_workers("a|http://x:8788;b|http://y:8788", token_default="shared")
+        self.assertIsNone(err2)
+        self.assertEqual({w["name"]: w["token"] for w in workers2}, {"a": "shared", "b": "shared"})
+        js = json.dumps([{"name": "j", "url": "http://j:8788/", "token": "t"}])
+        workers3, err3 = server.parse_sandbox_workers(js)
+        self.assertIsNone(err3)
+        self.assertEqual(workers3[0]["url"], "http://j:8788")
+        for bad in ("dup|http://a:1|t;dup|http://b:1|t", "onlyname|http://a:1", "a|ftp://x|t", "x|http://a:1"):
+            w, e = server.parse_sandbox_workers(bad)
+            self.assertEqual(w, [])
+            self.assertIsNotNone(e)
+        with mock.patch.object(server, "SANDBOX_WORKERS", workers), \
+             mock.patch.object(server, "SANDBOX_CONFIG_ERROR", None), \
+             mock.patch.object(server, "SANDBOX_URL", ""), \
+             mock.patch.object(server, "_SANDBOX_CLIENT", None):
+            c = server._get_sandbox_client()
+            self.assertIsInstance(c, SandboxPool)
+            self.assertEqual(len(c), 2)
+
+
+class _LogSink(io.StringIO):
+    pass
 
 
 class ServerSandboxHelperTests(unittest.TestCase):

@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -1083,7 +1084,15 @@ def import_bulk_outdir(outdir, meta_extra, slug):
 
 
 
+RESULTS_IO_LOCK = threading.RLock()
+
+
 def build_index():
+    with RESULTS_IO_LOCK:
+        return _build_index_locked()
+
+
+def _build_index_locked():
     entries = []
     if os.path.isdir(RESULTS_ROOT):
         for slug in sorted(os.listdir(RESULTS_ROOT)):

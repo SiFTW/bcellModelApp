@@ -105,6 +105,78 @@ ADMIN_PASSWORD = os.environ.get("BCELLAPP_ADMIN_PASSWORD", "")
 # app still runs on a development workstation without Docker.
 SANDBOX_URL = os.environ.get("BCELLAPP_SANDBOX_SPAWNER_URL", "").strip()
 SANDBOX_TOKEN = os.environ.get("BCELLAPP_SANDBOX_TOKEN", "").strip()
+SANDBOX_WORKERS_RAW = os.environ.get("BCELLAPP_SANDBOX_WORKERS", "").strip()
+SANDBOX_WORKERS_FILE = os.environ.get("BCELLAPP_SANDBOX_WORKERS_FILE", "").strip()
+SANDBOX_CONFIG_ERROR = None
+
+
+def parse_sandbox_workers(raw="", token_default="", path=""):
+    """Parse multi-worker config (JSON list or name|url|token;... / file).
+
+    JSON entries are objects with name, url and optional token (token_default
+    fallback).  The compact form is ``name|url|token;name2|url2|token2``; the
+    third field may be omitted when a shared token is supplied.
+    """
+    text = str(raw or "").strip()
+    if not text and path:
+        with open(str(path), encoding="utf-8") as f:
+            text = f.read().strip()
+    if not text:
+        return [], None
+    entries = []
+    try:
+        if text.lstrip().startswith("["):
+            arr = json.loads(text)
+            if not isinstance(arr, list):
+                raise ValueError("workers JSON must be a list")
+            for item in arr:
+                if not isinstance(item, dict):
+                    raise ValueError("each worker must be an object")
+                entries.append({
+                    "name": str(item.get("name") or "").strip(),
+                    "url": str(item.get("url") or "").strip().rstrip("/"),
+                    "token": str(item.get("token") or token_default or "").strip(),
+                })
+        else:
+            for part in text.split(";"):
+                part = part.strip()
+                if not part:
+                    continue
+                bits = [b.strip() for b in part.split("|")]
+                if len(bits) < 2 or len(bits) > 3:
+                    raise ValueError("expected name|url|token entry")
+                entries.append({
+                    "name": bits[0],
+                    "url": bits[1].rstrip("/"),
+                    "token": (bits[2] if len(bits) == 3 and bits[2] else str(token_default or "")).strip(),
+                })
+    except (ValueError, json.JSONDecodeError) as e:
+        return [], "invalid BCELLAPP_SANDBOX_WORKERS: %s" % (e,)
+    seen = set()
+    for i, w in enumerate(entries):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", w["name"] or ""):
+            return [], "invalid sandbox worker name at entry %d" % (i + 1,)
+        if w["name"] in seen:
+            return [], "duplicate sandbox worker name: %s" % (w["name"],)
+        seen.add(w["name"])
+        if not re.match(r"^https?://[^/\s]+", w["url"] or ""):
+            return [], "invalid URL for sandbox worker %s" % (w["name"],)
+        if not w["token"]:
+            return [], "missing token for sandbox worker %s" % (w["name"],)
+    return entries, None
+
+
+try:
+    if SANDBOX_WORKERS_RAW or SANDBOX_WORKERS_FILE:
+        SANDBOX_WORKERS, SANDBOX_CONFIG_ERROR = parse_sandbox_workers(
+            SANDBOX_WORKERS_RAW, SANDBOX_TOKEN, SANDBOX_WORKERS_FILE)
+    elif SANDBOX_URL and SANDBOX_TOKEN:
+        SANDBOX_WORKERS = [{"name": "default", "url": SANDBOX_URL.rstrip("/"), "token": SANDBOX_TOKEN}]
+    else:
+        SANDBOX_WORKERS = []
+except Exception as _sandbox_cfg_e:  # noqa: BLE001
+    SANDBOX_WORKERS = []
+    SANDBOX_CONFIG_ERROR = str(_sandbox_cfg_e)
 try:
     SANDBOX_TIMEOUT_S = int(os.environ.get("BCELLAPP_SANDBOX_TIMEOUT_S", str(4 * 3600)))
 except (TypeError, ValueError):
@@ -132,7 +204,7 @@ import importer as importer_mod  # noqa: E402
 
 
 def sandbox_mode_enabled():
-    return bool(SANDBOX_URL and SANDBOX_TOKEN and sandbox_client_mod is not None)
+    return bool(SANDBOX_WORKERS and not SANDBOX_CONFIG_ERROR and sandbox_client_mod is not None)
 
 
 def _get_sandbox_client():
@@ -141,8 +213,13 @@ def _get_sandbox_client():
         raise RuntimeError("Julia sandbox is not configured")
     with _SANDBOX_CLIENT_LOCK:
         if _SANDBOX_CLIENT is None:
-            _SANDBOX_CLIENT = sandbox_client_mod.SandboxClient(
-                SANDBOX_URL, SANDBOX_TOKEN, default_timeout_s=SANDBOX_TIMEOUT_S)
+            if len(SANDBOX_WORKERS) == 1:
+                w = SANDBOX_WORKERS[0]
+                _SANDBOX_CLIENT = sandbox_client_mod.SandboxClient(
+                    w["url"], w["token"], default_timeout_s=SANDBOX_TIMEOUT_S)
+            else:
+                _SANDBOX_CLIENT = sandbox_client_mod.SandboxPool(
+                    SANDBOX_WORKERS, default_timeout_s=SANDBOX_TIMEOUT_S)
         return _SANDBOX_CLIENT
 
 
@@ -1110,8 +1187,9 @@ def _run_cohort_job(job_id, spec, jobdir, outdir, logpath, env, status, t_start,
     spec2["_job_id"] = job_id
     spec2["_screen"] = screen_on
     spec2["model_id"] = spec.get("model_id", "tf7-combined")
-    slug, meta = cohort_mod.import_cohort_result(ds, patient_outputs, spec2, slug="cohort-" + job_id)
-    importer_mod.build_index()
+    with importer_mod.RESULTS_IO_LOCK:
+        slug, meta = cohort_mod.import_cohort_result(ds, patient_outputs, spec2, slug="cohort-" + job_id)
+        importer_mod.build_index()
     # Stored result now contains per-patient series/metrics; remove duplicate raw bulk output.
     try:
         shutil.rmtree(patients_root, ignore_errors=True)
@@ -1471,22 +1549,23 @@ def run_job(job_id):
                 meta_extra["condition"] = cond_name
                 meta_extra["run_group"] = job_id
                 meta_extra["group_title"] = base_name
-            if spec.get("mode") == "spatial":
-                if n_rep == 1:
-                    rd = spatial_rundirs[0] if spatial_rundirs else None
-                    res = importer_mod.import_spatial_run_dir(rd, screened=_screen_on, slug_override=slug,
-                                                              meta_extra=meta_extra) if rd else None
+            with importer_mod.RESULTS_IO_LOCK:
+                if spec.get("mode") == "spatial":
+                    if n_rep == 1:
+                        rd = spatial_rundirs[0] if spatial_rundirs else None
+                        res = importer_mod.import_spatial_run_dir(rd, screened=_screen_on, slug_override=slug,
+                                                                  meta_extra=meta_extra) if rd else None
+                    else:
+                        res = importer_mod.import_spatial_replicate_dirs(spatial_rundirs, screened=_screen_on,
+                                                                         slug_override=slug, meta_extra=meta_extra)
                 else:
-                    res = importer_mod.import_spatial_replicate_dirs(spatial_rundirs, screened=_screen_on,
-                                                                     slug_override=slug, meta_extra=meta_extra)
-            else:
-                if n_rep == 1:
-                    res = importer_mod.import_bulk_outdir(rep_outdirs[0], meta_extra, slug)
-                else:
-                    res = importer_mod.import_bulk_replicate_outdirs(rep_outdirs, meta_extra, slug)
-            if not res:
-                raise RuntimeError("no imported output produced")
-            importer_mod.build_index()
+                    if n_rep == 1:
+                        res = importer_mod.import_bulk_outdir(rep_outdirs[0], meta_extra, slug)
+                    else:
+                        res = importer_mod.import_bulk_replicate_outdirs(rep_outdirs, meta_extra, slug)
+                if not res:
+                    raise RuntimeError("no imported output produced")
+                importer_mod.build_index()
             imported_slugs.append(res)
             if multi:
                 status["result_slugs"] = list(imported_slugs)
@@ -2805,13 +2884,14 @@ class Handler(BaseHTTPRequestHandler):
                 rdir = os.path.realpath(os.path.join(RESULTS_DIR, slug))
                 if os.path.dirname(rdir) != results_base or not os.path.isdir(rdir):
                     return self._err(404, "unknown result")
-                shutil.rmtree(rdir)
-                with _disk_size_lock:
-                    _disk_size_cache.clear()
-                try:
-                    importer_mod.build_index()
-                except Exception:
-                    pass
+                with importer_mod.RESULTS_IO_LOCK:
+                    shutil.rmtree(rdir)
+                    with _disk_size_lock:
+                        _disk_size_cache.clear()
+                    try:
+                        importer_mod.build_index()
+                    except Exception:
+                        pass
                 return self._json({"ok": True, "deleted": slug})
             m = re.match(r"^/api/cohort/datasets/([^/]+)$", u.path)
             if m:
@@ -7727,18 +7807,25 @@ def main():
             st["status"] = "queued"
             write_status(st["id"], st)
             job_queue.put(st["id"])
-    if SANDBOX_URL and not sandbox_mode_enabled():
-        print("ERROR: BCELLAPP_SANDBOX_SPAWNER_URL is set but the sandbox client/token is unavailable; refusing local Julia fallback.", flush=True)
+    if (SANDBOX_URL or SANDBOX_WORKERS_RAW or SANDBOX_WORKERS_FILE or SANDBOX_CONFIG_ERROR) and not sandbox_mode_enabled():
+        detail = SANDBOX_CONFIG_ERROR or "sandbox client/token configuration is incomplete"
+        print("ERROR: sandbox configuration is invalid (%s); refusing local Julia fallback." % detail, flush=True)
         raise SystemExit(2)
-    threading.Thread(target=worker_loop, daemon=True).start()
+    try:
+        job_workers = max(1, min(32, int(os.environ.get("BCELLAPP_JOB_WORKERS", "1") or "1")))
+    except (TypeError, ValueError):
+        job_workers = 1
+    for _wi in range(job_workers):
+        threading.Thread(target=worker_loop, daemon=True, name="job-worker-%d" % (_wi + 1)).start()
     if not ADMIN_PASSWORD:
         print("NOTE: BCELLAPP_ADMIN_PASSWORD is not set; admin delete endpoints are disabled.", flush=True)
     elif ADMIN_PASSWORD == "bcell-admin":
         print("WARNING: BCELLAPP_ADMIN_PASSWORD is the example value; choose a strong secret for shared deployments.", flush=True)
     if sandbox_mode_enabled():
-        print("Julia execution: isolated sandbox spawner at %s" % SANDBOX_URL, flush=True)
+        print("Julia execution: isolated sandbox workers [%s]; concurrent job workers=%d" % (
+            ", ".join("%s=%s" % (w["name"], w["url"]) for w in SANDBOX_WORKERS), job_workers), flush=True)
     else:
-        print("Julia execution: local host binary (%s); configure BCELLAPP_SANDBOX_SPAWNER_URL for isolated jobs" % JULIA_BIN, flush=True)
+        print("Julia execution: local host binary (%s); configure sandbox worker URLs for isolated jobs" % JULIA_BIN, flush=True)
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"B-cell model app on {HOST}:{PORT} (max cores {MAX_CORES}, mem limit {MEM_LIMIT_GB} GiB, "
           f"job disk limit {JOB_DISK_LIMIT_GB} GiB, jobs disk cap {JOBS_DISK_LIMIT_GB} GiB)", flush=True)

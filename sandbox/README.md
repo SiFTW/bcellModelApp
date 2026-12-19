@@ -9,7 +9,7 @@ server host.
 | Path | Purpose |
 |---|---|
 | `sandbox/spawner.py` | Docker job spawner: fixed worker image, token auth, resource/timeout limits, sanitized tar I/O (requires Docker Engine + `docker` CLI on the spawner host) |
-| `sandbox/client.py` | Stdlib HTTP client + Popen-like adapter used by `server.py` |
+| `sandbox/client.py` | Stdlib HTTP client, multi-worker scheduler pool (health checks, least-loaded selection, failover) + Popen-like process adapter used by `server.py` |
 | `sandbox/common.py` | Safe input/output tar validation and extraction helpers |
 | `sandbox/Dockerfile.worker` | Pinned Julia 1.13.5 worker image with precompiled project dependencies |
 | `sandbox/worker/run-job.sh` | Worker entrypoint for bulk, spatial and notebook-curve jobs |
@@ -42,6 +42,43 @@ server host.
   `runsc` from gVisor) for stronger kernel isolation. GVisor/Kata or a
   dedicated worker host/VM is recommended before allowing untrusted public
   code; plain Docker shares the host kernel.
+
+## Multiple Ubuntu worker servers
+
+Each host runs the same `spawner.py` service and the same pinned worker image;
+the central app remains the single UI/result store. Workers need no shared
+filesystem and expose no public route—the central server calls their `/health`
+and job APIs over Tailscale/WireGuard or another private network (or a
+Cloudflare Tunnel protected with an Access service token).
+
+On every worker set:
+`BCELLAPP_SANDBOX_SERVER_NAME`, `BCELLAPP_SANDBOX_IMAGE` (same tag/digest),
+`BCELLAPP_SANDBOX_TOKEN` (per-host secret if desired),
+`BCELLAPP_SANDBOX_TOTAL_CPUS` / `TOTAL_MEM_MB` (host capacity budget) and
+`BCELLAPP_SANDBOX_MAX_JOBS`. `/health` reports active jobs, available slots,
+reserved/available CPU and memory, image ID/revision and runtime.
+
+On the central app configure the worker list plus concurrent dispatcher
+threads, e.g.:
+
+```bash
+BCELLAPP_SANDBOX_WORKERS=jlp|http://100.64.0.1:8788|token1;server2|http://100.64.0.2:8788|token2;server3|http://100.64.0.3:8788|token3
+BCELLAPP_JOB_WORKERS=3
+# Alternatively put a JSON list in BCELLAPP_SANDBOX_WORKERS or point
+# BCELLAPP_SANDBOX_WORKERS_FILE at a file containing JSON / compact entries.
+```
+
+The scheduler probes healthy workers in parallel (with circuit breakers),
+selects the least-loaded healthy worker with enough free CPU, memory and
+slots, spreads concurrent submissions, and retries failed submissions or
+interrupted jobs on another worker. Each retry starts the deterministic task
+from scratch in a fresh container; the result is imported once under the
+central lock. `BCELLAPP_SANDBOX_SPAWNER_URL` remains supported for one worker.
+
+For reproducibility all workers must run the same worker image revision.
+`/health` exposes `image_id`/`image_revision`; build/push one image from the
+central checkout (or GHCR) and pull it on all servers before restarting their
+spawners.
 
 ## Build the worker image
 
@@ -81,10 +118,10 @@ systemctl --user enable --now bcell-sandbox-spawner.service
 systemctl --user restart bcell-model-app.service
 ```
 
-The web server logs `Julia execution: isolated sandbox spawner ...` at startup
-when enabled. Without `BCELLAPP_SANDBOX_SPAWNER_URL` it falls back to local
-Julia for workstation development; if the URL is set but token/client setup is
-invalid, startup fails closed instead of silently running Julia on the host.
+The web server logs the sandbox worker list and job-worker count at startup
+when enabled. Without a worker URL/list it falls back to local Julia for
+workstation development; if worker configuration is present but invalid,
+startup fails closed instead of silently running Julia on the host.
 
 ## Runtime notes
 

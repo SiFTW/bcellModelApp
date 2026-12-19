@@ -15,16 +15,20 @@ system.
   read-only root filesystem, dropped capabilities, no host mounts, non-root
   UID and CPU/memory/PID/time/output limits. The web process then needs neither
   Julia nor the Docker socket.
-- **Sandbox limitations:** the spawner still has Docker access and is therefore
-  a privileged control-plane service (Docker CLI + socket); keep it on
-  loopback/private networking
-  and protect it with a strong `BCELLAPP_SANDBOX_TOKEN`. Never expose port 8788
-  through Cloudflare Tunnel or a public interface. Plain Docker containers
-  share the host kernel; for anonymous/untrusted public code execution use a
-  stronger runtime such as gVisor (`BCELLAPP_SANDBOX_RUNTIME=runsc`) or a
-  dedicated microVM/worker host, plus authentication/quotas on the web API.
-  Setting `BCELLAPP_SANDBOX_SPAWNER_URL` without a valid token/client fails
-  closed at startup; without that URL, development falls back to local Julia.
+- **Sandbox limitations:** each spawner still has Docker access and is
+  therefore a privileged control-plane service (Docker CLI + socket); keep it
+  on loopback/private networking and protect it with strong per-worker
+  `BCELLAPP_SANDBOX_TOKEN` values. Never expose port 8788 through Cloudflare
+  Tunnel or a public interface. Plain Docker containers share the host kernel;
+  for anonymous/untrusted public code execution use a stronger runtime such as
+  gVisor (`BCELLAPP_SANDBOX_RUNTIME=runsc`) or a dedicated microVM/worker host,
+  plus authentication/quotas on the web API. Invalid sandbox worker
+  configuration fails closed at startup; without any worker URL/list,
+  development falls back to local Julia.
+- **Multi-worker pool:** workers are stateless and authenticated separately;
+  the central app stores results and job metadata. Keep all worker control
+  endpoints on a private VPN/network, use the same worker image revision on
+  every host, and do not put public tunnels directly in front of spawners.
 - The HTTP API has no user authentication. Deploy it only on a private network
   (for example a host firewall or a WireGuard/Tailscale tailnet) or behind an
   authenticated TLS reverse proxy. Do not expose it directly to the public
