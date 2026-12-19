@@ -607,7 +607,8 @@ class PoolTests(unittest.TestCase):
             server.JOBS_DIR = tmp
             server.job_queue = queue.Queue()
             for jid, status in [("run1", "running"), ("queued1", "queued"), ("done1", "done")]:
-                server.write_status(jid, {"id": jid, "status": status, "progress": {"stage": "running"},
+                server.write_status(jid, {"id": jid, "status": status,
+                                          "progress": {"stage": "running", "server": "jlp"},
                                           "error": "old"})
             n = server.requeue_inflight_jobs()
             self.assertEqual(n, 2)
@@ -619,10 +620,32 @@ class PoolTests(unittest.TestCase):
             self.assertEqual(r["status"], "queued")
             self.assertIsNone(r["error"])
             self.assertIn("requeued", r["progress"]["detail"])
+            self.assertNotIn("server", r["progress"])
             self.assertEqual(server.read_status("done1")["status"], "done")
         finally:
             server.JOBS_DIR, server.job_queue = old_jobs, old_q
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_sandbox_server_progress_tracks_worker_and_failover(self):
+        class Proc:
+            is_sandbox = True
+            worker = "priti"
+
+        proc = Proc()
+        status = {"progress": {"stage": "running"}}
+        server._record_sandbox_server(status, proc)
+        self.assertEqual(status["progress"]["server"], "priti")
+        proc.worker = "jeanlucpackard"
+        server._record_sandbox_server(status, proc)
+        self.assertEqual(status["progress"]["server"], "jeanlucpackard")
+
+        class LocalProc:
+            pid = 1
+
+        server._record_sandbox_server(status, LocalProc())
+        self.assertEqual(status["progress"]["server"], "jeanlucpackard")
+        server._clear_progress_server(status)
+        self.assertNotIn("server", status["progress"])
 
     def test_server_parser_and_client_factory(self):
         raw = "jlp|http://100.64.0.1:8788|t1;server2|http://100.64.0.2:8788|t2"
@@ -648,6 +671,13 @@ class PoolTests(unittest.TestCase):
             c = server._get_sandbox_client()
             self.assertIsInstance(c, SandboxPool)
             self.assertEqual(len(c), 2)
+        with mock.patch.object(server, "SANDBOX_WORKERS", [workers[0]]), \
+             mock.patch.object(server, "SANDBOX_CONFIG_ERROR", None), \
+             mock.patch.object(server, "SANDBOX_URL", ""), \
+             mock.patch.object(server, "_SANDBOX_CLIENT", None):
+            c1 = server._get_sandbox_client()
+            self.assertIsInstance(c1, SandboxClient)
+            self.assertEqual(c1.worker_name, "jlp")
 
 
 class _LogSink(io.StringIO):

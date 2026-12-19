@@ -217,6 +217,7 @@ def _get_sandbox_client():
                 w = SANDBOX_WORKERS[0]
                 _SANDBOX_CLIENT = sandbox_client_mod.SandboxClient(
                     w["url"], w["token"], default_timeout_s=SANDBOX_TIMEOUT_S)
+                _SANDBOX_CLIENT.worker_name = w["name"]
             else:
                 _SANDBOX_CLIENT = sandbox_client_mod.SandboxPool(
                     SANDBOX_WORKERS, default_timeout_s=SANDBOX_TIMEOUT_S)
@@ -296,6 +297,26 @@ def _sandbox_process(kind, files, env, log_file, jobdir=None, outdir=None, statu
         work_mb=work_mb, output_limit_mb=SANDBOX_OUTPUT_LIMIT_MB,
         want_output=want_output,
     )
+
+
+def _record_sandbox_server(status, proc):
+    """Record which sandbox worker is currently running the job's process."""
+    if not isinstance(status, dict) or not getattr(proc, "is_sandbox", False):
+        return
+    worker = getattr(proc, "worker", None)
+    if not worker:
+        return
+    progress = status.get("progress")
+    if not isinstance(progress, dict):
+        progress = {}
+        status["progress"] = progress
+    progress["server"] = str(worker)
+
+
+def _clear_progress_server(status):
+    progress = status.get("progress") if isinstance(status, dict) else None
+    if isinstance(progress, dict):
+        progress.pop("server", None)
 
 ZERO_CURVE = [[0, 0], [100000, 0]]
 PACKAGED_CPG_CURVE = [[0, 1], [4320, 1], [4321, 0], [8640, 0]]
@@ -1097,6 +1118,7 @@ def _run_cohort_job(job_id, spec, jobdir, outdir, logpath, env, status, t_start,
             last_disk_check = 0.0
             while True:
                 rc = proc.poll()
+                _record_sandbox_server(status, proc)
                 now = time.time()
                 elapsed = int(now - t_start)
                 status["progress"]["elapsed_seconds"] = elapsed
@@ -1404,6 +1426,7 @@ def run_job(job_id):
                 total_hint = None
                 while True:
                     rc = proc.poll()
+                    _record_sandbox_server(status, proc)
                     now = time.time()
                     elapsed = int(now - t_start)
                     status["progress"]["elapsed_seconds"] = elapsed
@@ -1634,6 +1657,7 @@ def requeue_inflight_jobs():
             progress = st.get("progress") if isinstance(st.get("progress"), dict) else {}
             progress["stage"] = "queued"
             progress["detail"] = "requeued after application restart"
+            progress.pop("server", None)
             st["progress"] = progress
             write_status(st["id"], st)
             job_queue.put(st["id"])
@@ -1655,6 +1679,7 @@ def worker_loop():
                     progress = st.get("progress") if isinstance(st.get("progress"), dict) else {}
                     progress["stage"] = "queued"
                     progress["detail"] = "waiting for an available sandbox worker: %s" % e
+                    progress.pop("server", None)
                     st["progress"] = progress
                     write_status(job_id, st)
                     _requeue_job_later(job_id, 5.0)

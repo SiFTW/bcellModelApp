@@ -2888,6 +2888,7 @@ function progressBlockHTML(progress, resources, status) {
     '<span class="progress-fill" style="width:' + pct.toFixed(1) + '%"></span></div>';
   if (progress && progress.detail) html += '<div class="progress-detail muted">' + esc(progress.detail) + '</div>';
   const bits = [];
+  if (progress && progress.server) bits.push('<span class="progress-server">Server: <strong>' + esc(progress.server) + '</strong></span>');
   if (progress && progress.elapsed_seconds !== null && progress.elapsed_seconds !== undefined) bits.push(esc(elapsedText(progress.elapsed_seconds)));
   if (progress && progress.queue_position !== null && progress.queue_position !== undefined) bits.push('Queue position: ' + esc(progress.queue_position));
   if (resources && resources.cores !== null && resources.cores !== undefined) bits.push(esc(resources.cores) + ' CPU cores');
