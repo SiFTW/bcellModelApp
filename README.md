@@ -92,8 +92,8 @@ mid-hour), so no simulation time is skipped after divisions.
 ## Run it
 
 Requirements: Python 3.8+ for the web server (standard library only; no pip
-installs), Julia 1.13.5 for simulation jobs, and Node.js only for optional
-JavaScript syntax checks/CI.
+installs; CI covers Python 3.10 and 3.12), Julia 1.13.5 for simulation jobs,
+and Node.js only for optional JavaScript syntax checks/CI.
 
 ```bash
 BCELLAPP_JULIA=/path/to/julia-1.13.5/bin/julia python3 server.py   # http://127.0.0.1:8030/
@@ -304,7 +304,7 @@ following boundaries are explicit for scientific interpretation:
 - **Test coverage.** Automated tests cover catalogue/model contracts, cohort
   mapping/statistics and path-validation regressions; the full Julia solver
   requires Julia 1.13.5 and is validated separately using the documented manual
-  commands. CI checks Python (3.8 and 3.12), JavaScript syntax and shell
+  commands. CI checks Python (3.10 and 3.12), JavaScript syntax and shell
   syntax.
 
 ## Testing and continuous integration
