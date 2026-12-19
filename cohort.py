@@ -20,6 +20,7 @@ No result is fabricated when OncoKB/network is unavailable: annotation errors
 are reported to the caller and existing local mappings keep working.
 """
 import csv
+import gzip
 import io
 import json
 import math
@@ -33,6 +34,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -41,6 +43,7 @@ COHORT_DIR = os.path.join(DATA_DIR, "cohort")
 DATASETS_DIR = os.path.join(COHORT_DIR, "datasets")
 RESULTS_ROOT = os.path.join(DATA_DIR, "results")
 DEFAULT_TABLE_PATH = os.path.join(COHORT_DIR, "muts2params_norris.csv")
+BUILTIN_REPRO_DIR = os.path.join(COHORT_DIR, "reproduced")
 ONCOKB_BASE = os.environ.get("ONCOKB_API_BASE", "https://www.oncokb.org/api/v1").rstrip("/")
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
 MAX_EXTRACT_BYTES = 4 * 1024 ** 3
@@ -49,6 +52,7 @@ MAX_TAR_MEMBERS = 60000
 
 _DATASET_LOCK = threading.RLock()
 _TABLE_CACHE = {"mtime": None, "rows": None}
+_BUILTIN_ENSURED = False
 
 
 # ---------------------------------------------------------------------------
@@ -2060,7 +2064,7 @@ def generate_cohort_repro_zip(slug):
             if os.path.isfile(path):
                 zf.write(path, arcname or os.path.basename(path))
         for fn in ("metadata.json", "patients.json", "metrics.csv", "metrics.json", "clinical.csv",
-                   "patient_parameters.csv", "series.csv"):
+                   "patient_parameters.csv", "series.csv", "figure_presets.json"):
             add_file(os.path.join(rdir, fn), fn)
         # Include top-level cohort config / tables where present
         for pm in payload.get("patients") or []:
@@ -2108,6 +2112,112 @@ def generate_cohort_repro_zip(slug):
     return buf.getvalue()
 
 
+def _write_builtin_result_files(bundle, force=False):
+    """Materialize one tracked reproduced-cohort bundle into data/results/<slug>."""
+    slug = str(bundle.get("slug") or "").strip()
+    if not slug or not valid_dataset_id(slug):
+        raise ValueError("invalid builtin cohort slug")
+    rdir = os.path.join(RESULTS_ROOT, slug)
+    meta = bundle.get("metadata") or {}
+    if os.path.isfile(os.path.join(rdir, "metadata.json")) and not force:
+        return meta
+    os.makedirs(rdir, exist_ok=True)
+    _json_dump(os.path.join(rdir, "metadata.json"), meta)
+    _json_dump(os.path.join(rdir, "patients.json"), bundle.get("patients") or {"slug": slug, "patients": []})
+    metrics = bundle.get("metrics") or {}
+    _json_dump(os.path.join(rdir, "metrics.json"), metrics)
+    fp = bundle.get("figure_presets")
+    if isinstance(fp, dict):
+        _json_dump(os.path.join(rdir, "figure_presets.json"), fp)
+    patients = (bundle.get("patients") or {}).get("patients") or []
+    # metrics.csv
+    catalog = meta.get("metrics_catalog") or {}
+    all_metrics = catalog.get("all") or []
+    with open(os.path.join(rdir, "metrics.csv"), "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["patient_id", "status"] + all_metrics)
+        for p in patients:
+            pid = str(p.get("patient_id"))
+            mvals = metrics.get(pid) or {}
+            w.writerow([pid, p.get("status", "completed")] + [_fmt_num(mvals.get(k)) if mvals.get(k) is not None else "" for k in all_metrics])
+    # clinical.csv
+    clin_cols = []
+    for p in patients:
+        for k in (p.get("clinical") or {}):
+            if k not in clin_cols:
+                clin_cols.append(k)
+    sids = [str(m.get("id")) for m in (meta.get("clinical_metrics") or []) if m.get("id")]
+    with open(os.path.join(rdir, "clinical.csv"), "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["patient_id", "sample_ids"] + clin_cols + ["SURVIVAL_" + x + "_MONTHS" for x in sids] + ["SURVIVAL_" + x + "_EVENT" for x in sids])
+        for p in patients:
+            clin = p.get("clinical") or {}
+            surv = p.get("survival") or {}
+            row = [str(p.get("patient_id")), ",".join(p.get("sample_ids") or [])]
+            row += [clin.get(k, "") for k in clin_cols]
+            for sid in sids:
+                sv = surv.get(sid) or {}
+                row.append(_fmt_num(sv.get("time")) if sv.get("time") is not None else "")
+            for sid in sids:
+                sv = surv.get(sid) or {}
+                row.append(str(sv.get("event")) if sv.get("event") is not None else "")
+            w.writerow(row)
+    # patient_parameters.csv
+    with open(os.path.join(rdir, "patient_parameters.csv"), "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["patient_id", "parameter", "multiplier"])
+        for p in patients:
+            for pname, val in sorted((p.get("param_mods") or {}).items()):
+                w.writerow([str(p.get("patient_id")), pname, _fmt_num(val)])
+    return meta
+
+
+def ensure_builtin_cohort_results(force=False):
+    """Ensure tracked reproduced cohorts are present as built-in cohort results."""
+    global _BUILTIN_ENSURED
+    if _BUILTIN_ENSURED and not force:
+        return []
+    if not os.path.isdir(BUILTIN_REPRO_DIR):
+        _BUILTIN_ENSURED = True
+        return []
+    os.makedirs(RESULTS_ROOT, exist_ok=True)
+    metas = []
+    for fn in sorted(os.listdir(BUILTIN_REPRO_DIR)):
+        if not fn.endswith(".json.gz"):
+            continue
+        path = os.path.join(BUILTIN_REPRO_DIR, fn)
+        try:
+            with gzip.open(path, "rt", encoding="utf-8") as f:
+                bundle = json.load(f)
+            meta = _write_builtin_result_files(bundle, force=force)
+            if meta:
+                metas.append(meta)
+        except Exception:
+            continue
+    # Merge built-in entries into results_index.json without dropping other results.
+    idx_path = os.path.join(RESULTS_ROOT, "results_index.json")
+    entries = _json_load(idx_path, [])
+    if not isinstance(entries, list):
+        entries = []
+    by_slug = OrderedDict()
+    for ent in entries:
+        if isinstance(ent, dict) and ent.get("slug"):
+            by_slug[str(ent["slug"])] = ent
+    changed = False
+    for meta in metas:
+        slug = str(meta.get("slug") or "")
+        if slug and (slug not in by_slug or force or by_slug.get(slug) != meta):
+            by_slug[slug] = meta
+            changed = True
+    if changed or not os.path.isfile(idx_path):
+        # preserve the server's usual newest-first ordering, but keep featured cohort order deterministic
+        entries_out = list(by_slug.values())
+        entries_out.sort(key=lambda e: str(e.get("created") or ""), reverse=True)
+        _json_dump(idx_path, entries_out)
+    _BUILTIN_ENSURED = True
+    return metas
+
+
 def cohort_payload(slug):
     """Return metadata + patient metadata + metrics + catalog for a cohort result."""
     if not slug or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(slug)):
@@ -2130,6 +2240,7 @@ def cohort_payload(slug):
         "n_founders": meta.get("n_founders"),
         "seed": meta.get("seed"),
     }
+    fp = _json_load(os.path.join(rdir, "figure_presets.json"), None)
     return {
         "slug": slug,
         "metadata": meta,
@@ -2138,7 +2249,15 @@ def cohort_payload(slug):
         "metrics_catalog": catalog,
         "clinical_metrics": meta.get("clinical_metrics") or [],
         "summary": summary,
+        "figure_presets": fp if isinstance(fp, dict) else None,
     }
+
+
+def cohort_figure_presets(slug):
+    if not slug or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(slug)):
+        return None
+    fp = _json_load(os.path.join(RESULTS_ROOT, slug, "figure_presets.json"), None)
+    return fp if isinstance(fp, dict) else None
 
 
 # ---------------------------------------------------------------------------

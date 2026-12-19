@@ -5117,6 +5117,7 @@ async function renderResults(app) {
   const fmtDisk = b => (typeof window.fmtBytes === 'function' ? window.fmtBytes(b) : (b == null ? '—' : (Number(b) / 1048576).toFixed(1) + ' MB'));
   app.innerHTML =
     '<div class="page-head"><h1>Previous results</h1><p class="subtitle">Browse completed runs, filter by kind or condition, inspect disk usage, select runs to compare, or authenticate as admin to delete results.</p></div>' +
+    '<div id="resFeatured"></div>' +
     '<section class="card"><div class="toolbar">' +
       '<label class="field grow"><span class="lbl">Search</span><input type="search" id="resSearch" placeholder="Title, slug, condition, treatment…"></label>' +
       '<label class="field"><span class="lbl">Kind</span><select id="resKind"><option value="">All kinds</option><option value="bulk">bulk</option><option value="spatial">spatial</option><option value="cohort">cohort</option></select></label>' +
@@ -5133,6 +5134,25 @@ async function renderResults(app) {
   let adminPassword = null;
   let adminUnlocked = false;
   function fmtKind(k) { return k ? '<span class="badge ' + esc(k) + '">' + esc(k) + '</span>' : '—'; }
+  function renderFeaturedCohorts() {
+    const host = $('#resFeatured');
+    if (!host) return;
+    const feats = all.filter(r => r && String(r.kind || '').toLowerCase() === 'cohort' && r.reproduction && r.reproduction.featured)
+      .sort((a, b) => Number((a.reproduction || {}).order || 99) - Number((b.reproduction || {}).order || 99));
+    if (!feats.length) { host.innerHTML = ''; return; }
+    host.innerHTML = '<section class="card featured-cohorts-card">' +
+      '<div class="page-head" style="margin-bottom:8px"><h2 style="margin:0">Featured reproduced cohorts</h2>' +
+      '<p class="subtitle" style="margin:3px 0 0">Click a cohort to open its cohort result view with Norris et al. Figure 4 / Figure 5 Kaplan–Meier plots selected by default.</p></div>' +
+      '<div class="featured-cohort-grid">' + feats.map(r => {
+        const rep = r.reproduction || {};
+        const slug = String(r.slug || '');
+        return '<a class="featured-cohort-card" href="#/run/' + enc(slug) + '">' +
+          '<span class="featured-cohort-kicker">' + esc(rep.short_label || 'Cohort') + ' · ' + esc(r.n_patients || 0) + ' patients</span>' +
+          '<strong>' + esc(r.title || slug) + '</strong>' +
+          '<span class="featured-cohort-desc">' + esc(rep.description || r.dataset_name || '') + '</span>' +
+          '<span class="featured-cohort-cta">Open cohort results &middot; KM plots &rarr;</span></a>';
+      }).join('') + '</div></section>';
+  }
   function updateAdminUi() {
     const btn = $('#resAdminBtn'), st = $('#resAdminState');
     if (btn) btn.textContent = adminUnlocked ? 'Exit admin mode' : 'Admin: delete results';
@@ -5217,6 +5237,7 @@ async function renderResults(app) {
         all = all.filter(r => String(r.slug) !== slug);
         compareSet.delete(slug);
         if (compareSet.size < 2) compareSet.clear();
+        renderFeaturedCohorts();
         renderTable(); updateCompareBtn();
         setStatus(statusEl, 'Deleted result ' + slug + '.', 'success');
       } catch (e) {
@@ -5250,6 +5271,7 @@ async function renderResults(app) {
     const conds = Array.from(new Set(all.map(r => r.condition).filter(c => c !== null && c !== undefined && c !== ''))).sort();
     $('#resCondition').innerHTML = '<option value="">All conditions</option>' + conds.map(c => '<option value="' + esc(c) + '">' + esc(c) + '</option>').join('');
     updateAdminUi();
+    renderFeaturedCohorts();
     renderTable(); updateCompareBtn();
   } catch (err) {
     setStatus(statusEl, 'Could not load results: ' + err.message, 'error');

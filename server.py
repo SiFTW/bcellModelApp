@@ -1351,6 +1351,11 @@ class Handler(BaseHTTPRequestHandler):
                 ctype = "text/css" if rel.endswith(".css") else "application/javascript" if rel.endswith(".js") else "text/html"
                 return self._send(200, open(p, "rb").read(), ctype)
             if path == "/api/results":
+                if cohort_mod is not None:
+                    try:
+                        cohort_mod.ensure_builtin_cohort_results()
+                    except Exception:
+                        pass
                 idx = os.path.join(RESULTS_DIR, "results_index.json")
                 if os.path.isfile(idx):
                     try:
@@ -1423,6 +1428,15 @@ class Handler(BaseHTTPRequestHandler):
                         return self._err(404, "file not found")
                     ctype = "text/csv" if target.endswith(".csv") else ("application/json" if target.endswith(".json") else "text/plain; charset=utf-8")
                     return self._send(200, data, ctype, filename=os.path.basename(target))
+                m = re.match(r"^/api/results/([^/]+)/cohort/figure-presets$", path)
+                if m:
+                    slug = urllib.parse.unquote(m.group(1))
+                    if not slug_ok(slug):
+                        return self._err(404, "unknown cohort result")
+                    presets = cohort_mod.cohort_figure_presets(slug)
+                    if not presets:
+                        return self._err(404, "no published figure presets for this cohort result")
+                    return self._json(presets)
                 m = re.match(r"^/api/results/([^/]+)/cohort$", path)
                 if m:
                     slug = urllib.parse.unquote(m.group(1))
@@ -6754,6 +6768,11 @@ def arrangements():
 def main():
     for d in [RESULTS_DIR, JOBS_DIR, MODELS_DIR, STATIC_DIR]:
         os.makedirs(d, exist_ok=True)
+    if cohort_mod is not None:
+        try:
+            cohort_mod.ensure_builtin_cohort_results()
+        except Exception as e:  # noqa: BLE001
+            print("Could not materialize built-in reproduced cohorts: %s" % e, flush=True)
     # Requeue any jobs left queued/running by a previous server process.
     for st in list_jobs():
         if st.get("status") in ("queued", "running"):

@@ -136,5 +136,39 @@ class SurvivalStatsTests(unittest.TestCase):
         self.assertTrue(fit["se"][0] > 0)
 
 
+
+class BuiltinReproductionTests(unittest.TestCase):
+    def test_builtin_cohort_presets_materialize(self):
+        tmp = tempfile.mkdtemp(prefix="cohort-builtin-test-")
+        old_root = cohort.RESULTS_ROOT
+        old_flag = cohort._BUILTIN_ENSURED
+        try:
+            cohort.RESULTS_ROOT = tmp
+            cohort._BUILTIN_ENSURED = False
+            metas = cohort.ensure_builtin_cohort_results(force=True)
+            slugs = {m["slug"] for m in metas}
+            self.assertEqual(slugs, {
+                "norris-c1-chapuy-dfci-2018",
+                "norris-c2-lacy-2020",
+                "norris-c4-msk-impact-2024",
+            })
+            p = cohort.cohort_payload("norris-c2-lacy-2020")
+            self.assertEqual(p["summary"]["n_patients"], 354)
+            fp = p["figure_presets"]
+            self.assertEqual(fp["default_panel_id"], "fig4c")
+            self.assertEqual([x["label"] for x in fp["panels"]],
+                             ["Figure 4C", "Figure 4D", "Figure 5E", "Figure 5F"])
+            panel = fp["panels"][0]
+            self.assertAlmostEqual(panel["logrank"]["p"], 0.0004998032331247164, places=10)
+            self.assertEqual([s["label"] for s in panel["strata"]], ["AAPP", "other"])
+            self.assertAlmostEqual(panel["strata"][0]["median_survival"], 5.6838, places=4)
+            # single-cell / 100-cell survival times are stored in months for plotting
+            surv = p["patients"][0]["survival"]["PFS"]
+            self.assertEqual(set(surv), {"time", "event"})
+        finally:
+            cohort.RESULTS_ROOT = old_root
+            cohort._BUILTIN_ENSURED = old_flag
+            shutil.rmtree(tmp, ignore_errors=True)
+
 if __name__ == "__main__":
     unittest.main()

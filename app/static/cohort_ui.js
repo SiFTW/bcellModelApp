@@ -791,9 +791,12 @@
     const metrics = payload.metrics || {};
     const catalog = payload.metrics_catalog || { all: [], protein: [], count: [], labels: {}, groups: {} };
     const clinicalMetrics = payload.clinical_metrics || [];
+    const figurePresets = (payload.figure_presets && Array.isArray(payload.figure_presets.panels) && payload.figure_presets.panels.length) ? payload.figure_presets : null;
     const state = {
       payload, slug, meta, summary, patients, metrics, catalog, clinicalMetrics,
       selectedSurvival: (clinicalMetrics[0] && clinicalMetrics[0].id) || '',
+      figurePresets,
+      activeFigurePanelId: figurePresets ? (figurePresets.default_panel_id || figurePresets.panels[0].id) : null,
       rules: [],
       analysis: null,
       regression: [],
@@ -810,6 +813,14 @@
 
     const metricCard = (() => {
       const tile = (label, val) => '<div class="cohort-tile"><span>' + esc(label) + '</span><strong>' + esc(val) + '</strong></div>';
+      const files = Array.isArray(meta.files) ? meta.files : null;
+      const hasFile = name => !files || files.indexOf(name) !== -1;
+      const dl = [];
+      if (hasFile('metrics.csv')) dl.push('<a class="btn" href="/api/runs/' + encodeURIComponent(slug) + '/file/metrics.csv" download="' + esc(slug) + '_metrics.csv">Download metrics (CSV)</a>');
+      if (hasFile('clinical.csv')) dl.push('<a class="btn" href="/api/runs/' + encodeURIComponent(slug) + '/file/clinical.csv" download="' + esc(slug) + '_clinical.csv">Download clinical (CSV)</a>');
+      if (hasFile('patient_parameters.csv')) dl.push('<a class="btn" href="/api/runs/' + encodeURIComponent(slug) + '/file/patient_parameters.csv" download="' + esc(slug) + '_patient_parameters.csv">Download patient parameters (CSV)</a>');
+      if (hasFile('series.csv')) dl.push('<a class="btn" href="/api/runs/' + encodeURIComponent(slug) + '/file/series.csv" download="' + esc(slug) + '_series.csv">Download mean cell-count series (CSV)</a>');
+      dl.push('<a class="btn" href="/api/results/' + encodeURIComponent(slug) + '/repro.zip" download="reproduce_' + esc(slug) + '.zip">Reproduction package (.zip)</a>');
       return '<section class="card cohort-result-head"><div class="page-head" style="margin-bottom:10px"><h1>' + esc(meta.title || slug) + '</h1>' +
         '<p class="subtitle">Cohort result <code>' + esc(slug) + '</code> · dataset <strong>' + esc(meta.dataset_name || meta.dataset_id || '—') + '</strong> · ' +
         (meta.n_completed || 0) + ' / ' + (meta.n_patients || 0) + ' patients completed' +
@@ -822,13 +833,23 @@
           tile('Seed', meta.seed != null ? meta.seed : '—') +
           tile('Result disk usage', fmtBytes(payload.disk_bytes)) +
         '</div>' +
-        '<div class="btn-row" style="margin-top:12px"><a class="btn" href="/api/runs/' + encodeURIComponent(slug) + '/file/metrics.csv" download="' + esc(slug) + '_metrics.csv">Download metrics (CSV)</a>' +
-        '<a class="btn" href="/api/runs/' + encodeURIComponent(slug) + '/file/clinical.csv" download="' + esc(slug) + '_clinical.csv">Download clinical (CSV)</a>' +
-        '<a class="btn" href="/api/runs/' + encodeURIComponent(slug) + '/file/patient_parameters.csv" download="' + esc(slug) + '_patient_parameters.csv">Download patient parameters (CSV)</a>' +
-        '<a class="btn" href="/api/runs/' + encodeURIComponent(slug) + '/file/series.csv" download="' + esc(slug) + '_series.csv">Download mean cell-count series (CSV)</a>' +
-        '<a class="btn" href="/api/results/' + encodeURIComponent(slug) + '/repro.zip" download="reproduce_' + esc(slug) + '.zip">Reproduction package (.zip)</a></div>' +
+        '<div class="btn-row" style="margin-top:12px">' + dl.join('') + '</div>' +
         '</section>';
     })();
+
+    const figureCard = figurePresets ? ('<section class="card figure-km-card" id="cohortFigureKmCard">' +
+      '<div class="figure-km-head"><div><h2>Published figure KM plots</h2>' +
+      '<p class="muted" style="font-size:12.5px;margin:2px 0 0">Norris et al. Figure 4 / Figure 5 survival stratifications, reproduced exactly from the cohort model categories. Click a panel to switch the Kaplan–Meier plot; statistics update with the selected panel.</p></div>' +
+      '<span class="badge cohort">default view</span></div>' +
+      '<div class="figure-km-tabs" id="cohortFigureTabs" role="tablist" aria-label="Published figure KM panels">' +
+        figurePresets.panels.map(p => '<button type="button" role="tab" class="figure-km-tab" data-panel-id="' + esc(p.id) + '">' + esc(p.label) + '</button>').join('') +
+      '</div>' +
+      '<div id="cohortFigurePanelInfo"></div>' +
+      '<div class="cohort-km-wrap"><canvas id="cohortFigureKmCanvas" width="980" height="390"></canvas></div>' +
+      '<div id="cohortFigureStats" class="cohort-stats"></div>' +
+      '<div id="cohortFigureTable" class="table-wrap"></div>' +
+      '<div id="cohortFigureNote" class="chart-note"></div>' +
+      '</section>') : '';
 
     const patientsCard = '<section class="card"><h2>Patients &amp; clinical annotations <span class="muted" style="font-weight:400;font-size:12.5px">' + patients.length + ' patients · survival metrics from cBioPortal clinical data</span></h2>' +
       '<div class="toolbar"><label class="field grow"><span class="lbl">Search patients</span><input type="search" id="cohortPatientSearch" placeholder="Patient ID, sample, clinical value…"></label><span id="cohortPatientCount" class="muted"></span></div>' +
@@ -861,7 +882,7 @@
       '<div class="btn-row"><button type="button" id="cohortFitMulti">Fit multivariable Cox with selected predictors</button><span id="cohortMultiNote" class="muted"></span></div>' +
       '<div id="cohortMultiResult" class="table-wrap"></div></section>';
 
-    app.innerHTML = '<p><a href="#/results">&larr; All results</a></p>' + metricCard + patientsCard + stratCard + regCard + '<div id="cohortGlobalStatus" class="status-box" style="display:none"></div>';
+    app.innerHTML = '<p><a href="#/results">&larr; All results</a></p>' + metricCard + figureCard + patientsCard + stratCard + regCard + '<div id="cohortGlobalStatus" class="status-box" style="display:none"></div>';
 
     /* helpers for this view */
     function selectedMetricLabel(name) { return (catalog.labels || {})[name] || name; }
@@ -964,6 +985,48 @@
       } else if (strata.length === 0) statsEl.innerHTML = '';
       else statsEl.innerHTML = '';
     }
+    function renderFigurePanel(panelId) {
+      if (!figurePresets) return;
+      const panels = figurePresets.panels || [];
+      const panel = panels.find(p => p.id === panelId) || panels[0];
+      if (!panel) return;
+      state.activeFigurePanelId = panel.id;
+      $$('.figure-km-tab').forEach(btn => {
+        const on = btn.getAttribute('data-panel-id') === panel.id;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      const info = $('#cohortFigurePanelInfo');
+      if (info) {
+        info.innerHTML = '<div class="figure-km-panel-head"><span class="badge cohort">' + esc(panel.label || '') + '</span><strong>' + esc(panel.title || '') + '</strong>' +
+          '<span class="muted" style="font-size:12px">' + esc(panel.metric_label || panel.metric || '') + '</span></div>' +
+          '<p class="muted" style="font-size:12.5px;margin:4px 0 0">' + esc(panel.description || '') + '</p>';
+      }
+      const strata = panel.strata || [];
+      drawKM($('#cohortFigureKmCanvas'), strata);
+      const lr = panel.logrank || {};
+      let statsHtml = '<div class="cohort-stat-box"><strong>Log-rank test</strong>: χ² = ' + fmt(lr.chi2, 3) + ', df = ' + esc(lr.df) + ', p = <strong>' + fmtP(lr.p) + '</strong> (n = ' + esc(lr.n_subjects) + ', events = ' + esc(lr.n_events) + ')</div>';
+      const hr = panel.hazard_ratio;
+      if (hr) {
+        statsHtml += '<div class="cohort-stat-box"><strong>Cox proportional hazards</strong> (' + esc(hr.comparison || 'hazard ratio') + '): HR = ' + fmt(hr.hr, 3) +
+          (hr.ci_low != null ? ' (95% CI ' + fmt(hr.ci_low, 3) + '–' + fmt(hr.ci_high, 3) + ', p = ' + fmtP(hr.p) + ')' : '') + '</div>';
+      }
+      const box = $('#cohortFigureStats');
+      if (box) box.innerHTML = statsHtml;
+      const tab = $('#cohortFigureTable');
+      if (tab) {
+        tab.innerHTML = '<table class="data"><thead><tr><th>Stratum</th><th class="num">n</th><th class="num">%</th><th class="num">Events</th><th class="num">Censored</th><th class="num">Median survival (months)</th><th class="num">120-month survival</th><th class="num">Max follow-up (months)</th></tr></thead><tbody>' +
+          strata.map(s => '<tr><td><span class="cohort-swatch" style="background:' + esc(s.color || '#64748b') + '"></span>' + esc(s.label) + '</td>' +
+            '<td class="num">' + esc(s.n) + '</td><td class="num">' + (s.pct != null ? fmt(s.pct, 1) + '%' : '—') + '</td>' +
+            '<td class="num">' + esc(s.events) + '</td><td class="num">' + esc(s.censored) + '</td>' +
+            '<td class="num">' + (s.median_survival != null ? fmt(s.median_survival, 2) : 'not reached') + '</td>' +
+            '<td class="num">' + (s.s120 != null ? fmt(100 * Number(s.s120), 1) + '%' : '—') + '</td>' +
+            '<td class="num">' + fmt(s.max_time, 1) + '</td></tr>').join('') + '</tbody></table>';
+      }
+      const note = $('#cohortFigureNote');
+      if (note) note.textContent = panel.note ? ('Note: ' + panel.note) : '';
+    }
+
     async function runAnalysis(opts2) {
       opts2 = opts2 || {};
       if (state.busy) return;
@@ -1093,9 +1156,20 @@
       if (sel.length > 12) { statusEl($('#cohortRegStatus'), 'Select at most 12 predictors for the multivariable Cox model.', 'error'); return; }
       await runAnalysis({ include_regression: true, multivariate_metrics: sel });
     });
+    if (figurePresets && $('#cohortFigureTabs')) {
+      $('#cohortFigureTabs').addEventListener('click', e => {
+        const btn = e.target.closest('.figure-km-tab');
+        if (!btn) return;
+        renderFigurePanel(btn.getAttribute('data-panel-id'));
+      });
+    }
     renderRules();
     renderPatients('');
-    // Auto-run initial KM + regression analysis
-    runAnalysis({ include_regression: true }).catch(() => {});
+    if (figurePresets) {
+      renderFigurePanel(state.activeFigurePanelId);
+    } else {
+      // Auto-run initial KM + regression analysis for ordinary cohort runs
+      runAnalysis({ include_regression: true }).catch(() => {});
+    }
   };
 })();
