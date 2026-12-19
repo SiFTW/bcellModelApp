@@ -605,6 +605,22 @@ canvas.main-chart.lineage-chart.lineage-dragging { cursor: grabbing; }
 .lineage-resize-handle:hover { opacity: 1; background-color: rgba(226,232,240,0.7); }
 .lineno-height-field input { width: 84px; }
 .chart-note { font-size: 12.5px; color: var(--text-faint); margin-top: 6px; }
+/* Absolute steady-state bar graph shown to the left of timecourses; hide/expand with the toolbar toggle or Hide button. */
+.timecourse-split { display: flex; gap: 14px; align-items: stretch; margin-top: 6px; }
+.timecourse-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.steady-panel {
+  flex: 0 0 220px; width: 220px; min-width: 190px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: #fff; padding: 8px 8px 6px; box-sizing: border-box;
+  display: flex; flex-direction: column; min-height: 0;
+}
+.steady-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: -1px 0 4px; }
+.steady-title { font-size: 12.5px; font-weight: 700; color: #334155; line-height: 1.2; }
+.steady-head button.small { padding: 2px 7px; font-size: 11px; }
+canvas.steady-chart { width: 100%; height: 300px; display: block; flex: 1 1 auto; background: #fff; border: none; border-radius: 0; }
+.steady-panel .chart-note { font-size: 11px; line-height: 1.25; margin-top: 4px; }
+.cmp-chart-row .steady-panel.cmp-steady-panel { height: 520px; min-height: 520px; }
+.cmp-chart-row .steady-panel.cmp-steady-panel canvas.steady-chart { height: 438px; }
 .legend-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
 .legend-chip {
   display: inline-flex; align-items: center; gap: 7px;
@@ -898,7 +914,12 @@ pre.log-view { max-height: 460px; }
   .callback-card-head h3 { margin-right: 0; }
   .species-checklist { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
   .z-slider-row { flex-wrap: wrap; max-width: 100%; }
+  .timecourse-split { flex-direction: column; }
+  .steady-panel { flex-basis: auto; width: 100%; min-width: 0; max-width: none; }
+  canvas.steady-chart { height: 240px; }
   .cmp-chart-row { flex-direction: column; }
+  .cmp-chart-row .steady-panel.cmp-steady-panel { height: auto; min-height: 0; }
+  .cmp-chart-row .steady-panel.cmp-steady-panel canvas.steady-chart { height: 240px; }
   .cmp-chart-row canvas.compare-chart { height: 340px; }
   .cmp-legend-panel { flex-basis: auto; width: auto; max-height: 220px; }
   .cmp-match-hint { white-space: normal; }
