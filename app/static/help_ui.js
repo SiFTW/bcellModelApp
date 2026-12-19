@@ -91,7 +91,7 @@
         <table class="help-doc-table"><thead><tr><th>Field / button</th><th>What it does</th></tr></thead><tbody>
           <tr><td>Condition tabs / + Add condition / ×</td><td>Switch between conditions, add another condition tab, edit its name using the name box, and close a tab. <strong>+ Add condition</strong> adds an independent condition to the same job.</td></tr>
           <tr><td>Condition name</td><td>Name for the active condition, used in result titles, Compare sets and condition tabs.</td></tr>
-          <tr><td>Curve cards (TLR, BCR, NIK and imported signals)</td><td>Each signalling input has <strong>SS</strong> (steady-state/pre-stimulation) and <strong>TC</strong> (time-course) selects, both defaulting to <strong>None</strong>. Cards stay compact until either select is set to a named preset (read-only graph preview) or <strong>Custom…</strong> (graph plus editable point table).</td></tr>
+          <tr><td>Curve cards (TLR, BCR, NIK and imported signals)</td><td>Each signalling input has <strong>Steady state</strong> (pre-stimulation) and <strong>Time course</strong> selects, both defaulting to <strong>None</strong>. Cards stay compact until either select is set to a named preset (read-only graph preview) or <strong>Custom…</strong> (graph plus editable point table).</td></tr>
           <tr><td>Preset / Custom (per curve phase)</td><td>Loads a named preset's points for that curve phase, or chooses Custom… to edit the points. The graph expands only for active (non-None) phases. Choosing None returns the phase to zero and collapses it.</td></tr>
           <tr><td>t_min / value point table</td><td>Shown for Custom… curves. <code>t_min</code> is time in minutes from simulation start and <code>value</code> is the input amplitude. Linear interpolation is used between points and the end values are held beyond the range.</td></tr>
           <tr><td>Remove (point row)</td><td>Deletes that point from the curve; at least one point remains.</td></tr>
@@ -204,7 +204,7 @@
           <tr><td>Export data (CSV)</td><td>Downloads time and selected variable (plus SD column where present), in absolute or fold-change mode.</td></tr>
           <tr><td>Export plot PNG / TIFF / SVG</td><td>Exports the current chart with title, labels, steady-state lead-in, fold/absolute mode and treatment/vertical lines.</td></tr>
           <tr><td>Time-series chart</td><td>Hover to inspect values; a 1 h pre-stimulus steady-state lead-in is prepended at x = −1 (label hidden), t=0 is the initial condition and arrows/warnings note NaN omissions or zero baselines.</td></tr>
-          <tr><td>Input curves — Phase</td><td>Choose TC (time course), SS (steady state) or Both for the run's configured input curves, clipped to run duration in hours.</td></tr>
+          <tr><td>Input curves — Phase</td><td>Choose Time course, Steady state or Both steady state &amp; time course for the run's configured input curves, clipped to run duration in hours.</td></tr>
           <tr><td>Input curves chart / legend / note</td><td>Displays the applied input curves converted from minutes to hours; note gives source and clipping duration.</td></tr>
         </tbody></table>`
     },
@@ -282,9 +282,9 @@
         <p><strong>Goal:</strong> run a fast bulk simulation, then plot a concentration and its SD band.</p>
         <ol class="help-step-list">
           <li>Open <a href="#/">New run</a>. Keep <strong>Model</strong> as <code>TF7 combined model (default)</code>.</li>
-          <li>Under <strong>Run parameters</strong>, set <strong>Job name</strong> to <code>Bulk CpG tutorial</code>, keep <strong>Mode = Bulk</strong>, set <strong>Founders</strong> to <code>100</code> (or <code>20</code> for a faster run), <strong>Duration</strong> to <code>72</code> hours, <strong>Seed</strong> <code>123</code>, <strong>Replicates</strong> <code>1</code>, and <strong>CPU cores</strong> to a value suitable for the machine. Leave <strong>Screen founders</strong> off (the bulk default).</li>
-          <li>Under <strong>Species storage</strong>, leave the defaults; ensure <code>RelAnp50n</code> is ticked (it is in the default stored list). If you are not sure, use <strong>Search species</strong>, type <code>RelAnp50n</code>, and tick it.</li>
-          <li>Under <strong>Conditions</strong>, name the condition <code>CpG 72h</code>. In the <strong>TLR</strong> curve card, find the <strong>TC</strong> sub-curve (second sub-curve) and set its <strong>Preset</strong> to <code>CpG</code>. This gives a TLR input of 1 from 0 to 72 h then 0. Leave BCR <code>none</code> and NIK <code>baseline</code>.</li>
+          <li>Under <strong>Run parameters</strong>, set <strong>Job name</strong> to <code>Bulk CpG tutorial</code>, keep <strong>Run type = Bulk</strong>, set <strong>Founders</strong> to <code>100</code> (or <code>20</code> for a faster run) and <strong>Duration</strong> to <code>72</code> hours. Open <strong>Advanced parameters</strong> if needed to keep <strong>Seed</strong> <code>123</code>, <strong>Replicates</strong> <code>1</code>, a suitable <strong>CPU cores</strong> value, and <strong>Screen founders</strong> off (the bulk default).</li>
+          <li>Under <strong>Species storage</strong>, leave the default <strong>Store all 282 species</strong> checked.</li>
+          <li>Under <strong>Conditions</strong>, name the condition <code>CpG 72h</code>. In the <strong>TLR</strong> curve card, change the <strong>Time course</strong> dropdown to <code>CpG</code>. This gives a TLR input of 1 from 0 to 72 h then 0. Leave the other curve phases at <code>None</code>.</li>
           <li>Leave <strong>Treatment</strong> as none. Click <strong>Submit run</strong> at the bottom.</li>
           <li>You are taken to the <strong>Job</strong> page. Wait for the progress to finish; the log tail shows the solver steps. When finished click <strong>View result</strong>.</li>
           <li>On the run detail page open <strong>Time series</strong>. Click the <strong>Variable</strong> text box, type <code>RelAnp50n</code> and select <code>RelAnp50n (mean ± SD)</code>. The plot shows the population mean with a shaded ± SD band across cells.</li>
@@ -298,7 +298,7 @@
         <p><strong>Goal:</strong> create two comparable bulk runs and overlay them so differences in signalling or treatment are visible.</p>
         <h3>Part A — run two bulk simulations</h3>
         <ol class="help-step-list">
-          <li>Run the first simulation as in Tutorial 1: name it <code>Bulk CpG control</code>, Mode <strong>Bulk</strong>, duration 72 h, seed 123, TLR TC preset <code>CpG</code>, no treatment. Submit and wait for the result.</li>
+          <li>Run the first simulation as in Tutorial 1: name it <code>Bulk CpG control</code>, Run type <strong>Bulk</strong>, duration 72 h, seed 123, TLR <strong>Time course</strong> preset <code>CpG</code>, no treatment. Submit and wait for the result.</li>
           <li>Click <a href="#/">New run</a> again and use the same model, founders, duration, seed and TLR <code>CpG</code> curve for the second simulation.</li>
           <li>Name it <code>Bulk CpG + R-CHOP</code>. Under <strong>Conditions → Treatment</strong>, set <strong>Treatment preset</strong> to <code>rchop</code> and <strong>Start</strong> to <code>24</code> hours. (This applies the R-CHOP parameter targets from 24 h.) For a second condition instead, click <strong>+ Add condition</strong> and configure each condition tab's curves/treatment separately; a multi-condition job creates one result per condition and a <strong>Conditions · …</strong> set that can be plotted together. Patient-specific mutations are handled by Run type <strong>Cohort</strong> (see Tutorial 5).</li>
           <li>Submit the second run and wait for it to finish.</li>
@@ -320,12 +320,12 @@
         <h3>Part A — configure and run</h3>
         <ol class="help-step-list">
           <li>Open <a href="#/">New run</a>. Set <strong>Job name</strong> to <code>Follicle 2D CpG 144h → R-CHOP 144h</code>.</li>
-          <li>Under <strong>Run parameters</strong> choose <strong>Mode = Spatial</strong>, <strong>Founders</strong> <code>100</code> (220 is also used for dense follicles; 100 is faster), <strong>Duration</strong> <code>288</code> hours, <strong>Seed</strong> <code>123</code>, <strong>Replicates</strong> <code>1</code>, and set <strong>CPU cores</strong> to the resources you need. Leave <strong>Screen founders</strong> on (spatial default).</li>
+          <li>Under <strong>Run parameters</strong> choose <strong>Run type = Spatial</strong>, <strong>Founders</strong> <code>100</code> (220 is also used for dense follicles; 100 is faster) and <strong>Duration</strong> <code>288</code> hours. Open <strong>Advanced parameters</strong> if needed to keep <strong>Seed</strong> <code>123</code>, <strong>Replicates</strong> <code>1</code>, suitable <strong>CPU cores</strong>, and <strong>Screen founders</strong> on (spatial default).</li>
           <li>Under <strong>Spatial arrangement</strong>, keep <strong>Preset arrangement</strong> and set <strong>Arrangement preset</strong> to <code>follicle_slice2d</code> — this is the 2D virtual follicular lymph node template. Optionally tick <strong>Show cytokine fields</strong> and choose <code>Combined NIK dose</code> or <code>CD40</code> to inspect the preview field before running.</li>
-          <li>Under <strong>Conditions</strong>, name the condition <code>CpG 144h then R-CHOP 144h</code>. In the <strong>TLR</strong> card set the <strong>TC</strong> Preset to <code>CpG</code>. The preset ends at 72 h, so edit the TC point table to keep CpG on for 144 hours (minutes = hours × 60): use points
+          <li>Under <strong>Conditions</strong>, name the condition <code>CpG 144h then R-CHOP 144h</code>. In the <strong>TLR</strong> card set the <strong>Time course</strong> dropdown to <code>CpG</code>. The preset ends at 72 h, so choose <strong>Custom…</strong> in that dropdown and edit the Time course point table to keep CpG on for 144 hours (minutes = hours × 60): use points
             <code>(0, 1)</code>, <code>(8640, 1)</code>, <code>(8641, 0)</code>, <code>(17280, 0)</code>.
-            You can edit the existing rows or use <strong>+ Add point</strong> and <strong>Remove</strong> to match these four rows. Leave TLR SS at zero/none, BCR TC <code>none</code>, NIK <code>baseline</code>.</li>
-          <li>In the same condition's <strong>Treatment</strong> section choose <strong>Treatment preset</strong> <code>rchop</code>. Set <strong>Start (start_h)</strong> to <code>144</code> hours. This applies R-CHOP from 144 h to the end of the 288 h run. (Individual mutations are configured through the cohort workflow instead of per-condition rows.)</li>
+            You can edit the existing rows or use <strong>+ Add point</strong> and <strong>Remove</strong> to match these four rows. Leave TLR Steady state at None and leave BCR/NIK curves at None.</li>
+          <li>Expand <strong>Treatment</strong> in the same condition and choose <strong>Treatment preset</strong> <code>rchop</code>. Set <strong>Start (start_h)</strong> to <code>144</code> hours. This applies R-CHOP from 144 h to the end of the 288 h run. (Individual mutations are configured through the cohort workflow instead of per-condition rows.)</li>
           <li>Click <strong>Submit run</strong>, wait on the Job page until finished, then click <strong>View result</strong>.</li>
         </ol>
         <h3>Part B — play the 2D spatial result and select regions</h3>
@@ -538,11 +538,11 @@
     },
     {
       title: 'Add CpG stimulation',
-      body: 'In the <strong>TLR</strong> curve card find the <strong>TC</strong> sub-curve and change its <strong>Preset</strong> to <code>CpG</code>. This turns on TLR signalling during the run so the concentration plot has a visible response.',
+      body: 'In the <strong>TLR</strong> curve card change the <strong>Time course</strong> dropdown to <code>CpG</code>. This turns on TLR signalling during the run so the concentration plot has a visible response.',
       target: '.curve-card[data-curve="TLR"] .curve-preset[data-phase="TC"]',
       advanceOn: ['change'],
       validate: el => String(el.value || '') === 'CpG',
-      invalidHint: 'Choose CpG from this Preset dropdown to continue (or click Next to skip).'
+      invalidHint: 'Choose CpG from this dropdown to continue (or click Next to skip).'
     },
     {
       title: 'Submit the simulation',

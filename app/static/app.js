@@ -3083,7 +3083,7 @@ async function renderHome(app, query) {
         '<div class="btn-row"><button type="button" id="saveCustomModel" class="primary">Save model</button></div>' +
       '</div>' +
       '<div id="importModelPanel" class="hidden-section custom-model-panel">' +
-        '<p class="muted custom-model-note" style="font-size:13px;margin-top:10px">Upload a Jupyter notebook sheet (.ipynb). The notebook is analysed for its module list, linking module, simulation parameters, SS/TC input curves, conditions and mutations. You will then be prompted for the detected module definition files (reactions, rate laws, parameters for each module) and the linking module files. Identical existing models are reused automatically; otherwise you can name and save the uploaded model.</p>' +
+        '<p class="muted custom-model-note" style="font-size:13px;margin-top:10px">Upload a Jupyter notebook sheet (.ipynb). The notebook is analysed for its module list, linking module, simulation parameters, steady state and time course input curves, conditions and mutations. You will then be prompted for the detected module definition files (reactions, rate laws, parameters for each module) and the linking module files. Identical existing models are reused automatically; otherwise you can name and save the uploaded model.</p>' +
         '<div class="grid-form">' +
           '<label class="field"><span class="lbl">Notebook file (.ipynb)</span><input type="file" id="importNotebookFile" accept=".ipynb,application/json"></label>' +
         '</div>' +
@@ -3188,7 +3188,7 @@ async function renderHome(app, query) {
         '<label class="field condition-name-field"><span class="lbl">Condition name</span><input type="text" id="conditionName" value="Condition 1" placeholder="e.g. control / rchop" aria-label="Condition name"></label>' +
         '<div class="condition-subsection" id="conditionCurvesSection">' +
           '<h3>Signalling curves</h3>' +
-          '<p class="muted">Each curve defaults to SS = None and TC = None. Choose a preset for a preview, or Custom… to expand the graph and edit points (time in minutes, value).</p>' +
+          '<p class="muted">Each curve defaults to Steady state = None and Time course = None. Choose a preset for a preview, or Custom… to expand the graph and edit points (time in minutes, value).</p>' +
           '<div id="curveEditors"></div>' +
         '</div>' +
         '<details class="condition-subsection builder-details" id="conditionTreatmentSection">' +
@@ -3286,6 +3286,9 @@ async function renderHome(app, query) {
 
   /* --- curve editors --- */
   function zeroCurvePoints() { return [[0, 0], [100000, 0]]; }
+  function curvePhaseLabel(phase) {
+    return phase === 'SS' ? 'Steady state' : (phase === 'TC' ? 'Time course' : String(phase || ''));
+  }
   function curvePointsMatch(a, b) {
     const pa = cleanPoints(a), pb = cleanPoints(b);
     if (pa.length !== pb.length) return false;
@@ -3317,7 +3320,7 @@ async function renderHome(app, query) {
   function drawPreview(editor) {
     if (!editor || !editor.canvas) return;
     if (editor.panel && editor.panel.classList.contains('hidden-section')) return;
-    drawChart(editor.canvas, [{ label: editor.curve + ' ' + editor.sub, color: editor.curve === 'NIK' ? '#1b7a6e' : '#24507a', points: cleanPoints(editor.points), visible: true }],
+    drawChart(editor.canvas, [{ label: editor.curve + ' ' + curvePhaseLabel(editor.sub), color: editor.curve === 'NIK' ? '#1b7a6e' : '#24507a', points: cleanPoints(editor.points), visible: true }],
       { small: true, xLabel: 't (min)', yLabel: 'value' });
   }
   function renderEditorRows(editor) {
@@ -3386,15 +3389,16 @@ async function renderHome(app, query) {
     syncCurveEditorVisibility(editor);
   }
   function createCurveEditor(curve, sub, controlsHost, bodiesHost) {
+    const phaseLabel = curvePhaseLabel(sub);
     const picker = document.createElement('label');
     picker.className = 'field curve-picker';
-    picker.innerHTML = '<span class="lbl">' + esc(sub) + '</span><select class="curve-preset" data-phase="' + esc(sub) + '"></select>';
+    picker.innerHTML = '<span class="lbl">' + esc(phaseLabel) + '</span><select class="curve-preset" data-phase="' + esc(sub) + '" aria-label="' + esc(curve + ' ' + phaseLabel) + '"></select>';
     controlsHost.appendChild(picker);
     const wrap = document.createElement('div');
     wrap.className = 'curve-sub hidden-section';
     wrap.setAttribute('data-phase', sub);
     wrap.innerHTML =
-      '<div class="sub-label">' + esc(sub) + '</div>' +
+      '<div class="sub-label">' + esc(phaseLabel) + '</div>' +
       '<canvas class="curve-preview" width="520" height="220"></canvas>' +
       '<div class="curve-preset-note muted hidden-section"></div>' +
       '<div class="points-table-wrap"><table class="mini"><thead><tr><th>t_min</th><th>value</th><th></th></tr></thead><tbody class="points-body"></tbody></table></div>' +
@@ -4319,7 +4323,7 @@ async function renderHome(app, query) {
     if (!keys.length) return 'none detected';
     return keys.map(k => {
       const d = sigs[k] || {};
-      const phases = ['SS', 'TC'].filter(ph => d[ph] && d[ph].function).map(ph => ph + ': ' + d[ph].function);
+      const phases = ['SS', 'TC'].filter(ph => d[ph] && d[ph].function).map(ph => curvePhaseLabel(ph) + ': ' + d[ph].function);
       return k.toUpperCase() + (phases.length ? ' (' + phases.join(', ') + ')' : '');
     }).join('; ');
   }
@@ -4368,7 +4372,7 @@ async function renderHome(app, query) {
         const target = sp[canon];
         return canon + (target ? ' → ' + target : '');
       }).join(', ');
-      html += '<p class="muted" style="font-size:12.5px;margin-top:6px">Additional time-dependent input curves detected: <strong>' + esc(extraInfo) + '</strong>. Importing adds matching SS/TC curve editors to the Signalling curves section with the imported shapes.</p>';
+      html += '<p class="muted" style="font-size:12.5px;margin-top:6px">Additional time-dependent input curves detected: <strong>' + esc(extraInfo) + '</strong>. Importing adds matching steady state / time course curve editors to the Signalling curves section with the imported shapes.</p>';
     }
     if (a.curve_error) html += '<p class="error-text" style="font-size:12.5px">Curve evaluation warning: ' + esc(a.curve_error) + '</p>';
     html += '</div>';
@@ -6161,7 +6165,7 @@ async function renderRun(app, slug) {
       '</div>' +
       '<div id="seriesNote" class="chart-note"></div></section>' +
     '<section class="card hidden-section" id="inputCurvesCard"><h2>Input curves <span id="runInputNote" class="muted" style="font-size:12.5px;font-weight:400"></span></h2>' +
-      '<div class="toolbar"><label class="field"><span class="lbl">Phase</span><select id="runInputPhase"><option value="TC" selected>TC (time course)</option><option value="SS">SS (steady state)</option><option value="both">Both SS &amp; TC</option></select></label></div>' +
+      '<div class="toolbar"><label class="field"><span class="lbl">Phase</span><select id="runInputPhase"><option value="TC" selected>Time course</option><option value="SS">Steady state</option><option value="both">Both steady state &amp; time course</option></select></label></div>' +
       '<canvas id="runInputChart" class="main-chart" width="980" height="300"></canvas>' +
       '<div id="runInputLegend" class="legend-row"></div>' +
       '<div id="runInputStatus" class="chart-note"></div></section>' +
@@ -6437,7 +6441,7 @@ async function renderRun(app, slug) {
   const reproBlock = '<div class="repro-download" style="margin-bottom:12px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)">' +
     '<div class="btn-row" style="margin-top:0"><a class="btn primary" href="/api/results/' + enc(slug) + '/repro.zip" download="reproduce_' + esc(slug) + '.zip">Download reproduction package (.zip)</a>' +
     '<a class="btn" href="/api/runs/' + enc(slug) + '/analysis_notebook.ipynb" download="analysis_' + esc(slug) + '.ipynb" title="Self-contained Julia notebook with run overview, cell-cycle analysis (where available) and notebook-detected analyses">Download Julia analysis notebook (.ipynb)</a></div>' +
-    '<p class="muted" style="font-size:12.5px;margin:8px 0 0">Self-contained JupyterHub package: Julia notebook in the sheet format (parameters, conditions, mutations, SS/TC input curves) plus the model definition files, initial conditions, solver helpers, Project.toml and Manifest.toml' +
+    '<p class="muted" style="font-size:12.5px;margin:8px 0 0">Self-contained JupyterHub package: Julia notebook in the sheet format (parameters, conditions, mutations, steady state and time course input curves) plus the model definition files, initial conditions, solver helpers, Project.toml and Manifest.toml' +
     (String(meta.kind || '').toLowerCase() === 'spatial' ? ', template arrangement and the spatial engine.' : '.') + '</p></div>';
   $('#downloadsWrap').innerHTML = reproBlock + (files.length
     ? '<ul class="files-list">' + files.map(f => '<li><a href="/api/runs/' + enc(slug) + '/file/' + enc(f) + '" download="' + esc(f) + '">' + esc(f) + '</a></li>').join('') + '</ul>'
@@ -6710,8 +6714,8 @@ async function renderRun(app, slug) {
             series.push(o);
             usedSignals.push({ label: o.label, color, dashed });
           };
-          if (phase === 'TC' || phase === 'both') addPhase('TC', false, 'TC');
-          if (phase === 'SS' || phase === 'both') addPhase('SS', true, 'SS' + (phase === 'both' ? ' (dashed)' : ''));
+          if (phase === 'TC' || phase === 'both') addPhase('TC', false, 'Time course');
+          if (phase === 'SS' || phase === 'both') addPhase('SS', true, 'Steady state' + (phase === 'both' ? ' (dashed)' : ''));
         });
         const legendEl = $('#runInputLegend');
         if (legendEl) {
@@ -9765,7 +9769,7 @@ async function renderModel(app) {
       '<p class="muted" style="font-size:12.5px">Overview shows connected modules, input-curve entry points and fate species. Click a module to open its SBGN reaction map; click any species, reaction square or arrow to inspect the reaction, kinetic law and parameter CSV rows. In edit mode, changes are saved as a new named model.</p>' +
       '<div id="modelDiagramHost"><p class="muted">Loading diagram…</p></div></section>' +
     '<section class="card"><h2>About the default model</h2>' +
-      '<p>This portal is a general multiscale modelling tool for running modular models in bulk or spatial (2D/3D) mode. The default model is the TF7 combined B-cell lymphoma model; additional models can be defined as modular reaction, rate-law and parameter files. For the default model, signalling through TLR, BCR and NIK pathways is driven by user-specified time curves (SS/TC), founder cells divide with a configurable division coefficient of variation, optional treatments or mutations scale selected parameters from a chosen start time, and spatial runs place tumour founders and stromal cells (for example Tfh, FDC, macrophages, fibroblasts and endothelium) in a tissue domain.</p>' +
+      '<p>This portal is a general multiscale modelling tool for running modular models in bulk or spatial (2D/3D) mode. The default model is the TF7 combined B-cell lymphoma model; additional models can be defined as modular reaction, rate-law and parameter files. For the default model, signalling through TLR, BCR and NIK pathways is driven by user-specified time curves (steady state and time course), founder cells divide with a configurable division coefficient of variation, optional treatments or mutations scale selected parameters from a chosen start time, and spatial runs place tumour founders and stromal cells (for example Tfh, FDC, macrophages, fibroblasts and endothelium) in a tissue domain.</p>' +
       '<p class="muted">Parameters and module files below are served by the simulation server — editing a module file affects subsequent runs. Use search to find a parameter by name.</p></section>' +
     '<section class="card"><h2>Custom models</h2>' +
       '<div id="customModelsStatus" class="status-box" style="display:none"></div>' +
