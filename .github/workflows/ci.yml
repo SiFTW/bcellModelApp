@@ -31,5 +31,6 @@ jobs:
       - name: Check frontend JavaScript syntax
         run: for f in app/static/*.js; do node --check "$f"; done
       - name: Check shell scripts
-        run: bash -n tools/update_live.sh tools/supervise_reruns.sh sandbox/build_worker.sh
-        sh -n sandbox/worker/run-job.sh
+        run: |
+          bash -n tools/update_live.sh tools/supervise_reruns.sh sandbox/build_worker.sh
+          sh -n sandbox/worker/run-job.sh
