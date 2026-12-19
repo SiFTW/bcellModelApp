@@ -111,13 +111,17 @@ class PublishedResultsCatalogTests(unittest.TestCase):
             "U2932R1_TAK1muts_TLR", "U2932R2_TAK1muts_TLR",
             "HBL1_noMuts_TLR", "HBL1_myd88_Muts_TLR",
             "HBL1_CD79B_Muts_TLR", "HBL1_myd88CD79B_Muts_TLR",
-            "RIVA_TLR_TLR",
+            "RIVA_TLR",
         ])
         c0 = j5["conditions"][0]
         self.assertEqual(c0["curves"]["TLR"]["TC"], [[0.0, 0.0], [10.0, 0.0], [10.0, 100.0], [30.0, 100.0], [30.0, 0.0], [480.0, 0.0]])
         byname = {c["name"]: c for c in j5["conditions"]}
         self.assertEqual(byname["HBL1_CD79B_Muts_TLR"]["curves"]["BCR"]["TC"], [[0.0, 0.05], [100000.0, 0.05]])
         self.assertEqual(byname["HBL1_myd88_Muts_TLR"]["treatment"]["targets"], [["k1_RelASynth-NFkB", 0.6], ["k1_MYD88SELFACTIVATION-TLR", 10.0]])
+        riva = byname["RIVA_TLR"]
+        self.assertEqual(riva["curves"]["BCR"]["SS"], [[0.0, 0.0], [100000.0, 0.0]])
+        self.assertEqual(riva["curves"]["BCR"]["TC"], [[0.0, 0.0], [100000.0, 0.0]])
+        self.assertEqual(riva["treatment"]["targets"], [["k1_RelASynth-NFkB", 0.4]])
 
     def test_bulk_model_manifests_and_defaults(self):
         for mid, expected in [
@@ -221,12 +225,24 @@ class PublishedResultsCatalogTests(unittest.TestCase):
         try:
             server.RESULTS_DIR = tmp
             server._PUBLISHED_REPRO_ENSURED = False
+            stale_slug = "jayawant-2023-fig5-riva-tlr-tlr"
+            stale_dir = os.path.join(tmp, stale_slug)
+            os.makedirs(stale_dir)
+            stale_meta = {"slug": stale_slug, "title": "Stale RIVA",
+                          "source": "Built-in published reproduction — old"}
+            with open(os.path.join(stale_dir, "metadata.json"), "w", encoding="utf-8") as f:
+                json.dump(stale_meta, f)
+            with open(os.path.join(tmp, "results_index.json"), "w", encoding="utf-8") as f:
+                json.dump([stale_meta], f)
             metas = server.ensure_builtin_published_results(force=True)
             self.assertEqual(len(metas), 14)
             by_slug = {m["slug"]: m for m in metas}
             self.assertIn("vareli-2025-fig7d-riva-in-spleen-wt", by_slug)
             self.assertIn("vareli-2025-fig6ab-sudhl8", by_slug)
             self.assertIn("jayawant-2023-fig5-hbl1-nomuts-tlr", by_slug)
+            self.assertIn("jayawant-2023-fig5-riva-tlr", by_slug)
+            self.assertNotIn(stale_slug, by_slug)
+            self.assertFalse(os.path.isdir(stale_dir))
             for slug, meta in by_slug.items():
                 rdir = os.path.join(tmp, slug)
                 self.assertTrue(os.path.isfile(os.path.join(rdir, "metadata.json")), slug)
@@ -256,6 +272,25 @@ class PublishedResultsCatalogTests(unittest.TestCase):
             server.RESULTS_DIR = old_results
             server._PUBLISHED_REPRO_ENSURED = old_flag
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_jayawant_builtin_reference_curves_match_figure5_ordering(self):
+        import csv as _csv
+        import gzip as _gzip
+        import io as _io
+        bundle_path = os.path.join(APP_ROOT, "data", "published_results", "reproduced", "jayawant-2023-fig5.json.gz")
+        with _gzip.open(bundle_path, "rt", encoding="utf-8") as f:
+            bundle = json.load(f)
+        peaks = {}
+        for cond in bundle["conditions"]:
+            rows = list(_csv.DictReader(_io.StringIO(cond["files"]["series.csv"])))
+            y = [float(r["mean_RelAnp50n"]) for r in rows]
+            peaks[cond["metadata"]["condition"]] = max(v / y[0] for v in y)
+        self.assertAlmostEqual(peaks["RIVA_TLR"], 2.634228811, places=5)
+        # Figure 5B: RIVA is the lowest no-mutation response.
+        self.assertLess(peaks["RIVA_TLR"], min(peaks["U2932R1_noMuts_TLR"], peaks["U2932R2_noMuts_TLR"], peaks["HBL1_noMuts_TLR"]))
+        # Figure 5E: RIVA is the highest response once mutations are included.
+        self.assertGreater(peaks["RIVA_TLR"], max(peaks["U2932R1_TAK1muts_TLR"], peaks["U2932R2_TAK1muts_TLR"], peaks["HBL1_myd88CD79B_Muts_TLR"]))
+        self.assertNotIn("RIVA_TLR_TLR", peaks)
 
     def test_builtin_legacy_model_manifest_order_and_flags(self):
         path = os.path.join(APP_ROOT, "data", "published_models", "norris-legacy-multiscale", "manifest.json")

@@ -5141,6 +5141,8 @@ def ensure_builtin_published_results(force=False):
             return []
         os.makedirs(RESULTS_DIR, exist_ok=True)
         metas = []
+        bundle_slugs = set()
+        bundle_loaded = False
         if os.path.isdir(PUBLISHED_REPRO_DIR):
             for fn in sorted(os.listdir(PUBLISHED_REPRO_DIR)):
                 if not fn.endswith(".json.gz"):
@@ -5148,8 +5150,12 @@ def ensure_builtin_published_results(force=False):
                 try:
                     with gzip.open(os.path.join(PUBLISHED_REPRO_DIR, fn), "rt", encoding="utf-8") as f:
                         bundle = json.load(f)
+                    bundle_loaded = True
                     for cond in bundle.get("conditions") or []:
                         try:
+                            slug = str((cond or {}).get("slug") or "").strip()
+                            if slug:
+                                bundle_slugs.add(slug)
                             meta = _write_builtin_published_condition(cond, force=force)
                             if meta:
                                 metas.append(meta)
@@ -5172,6 +5178,22 @@ def ensure_builtin_published_results(force=False):
             if isinstance(ent, dict) and ent.get("slug"):
                 by_slug[str(ent["slug"])] = ent
         changed = False
+        if bundle_loaded:
+            # Drop stale materialized copies of built-in published results (e.g.
+            # after a built-in condition/slug is corrected or renamed). Only
+            # rows carrying the built-in source marker are eligible.
+            for slug, ent in list(by_slug.items()):
+                if slug in bundle_slugs or not isinstance(ent, dict):
+                    continue
+                src = str(ent.get("source") or "")
+                if not src.startswith("Built-in published reproduction"):
+                    continue
+                by_slug.pop(slug, None)
+                changed = True
+                if slug_ok(slug):
+                    stale_dir = os.path.join(RESULTS_DIR, slug)
+                    if os.path.isdir(stale_dir):
+                        shutil.rmtree(stale_dir, ignore_errors=True)
         for meta in metas:
             slug = str(meta.get("slug") or "")
             if slug and (slug not in by_slug or force or by_slug.get(slug) != meta):

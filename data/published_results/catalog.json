@@ -31321,7 +31321,7 @@
    "heading": "Jayawant et al. 2023 \u2014 Frontiers in Oncology, Figure 5B\u2013E",
    "citation": "Jayawant et al., Frontiers in Oncology 2023, 13:1181660. Cell-line-specific and mutation-specific nuclear RelA:p50 responses to TLR stimulation.",
    "url": "https://mitchell.science/publication/",
-   "notes": "Figure 5B\u2013E is loaded as one simulation run with all 9 conditions at 25 founders, 8 h, 1-min output using the paper BCR/TLR/NF-\u03baB module files and Julia 1.8-compatible seed-123 founder draws. Eight conditions reproduce saved mean RelA:p50n within 0.1\u20131.5% curve L2 (peak times exact; peak amplitudes within 2.3%). For U2932R2 TAK1muts, the saved reference contains 6/25 cells with zero TLR-pulse response (peak=t0), while the app integrates the 20-min pulse in all cells; the app/dense-solver curves match on the 19 responding cells to ~0.2%.",
+   "notes": "Figure 5B\u2013E is loaded as one simulation run with all 9 conditions at 25 founders, 8 h, 1-min output using the paper BCR/TLR/NF-\u03baB module files and Julia 1.8-compatible seed-123 founder draws. RIVA uses the published RIVA_TLR condition (k1_RelASynth-NFkB \u00d70.4, wild-type BCR=0) that produced the saved RIVA_TLR output plotted in Figure 5B and Figure 5E; the later notebook run named RIVA_TLR_TLR (BCR=0.05) is not the condition used by the figure. Built-in Figure 5B\u2013E curves are the saved paper 25-cell mean/SD outputs, so RIVA is lowest of the Figure 5B no-mutation lines and highest of the Figure 5E mutation lines. In those saved outputs the original adaptive solver stepped over the 20-min TLR pulse in a few cells (RIVA_TLR 1/25, U2932R2_noMuts_TLR 1/25, U2932R1_TAK1muts_TLR 2/25, U2932R2_TAK1muts_TLR 6/25). The app integrates the pulse in all cells: rerunning with this config preserves the Figure 5B/E ordering, matches unaffected conditions to \u22640.43% curve L2 / \u22640.04% peak, and gives slightly higher peaks for the pulse-skipped conditions (RIVA_TLR 2.742 vs 2.634; U2932R2_TAK1muts 1.546 vs 1.413).",
    "entries": [
     {
      "id": "jayawant-2023-fig5",
@@ -31329,7 +31329,7 @@
      "order": 1,
      "label": "Figure 5B\u2013E \u2014 all 9 cell-line and mutation conditions",
      "short_label": "Figure 5B\u2013E",
-     "description": "One run with all 9 Figure 5 conditions (U2932R1/R2 noMuts, U2932R1/R2 TAK1muts, HBL1 noMuts/Myd88/CD79B/Myd88+CD79B, RIVA), 25 founders each, 8 h, 1-min output. Eight conditions match saved RelA:p50 curves to 0.1\u20131.5% L2; U2932R2 TAK1muts differs because 6/25 saved reference cells missed the 20-min TLR pulse while the app captures it.",
+     "description": "One run with all 9 Figure 5 conditions (U2932R1/R2 noMuts, U2932R1/R2 TAK1muts, HBL1 noMuts/Myd88/CD79B/Myd88+CD79B, RIVA_TLR with wild-type BCR=0), 25 founders each, 8 h, 1-min output. Built-in curves are the saved 25-cell reference mean/SD outputs plotted in Figure 5B\u2013E, so RIVA is bottom of Figure 5B and top of Figure 5E. App reruns preserve the ordering and match unaffected curves closely; saved reference cells that missed the 20-min TLR pulse are noted in the paper notes.",
      "panels": [
       {
        "id": "fig5b",
@@ -32390,7 +32390,7 @@
         "mutations": []
        },
        {
-        "name": "RIVA_TLR_TLR",
+        "name": "RIVA_TLR",
         "curves": {
          "TLR": {
           "SS": [
@@ -32434,21 +32434,21 @@
           "SS": [
            [
             0.0,
-            0.05
+            0.0
            ],
            [
             100000.0,
-            0.05
+            0.0
            ]
           ],
           "TC": [
            [
             0.0,
-            0.05
+            0.0
            ],
            [
             100000.0,
-            0.05
+            0.0
            ]
           ]
          },
@@ -32498,7 +32498,7 @@
          }
         },
         "treatment": {
-         "name": "RIVA_TLR_TLR",
+         "name": "RIVA_TLR",
          "start_h": 0,
          "targets": [
           [
@@ -32525,7 +32525,7 @@
        "HBL1_myd88_Muts_TLR",
        "HBL1_CD79B_Muts_TLR",
        "HBL1_myd88CD79B_Muts_TLR",
-       "RIVA_TLR_TLR"
+       "RIVA_TLR"
       ],
       "n_founders": 25,
       "duration_h": 8.0,
