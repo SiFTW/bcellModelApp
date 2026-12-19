@@ -3191,15 +3191,15 @@ async function renderHome(app, query) {
           '<p class="muted">Each curve defaults to SS = None and TC = None. Choose a preset for a preview, or Custom… to expand the graph and edit points (time in minutes, value).</p>' +
           '<div id="curveEditors"></div>' +
         '</div>' +
-        '<div class="condition-subsection" id="conditionTreatmentSection">' +
-          '<h3>Treatment</h3>' +
+        '<details class="condition-subsection builder-details" id="conditionTreatmentSection">' +
+          '<summary>Treatment <span class="muted">optional drug targets and start time</span></summary>' +
           '<div class="grid-form">' +
             '<label class="field"><span class="lbl">Treatment preset</span><select id="treatmentPreset"><option value="">None / custom targets</option></select></label>' +
             '<label class="field"><span class="lbl">Name</span><input type="text" id="treatName" placeholder="Treatment name"></label>' +
             '<label class="field"><span class="lbl">Start (start_h, hours)</span><input type="number" id="treatStart" value="0" step="any"></label>' +
           '</div><h4>Targets</h4><div id="treatmentTargets"></div>' +
           '<div class="btn-row"><button type="button" id="addTargetBtn">+ Add target</button></div>' +
-        '</div>' +
+        '</details>' +
         '<details class="condition-subsection builder-details" id="mutationsCard">' +
           '<summary>Mutations <span class="muted">optional parameter multipliers</span></summary>' +
           '<p class="muted">Mutations multiply individual parameters from the start of the run (applied after founder screening, independent of treatment timing).</p>' +
@@ -4241,6 +4241,12 @@ async function renderHome(app, query) {
       mutHost.innerHTML = '';
       const muts = Array.isArray(cond.mutations) ? cond.mutations : [];
       muts.forEach(m => { if (Array.isArray(m) && m[0]) addMutationRow(String(m[0]), num(m[1], 1)); });
+    }
+    const trtCard = $('#conditionTreatmentSection');
+    if (trtCard) {
+      const hasTrt = !!(trt && (String(trt.preset || '').trim() || String(trt.name || '').trim() ||
+        Number(trt.start_h || 0) !== 0 || (Array.isArray(trt.targets) && trt.targets.length)));
+      trtCard.open = hasTrt;
     }
     const mutCard = $('#mutationsCard');
     if (mutCard) mutCard.open = Array.isArray(cond.mutations) && cond.mutations.length > 0;

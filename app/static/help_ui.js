@@ -86,7 +86,8 @@
     {
       id: 'conditions', title: 'New run — Conditions, signalling curves and treatment',
       html: `
-        <p>Each condition tab has its own signalling curves and treatment; the model, run parameters, species storage and cohort dataset are shared. A multi-condition job runs every tab sequentially and imports one result per condition. In <strong>Cohort</strong> run type, the first condition tab's curves and treatment are applied to every patient in the cohort.</p>
+        <p>Each condition tab has its own signalling curves, treatment and mutations; the model, run parameters, species storage and cohort dataset are shared. A multi-condition job runs every tab sequentially and imports one result per condition. In <strong>Cohort</strong> run type, the first condition tab's curves and treatment are applied to every patient in the cohort and the per-condition mutations section is hidden.</p>
+        <p>The <strong>Treatment</strong> and <strong>Mutations</strong> sections are collapsed by default; click their summaries to expand them. They open automatically when a loaded condition already defines treatment or mutations.</p>
         <table class="help-doc-table"><thead><tr><th>Field / button</th><th>What it does</th></tr></thead><tbody>
           <tr><td>Condition tabs / + Add condition / ×</td><td>Switch between conditions, add another condition tab, edit its name using the name box, and close a tab. <strong>+ Add condition</strong> adds an independent condition to the same job.</td></tr>
           <tr><td>Condition name</td><td>Name for the active condition, used in result titles, Compare sets and condition tabs.</td></tr>
