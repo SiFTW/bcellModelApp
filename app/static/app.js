@@ -671,6 +671,133 @@ function applyValuePresentation(points, band, foldMode) {
   return { points: lead.points, band: lead.band, baseline, ok };
 }
 /* series: [{label,color,points:[[x,y]],band:[[lo,hi]|null],visible}] ; opts: {xLabel,yLabel,logY,hoverX,small,vlines} */
+/* ---------- clickable y-axis limits ---------- */
+let _yAxisPopoverCleanup = null;
+function closeYAxisPopover() {
+  if (typeof _yAxisPopoverCleanup === 'function') {
+    try { _yAxisPopoverCleanup(); } catch (e) { /* ignore */ }
+    _yAxisPopoverCleanup = null;
+  }
+  const old = document.querySelector('.y-axis-popover');
+  if (old && old.parentNode) old.parentNode.removeChild(old);
+}
+function chartYAxisLimit(canvas, yLabel, logY) {
+  const lim = canvas && canvas._yAxisLimit;
+  if (!lim) return null;
+  if (String(lim.yLabel || '') !== String(yLabel || '')) return null;
+  if (!!lim.logY !== !!logY) return null;
+  return lim;
+}
+function axisPopoverNumber(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '';
+  return String(parseFloat(n.toPrecision(6)));
+}
+function yAxisHitTest(canvas, e) {
+  const geom = canvas && (canvas._geom || canvas._steadyGeom);
+  if (!geom) return false;
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return false;
+  const x = (e.clientX - rect.left) * (geom.cssW / rect.width);
+  const y = (e.clientY - rect.top) * (geom.cssH / rect.height);
+  return x >= -2 && x <= geom.padL + 8 && y >= geom.padT - 6 && y <= geom.padT + geom.plotH + 12;
+}
+function openYAxisLimitEditor(canvas, event) {
+  closeYAxisPopover();
+  const geom = canvas && (canvas._geom || canvas._steadyGeom);
+  if (!geom) return;
+  const meta = canvas._axisMeta || { yLabel: '', logY: false };
+  const logY = !!meta.logY;
+  const lim = chartYAxisLimit(canvas, meta.yLabel, logY);
+  const fromCoord = v => logY ? Math.pow(10, Number(v)) : Number(v);
+  const curMin = lim && lim.min !== null && lim.min !== undefined ? Number(lim.min) : fromCoord(geom.yMin);
+  const curMax = lim && lim.max !== null && lim.max !== undefined ? Number(lim.max) : fromCoord(geom.yMax);
+  const pop = document.createElement('div');
+  pop.className = 'y-axis-popover';
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-label', 'Y-axis limits');
+  pop.innerHTML = '<div class="y-axis-popover-title">Y-axis limits' +
+    (meta.yLabel ? ' <span class="muted">· ' + esc(meta.yLabel) + '</span>' : '') + '</div>' +
+    '<label class="y-axis-field"><span>Min</span><input type="number" step="any" data-axis-min value="' + esc(axisPopoverNumber(curMin)) + '" aria-label="Y-axis minimum"></label>' +
+    '<label class="y-axis-field"><span>Max</span><input type="number" step="any" data-axis-max value="' + esc(axisPopoverNumber(curMax)) + '" aria-label="Y-axis maximum"></label>' +
+    '<div class="y-axis-popover-actions"><button type="button" class="small primary" data-axis-apply>Apply</button><button type="button" class="small" data-axis-auto>Auto</button><button type="button" class="small" data-axis-close>Close</button></div>' +
+    '<div class="y-axis-popover-note" data-axis-error>Leave blank for auto; ticks adjust automatically.' + (logY ? ' Log-scale limits use data units.' : '') + '</div>';
+  document.body.appendChild(pop);
+  const rect = canvas.getBoundingClientRect();
+  const cx = event && Number.isFinite(Number(event.clientX)) ? Number(event.clientX) : rect.left;
+  const cy = event && Number.isFinite(Number(event.clientY)) ? Number(event.clientY) : rect.top + geom.padT;
+  const left = Math.max(8, Math.min(window.innerWidth - pop.offsetWidth - 8, cx + 8));
+  const top = Math.max(8, Math.min(window.innerHeight - pop.offsetHeight - 8, cy - 8));
+  pop.style.left = left + 'px';
+  pop.style.top = top + 'px';
+  const minInput = pop.querySelector('[data-axis-min]');
+  const maxInput = pop.querySelector('[data-axis-max]');
+  const errEl = pop.querySelector('[data-axis-error]');
+  const baseNote = errEl.textContent;
+  function applyLimits() {
+    const minRaw = String(minInput.value || '').trim();
+    const maxRaw = String(maxInput.value || '').trim();
+    const minV = minRaw === '' ? null : Number(minRaw);
+    const maxV = maxRaw === '' ? null : Number(maxRaw);
+    if ((minV !== null && !Number.isFinite(minV)) || (maxV !== null && !Number.isFinite(maxV))) {
+      errEl.textContent = 'Enter numeric limits or leave a field blank.';
+      return;
+    }
+    if (logY && ((minV !== null && minV <= 0) || (maxV !== null && maxV <= 0))) {
+      errEl.textContent = 'Log-scale limits must be greater than 0.';
+      return;
+    }
+    if (minV !== null && maxV !== null && !(maxV > minV)) {
+      errEl.textContent = 'Max must be greater than Min.';
+      return;
+    }
+    if (minV === null && maxV === null) delete canvas._yAxisLimit;
+    else canvas._yAxisLimit = { min: minV, max: maxV, yLabel: String(meta.yLabel || ''), logY };
+    if (typeof canvas._redrawAxis === 'function') {
+      try { canvas._redrawAxis(); } catch (e) { /* ignore */ }
+    }
+    closeYAxisPopover();
+  }
+  pop.querySelector('[data-axis-apply]').addEventListener('click', applyLimits);
+  [minInput, maxInput].forEach(inp => inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); applyLimits(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeYAxisPopover(); }
+  }));
+  pop.querySelector('[data-axis-auto]').addEventListener('click', () => {
+    delete canvas._yAxisLimit;
+    if (typeof canvas._redrawAxis === 'function') {
+      try { canvas._redrawAxis(); } catch (e) { /* ignore */ }
+    }
+    closeYAxisPopover();
+  });
+  pop.querySelector('[data-axis-close]').addEventListener('click', closeYAxisPopover);
+  pop.addEventListener('click', e => e.stopPropagation());
+  const onDocClick = e => { if (!pop.contains(e.target)) closeYAxisPopover(); };
+  const onKey = e => { if (e.key === 'Escape') closeYAxisPopover(); };
+  setTimeout(() => document.addEventListener('click', onDocClick, true), 0);
+  document.addEventListener('keydown', onKey, true);
+  _yAxisPopoverCleanup = () => {
+    document.removeEventListener('click', onDocClick, true);
+    document.removeEventListener('keydown', onKey, true);
+    errEl.textContent = baseNote;
+  };
+  setTimeout(() => { try { minInput.focus(); minInput.select(); } catch (e) { /* ignore */ } }, 0);
+}
+function wireCanvasAxisEditor(canvas) {
+  if (!canvas || canvas._axisEditorWired) return;
+  canvas._axisEditorWired = true;
+  canvas.addEventListener('click', e => {
+    if (!yAxisHitTest(canvas, e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openYAxisLimitEditor(canvas, e);
+  });
+  canvas.addEventListener('mousemove', e => {
+    canvas.style.cursor = yAxisHitTest(canvas, e) ? 'pointer' : '';
+  });
+  canvas.addEventListener('mouseleave', () => { canvas.style.cursor = ''; });
+}
+
 function drawChart(canvas, series, opts) {
   if (!canvas) return null;
   opts = opts || {};
@@ -714,13 +841,29 @@ function drawChart(canvas, series, opts) {
     ctx.fillStyle = '#8593a3'; ctx.textAlign = 'center';
     ctx.fillText('No data', cssW / 2, cssH / 2);
     canvas._geom = { cssW, cssH, padL, padR, padT, padB, plotW, plotH, xMin: 0, xMax: 1, yMin: 0, yMax: 1 };
+    canvas._axisMeta = { yLabel: String(opts.yLabel || ''), logY: !!opts.logY };
+    canvas._redrawAxis = () => { drawChart(canvas, series, opts); };
+    wireCanvasAxisEditor(canvas);
     return canvas._geom;
   }
   if (Number.isFinite(Number(opts.xMin))) xMin = Math.min(xMin, Number(opts.xMin));
   if (Number.isFinite(Number(opts.xMax))) xMax = Math.max(xMax, Number(opts.xMax));
   if (xMin === xMax) { xMin -= 1; xMax += 1; }
-  if (yMin === yMax) { yMin -= 1; yMax += 1; }
-  const yPad = (yMax - yMin) * 0.08; yMin -= yPad; yMax += yPad;
+  let autoYMin = yMin, autoYMax = yMax;
+  if (autoYMin === autoYMax) { autoYMin -= 1; autoYMax += 1; }
+  const yPad = (autoYMax - autoYMin) * 0.08;
+  autoYMin -= yPad; autoYMax += yPad;
+  yMin = autoYMin; yMax = autoYMax;
+  const yLimit = chartYAxisLimit(canvas, opts.yLabel, opts.logY);
+  if (yLimit) {
+    const limMin = yLimit.min === null || yLimit.min === undefined ? null :
+      (opts.logY ? (Number(yLimit.min) > 0 ? Math.log10(Number(yLimit.min)) : null) : Number(yLimit.min));
+    const limMax = yLimit.max === null || yLimit.max === undefined ? null :
+      (opts.logY ? (Number(yLimit.max) > 0 ? Math.log10(Number(yLimit.max)) : null) : Number(yLimit.max));
+    const nextMin = (limMin !== null && Number.isFinite(limMin)) ? limMin : autoYMin;
+    const nextMax = (limMax !== null && Number.isFinite(limMax)) ? limMax : autoYMax;
+    if (nextMax > nextMin) { yMin = nextMin; yMax = nextMax; }
+  }
   const X = x => padL + ((x - xMin) / (xMax - xMin)) * plotW;
   const Y = yv => padT + (1 - ((yv - yMin) / (yMax - yMin))) * plotH;
   const toY = y => opts.logY ? (y > 0 ? Math.log10(y) : null) : y;
@@ -753,6 +896,9 @@ function drawChart(canvas, series, opts) {
     ctx.save(); ctx.translate(13, padT + plotH / 2); ctx.rotate(-Math.PI / 2);
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#334155'; ctx.fillText(opts.yLabel, 0, 0); ctx.restore();
   }
+  /* Clip data drawing to the plot rectangle so explicit y limits never spill outside. */
+  ctx.save();
+  ctx.beginPath(); ctx.rect(padL, padT, plotW, plotH); ctx.clip();
   /* mean ± SD shaded bands (drawn beneath the lines) */
   vis.forEach(s => {
     if (!Array.isArray(s.band) || !s.band.length) return;
@@ -827,8 +973,13 @@ function drawChart(canvas, series, opts) {
     ctx.strokeStyle = '#334155'; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
     ctx.beginPath(); ctx.moveTo(X(opts.hoverX), padT); ctx.lineTo(X(opts.hoverX), padT + plotH); ctx.stroke(); ctx.setLineDash([]);
   }
-  const geom = { cssW, cssH, padL, padR, padT, padB, plotW, plotH, xMin, xMax, yMin, yMax };
+  ctx.restore();
+  const geom = { cssW, cssH, padL, padR, padT, padB, plotW, plotH, xMin, xMax, yMin, yMax, yTicks };
   canvas._geom = geom;
+  canvas._lastYTicks = yTicks;
+  canvas._axisMeta = { yLabel: String(opts.yLabel || ''), logY: !!opts.logY };
+  canvas._redrawAxis = () => { drawChart(canvas, series, opts); };
+  wireCanvasAxisEditor(canvas);
   return geom;
 }
 
@@ -956,6 +1107,9 @@ function drawSteadyBoxPlot(canvas, items, opts) {
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText('No steady-state data', cssW / 2, cssH / 2);
     canvas._steadyGeom = { cssW, cssH, items: [] };
+    canvas._axisMeta = { yLabel: String(opts.yLabel || ''), logY: false };
+    canvas._redrawAxis = () => { drawSteadyBoxPlot(canvas, items, opts); };
+    wireCanvasAxisEditor(canvas);
     return canvas._steadyGeom;
   }
   const padL = 44, padR = 8, padT = 12;
@@ -975,15 +1129,25 @@ function drawSteadyBoxPlot(canvas, items, opts) {
     lo -= pad0; hi += pad0;
   }
   const span0 = hi - lo;
-  let yMin = lo - span0 * 0.14;
-  let yMax = hi + span0 * 0.14;
-  if (lo >= 0 && yMin < 0) yMin = 0;
-  const yTicks0 = niceTicks(yMin, yMax, 4);
-  if (yTicks0.length) {
-    if (yTicks0[0] < yMin) yMin = yTicks0[0];
-    if (yTicks0[yTicks0.length - 1] > yMax) yMax = yTicks0[yTicks0.length - 1];
+  let autoMin = lo - span0 * 0.14;
+  let autoMax = hi + span0 * 0.14;
+  if (lo >= 0 && autoMin < 0) autoMin = 0;
+  const autoTicks = niceTicks(autoMin, autoMax, 4);
+  if (autoTicks.length) {
+    if (autoTicks[0] < autoMin) autoMin = autoTicks[0];
+    if (autoTicks[autoTicks.length - 1] > autoMax) autoMax = autoTicks[autoTicks.length - 1];
   }
-  const yTicks = niceTicks(yMin, yMax, 4).filter(t => t >= yMin - 1e-12 && t <= yMax + 1e-12);
+  let yMin = autoMin, yMax = autoMax;
+  const yLimit = chartYAxisLimit(canvas, opts.yLabel, false);
+  if (yLimit) {
+    const limMin = yLimit.min === null || yLimit.min === undefined ? null : Number(yLimit.min);
+    const limMax = yLimit.max === null || yLimit.max === undefined ? null : Number(yLimit.max);
+    const nextMin = (limMin !== null && Number.isFinite(limMin)) ? limMin : autoMin;
+    const nextMax = (limMax !== null && Number.isFinite(limMax)) ? limMax : autoMax;
+    if (nextMax > nextMin) { yMin = nextMin; yMax = nextMax; }
+  }
+  let yTicks = niceTicks(yMin, yMax, 4).filter(t => t >= yMin - 1e-12 && t <= yMax + 1e-12);
+  if (!yTicks.length) yTicks = [yMin, yMax];
   const Y = value => padT + (1 - ((value - yMin) / Math.max(1e-12, yMax - yMin))) * plotH;
   /* y grid + ticks */
   ctx.font = '10px sans-serif';
@@ -1016,6 +1180,8 @@ function drawSteadyBoxPlot(canvas, items, opts) {
     const cx = padL + (i + 0.5) * slotW;
     const color = it.color;
     const capW = Math.max(4, boxW * 0.44);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(padL, padT, plotW, plotH); ctx.clip();
     /* min–max whiskers (box-plot range) */
     ctx.save();
     ctx.strokeStyle = '#475569'; ctx.lineWidth = 1.1; ctx.lineCap = 'butt';
@@ -1087,6 +1253,7 @@ function drawSteadyBoxPlot(canvas, items, opts) {
     ctx.fillStyle = '#ffffff'; ctx.fill();
     ctx.strokeStyle = '#111827'; ctx.lineWidth = 1.1; ctx.stroke();
     ctx.restore();
+    ctx.restore();
     /* rotated colour-coded condition label under each box */
     const label = it.label || '';
     if (label) {
@@ -1102,7 +1269,11 @@ function drawSteadyBoxPlot(canvas, items, opts) {
   const readout = vis.map(it => it.label + ': mean ' + fmt(it.value) + (it.sd !== null ? ' ± ' + fmt(it.sd) : '') +
     (it.stats.n ? ' (n=' + it.stats.n + ')' : '')).join('; ');
   try { canvas.setAttribute('aria-label', (opts.title || 'Steady-state box plot') + (yLabel ? ' (' + yLabel + ')' : '') + ' — ' + readout); } catch (e) { /* ignore */ }
-  canvas._steadyGeom = { cssW, cssH, padL, padR, padT, padB, plotW, plotH, yMin, yMax, items: vis };
+  canvas._steadyGeom = { cssW, cssH, padL, padR, padT, padB, plotW, plotH, yMin, yMax, yTicks, items: vis };
+  canvas._lastYTicks = yTicks;
+  canvas._axisMeta = { yLabel: String(opts.yLabel || ''), logY: false };
+  canvas._redrawAxis = () => { drawSteadyBoxPlot(canvas, items, opts); };
+  wireCanvasAxisEditor(canvas);
   return canvas._steadyGeom;
 }
 
