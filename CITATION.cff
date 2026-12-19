@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use this software or its published-result reproductions, please cite it using these metadata and the original papers listed in NOTICE.md."
+type: software
+title: "Multiscale Modelling Tool: modular B-cell lymphoma modelling portal and verified published-result reproductions"
+authors:
+  - family-names: Mitchell
+    given-names: Simon A.
+    email: S.A.Mitchell@bsms.ac.uk
+    affiliation: "Brighton and Sussex Medical School, University of Sussex, UK"
+repository-code: "https://github.com/SiFTW/bcellModelApp"
+license: GPL-3.0-only
+keywords:
+  - multiscale modelling
+  - systems biology
+  - B-cell lymphoma
+  - NF-kB signalling
+  - reproducible research
