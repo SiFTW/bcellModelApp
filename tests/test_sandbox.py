@@ -112,6 +112,7 @@ class FakeDocker:
             ("output/", b"", "dir"),
             ("output/series.csv", b"a,b\n1,2\n", "file"),
         ])
+        self.memory_bytes = 256 * 1024 * 1024
         self._next = 0
 
     def image_exists(self, image):
@@ -179,6 +180,9 @@ class FakeDocker:
 
     def disk_usage_kb(self, container_id, timeout=8):
         return 0
+
+    def memory_usage_bytes(self, container_id, timeout=5):
+        return self.memory_bytes
 
     def image_info(self, image):
         return {"image_id": "sha256:test", "image_revision": "testrev"}
@@ -290,6 +294,19 @@ class SpawnerTests(unittest.TestCase):
         finally:
             mgr.shutdown()
 
+    def test_docker_memory_usage_subtracts_page_cache(self):
+        eng = spawner.DockerEngine("/nonexistent/docker.sock")
+        with mock.patch.object(eng, "request_json", return_value={
+                "memory_stats": {"usage": 1000, "stats": {"cache": 100}}}) as rq:
+            self.assertEqual(eng.memory_usage_bytes("cid"), 900)
+            self.assertIn("/containers/cid/stats?", rq.call_args[0][1])
+        with mock.patch.object(eng, "request_json", return_value={
+                "memory_stats": {"usage": 1000, "stats": {"inactive_file": 250}}}):
+            self.assertEqual(eng.memory_usage_bytes("cid"), 750)
+        with mock.patch.object(eng, "request_json", side_effect=RuntimeError("no stats")):
+            self.assertIsNone(eng.memory_usage_bytes("cid"))
+        with mock.patch.object(eng, "request_json", return_value={"memory_stats": {}}):
+            self.assertIsNone(eng.memory_usage_bytes("cid"))
 
     def test_status_logs_and_archive_flow(self):
         mgr, fake, _ = self._manager()
@@ -299,6 +316,8 @@ class SpawnerTests(unittest.TestCase):
             fake.logs_data = "running step 1/2"
             st = mgr.status(jid)
             self.assertEqual(st["status"], "running")
+            self.assertIn("memory_bytes", st)
+            self.assertEqual(st["memory_bytes"], 256 * 1024 * 1024)
             self.assertIn("step 1/2", st["log"])
             fake.state = "exited"
             fake.exit_code = 0
@@ -368,7 +387,7 @@ class FakeClient:
     def status(self, jid):
         self.status_calls += 1
         if self.status_calls < 2:
-            return {"status": "running", "log": "line 1\n"}
+            return {"status": "running", "log": "line 1\n", "memory_bytes": 2 * 1024 ** 3}
         return {"status": "done", "exit_code": 0, "log": "line 1\nline 2\n"}
 
     def cancel(self, jid):
@@ -394,6 +413,7 @@ class ProcessAdapterTests(unittest.TestCase):
                                       {"BCELL_X": "1"}, logf, outdir=outdir,
                                       timeout_s=30, work_mb=512)
                 self.assertIsNone(proc.poll())
+                self.assertAlmostEqual(proc.rss_gb, 2.0)
                 rc = proc.poll()
                 self.assertEqual(rc, 0)
                 self.assertEqual(proc.returncode, 0)
@@ -443,6 +463,7 @@ class ServerSandboxJobTests(unittest.TestCase):
             st = server.read_status(jid)
             self.assertEqual(st["status"], "done", st.get("error"))
             self.assertEqual(st["result_slug"], "job-" + jid)
+            self.assertAlmostEqual(st["resources"]["rss_gb"], 2.0)
             self.assertIsNotNone(fake.submitted)
             self.assertEqual(fake.submitted["kind"], "bulk")
             self.assertIn("bulk_config.json", fake.submitted["files"])

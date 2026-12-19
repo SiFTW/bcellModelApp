@@ -2883,18 +2883,8 @@ function progressBlockHTML(progress, resources, status) {
   if (progress && progress.queue_position !== null && progress.queue_position !== undefined) bits.push('Queue position: ' + esc(progress.queue_position));
   if (resources && resources.cores !== null && resources.cores !== undefined) bits.push(esc(resources.cores) + ' CPU cores');
   if (bits.length) html += '<div class="progress-meta muted">' + bits.join(' &nbsp;·&nbsp; ') + '</div>';
-  /* second bar: elapsed vs estimated total */
-  if (progress && progress.eta_seconds !== null && progress.eta_seconds !== undefined && Number.isFinite(Number(progress.eta_seconds)) &&
-      progress.elapsed_seconds !== null && progress.elapsed_seconds !== undefined && Number.isFinite(Number(progress.elapsed_seconds)) &&
-      String(progress.stage || '').toLowerCase() !== 'done') {
-    const el = Number(progress.elapsed_seconds), eta = Number(progress.eta_seconds);
-    const total = el + eta;
-    const frac2 = total > 0 ? clamp(el / total, 0, 1) : 0;
-    html += '<div class="progress-label-row second-row"><span>Elapsed vs estimated total</span><span>' + esc(elapsedText(el)) + ' of ≈ ' + esc(elapsedText(total).replace(' elapsed', '')) + '</span></div>';
-    html += '<div class="progress-track small" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(frac2 * 100) + '"><span class="progress-fill elapsed-fill" style="width:' + (frac2 * 100).toFixed(1) + '%"></span></div>';
-  }
   if (resources) {
-    const mem = resourceBarHTML('Memory (RSS)', resources.rss_gb, resources.mem_limit_gb);
+    const mem = resourceBarHTML('Memory', resources.rss_gb, resources.mem_limit_gb);
     const disk = resourceBarHTML('Disk', resources.disk_gb, resources.disk_limit_gb);
     if (mem || disk) html += '<div class="resource-bars">' + mem + disk + '</div>';
   }

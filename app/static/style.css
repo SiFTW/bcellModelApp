@@ -879,7 +879,6 @@ pre.log-view { max-height: 460px; }
   display: flex; justify-content: space-between; gap: 14px; flex-wrap: wrap;
   font-size: 13px; font-weight: 650; color: #334155; margin-bottom: 5px;
 }
-.progress-label-row.second-row { margin-top: 12px; font-weight: 600; color: var(--text-muted); font-size: 12.5px; }
 .progress-label-row .eta-label { color: var(--text-muted); font-weight: 600; }
 .progress-label-row .stage-label { color: var(--primary-dark); }
 .progress-track {
@@ -901,7 +900,6 @@ pre.log-view { max-height: 460px; }
   border-radius: 999px;
   transition: width 0.35s ease;
 }
-.progress-fill.elapsed-fill { background: linear-gradient(180deg, #2aa198, var(--accent)); }
 .progress-fill.over-limit, .progress-track.over-limit .progress-fill { background: linear-gradient(180deg, #d84a3a, var(--danger)); }
 .progress-track.indeterminate .progress-fill {
   width: 100% !important;

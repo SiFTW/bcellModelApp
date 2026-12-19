@@ -448,6 +448,17 @@ def process_rss_gb(pid):
     return None
 
 
+def _proc_rss_gb(proc):
+    """Return current memory in GiB for a local or sandbox process."""
+    if getattr(proc, "is_sandbox", False):
+        try:
+            rss = float(getattr(proc, "rss_gb", None))
+        except (TypeError, ValueError):
+            return None
+        return rss if math.isfinite(rss) and rss >= 0 else None
+    return process_rss_gb(getattr(proc, "pid", 0))
+
+
 def slug_ok(s):
     """Validate a result/dataset slug: no leading dot, no traversal segments."""
     s = str(s or "")
@@ -1140,7 +1151,7 @@ def _run_cohort_job(job_id, spec, jobdir, outdir, logpath, env, status, t_start,
                     status["progress"]["eta_seconds"] = int(max(0, elapsed * (1.0 - overall_frac) / overall_frac))
                 step_txt = ((" — step %d/%d" % (done_steps, int(expected_steps))) if done_steps is not None else "")
                 status["progress"]["detail"] = "patient %d/%d: %s%s" % (idx + 1, total, pid, step_txt)
-                rss = process_rss_gb(proc.pid) if rc is None else None
+                rss = _proc_rss_gb(proc) if rc is None else None
                 if rss is not None:
                     status["resources"]["rss_gb"] = round(rss, 3)
                 if now - last_disk_check > 15:
@@ -1476,7 +1487,7 @@ def run_job(job_id):
                         detail = "replicate %d/%d" % (rk + 1, n_rep)
                     if detail:
                         status["progress"]["detail"] = detail + ((" — " + stage) if stage else "")
-                    rss = process_rss_gb(proc.pid) if rc is None else None
+                    rss = _proc_rss_gb(proc) if rc is None else None
                     if rss is not None:
                         status["resources"]["rss_gb"] = round(rss, 3)
                     if now - last_disk_check > 15:

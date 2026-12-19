@@ -236,6 +236,38 @@ class DockerEngine:
     def inspect(self, container_id):
         return self.request_json("GET", "/containers/%s/json" % urllib.parse.quote(container_id, safe=""), timeout=20)
 
+    def memory_usage_bytes(self, container_id, timeout=5):
+        """Return current container memory usage in bytes (cache-adjusted)."""
+        try:
+            stats = self.request_json(
+                "GET", "/containers/%s/stats?%s" % (
+                    urllib.parse.quote(container_id, safe=""),
+                    urllib.parse.urlencode({"stream": "0", "one-shot": "1"}),
+                ), timeout=timeout)
+        except Exception:
+            return None
+        if not isinstance(stats, dict):
+            return None
+        ms = stats.get("memory_stats")
+        if not isinstance(ms, dict):
+            return None
+        try:
+            usage = int(ms.get("usage"))
+        except (TypeError, ValueError):
+            return None
+        if usage < 0:
+            return None
+        st = ms.get("stats") if isinstance(ms.get("stats"), dict) else {}
+        cache = st.get("cache")
+        if cache is None:
+            cache = st.get("inactive_file")
+        try:
+            if cache is not None:
+                usage -= max(0, int(cache))
+        except (TypeError, ValueError):
+            pass
+        return max(0, usage)
+
     def kill(self, container_id, signal="SIGKILL"):
         q = urllib.parse.urlencode({"signal": signal})
         try:
@@ -573,6 +605,7 @@ class JobManager:
                 "timeout_s": timeout_s, "mem_mb": mem_mb, "cpus": cpus,
                 "pids": pids, "work_mb": work_mb, "output_mb": output_mb,
                 "log": "", "exit_code": None, "error": None,
+                "memory_bytes": None,
                 "container_id": None, "container_removed": False,
                 "archive_fetched": False, "archive_preparing": False,
                 "finished": None,
@@ -650,10 +683,13 @@ class JobManager:
                 st = info.get("State") or {}
                 if st.get("Running"):
                     log = self.docker.logs(cid)
+                    mem_bytes = self.docker.memory_usage_bytes(cid)
                     with self.lock:
                         cur = self.jobs.get(job_id)
                         if cur and cur["status"] == "running":
                             cur["log"] = log
+                            if mem_bytes is not None:
+                                cur["memory_bytes"] = int(mem_bytes)
                     with self.lock:
                         return dict(self.jobs.get(job_id))
                 exit_code = st.get("ExitCode")

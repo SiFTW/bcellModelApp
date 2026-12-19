@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import threading
 import time
@@ -435,6 +436,7 @@ class SandboxProcess:
         self.sandbox_id = routed["id"]
         self.worker = routed["worker"]
         self._attempted_workers.add(self.worker)
+        self.rss_gb = None
         self._started_at = time.time()
         self._last_ok = time.time()
         self._consecutive_errors = 0
@@ -487,6 +489,14 @@ class SandboxProcess:
                 return self.returncode
             return None
         self._write_log(st.get("log") or "")
+        mem_bytes = st.get("memory_bytes")
+        if mem_bytes is not None:
+            try:
+                mem_val = float(mem_bytes)
+                if math.isfinite(mem_val) and mem_val >= 0:
+                    self.rss_gb = mem_val / (1024.0 ** 3)
+            except (TypeError, ValueError):
+                pass
         status = str(st.get("status") or "")
         if status in ("queued", "running"):
             return None
