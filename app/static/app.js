@@ -2541,6 +2541,7 @@ async function renderHome(app, query) {
   let speciesLoaded = !!cacheSpeciesNames;
   const selectedSpecies = new Set(DEFAULT_STORED_SPECIES);
   let publishedResultsCatalog = null;
+  let builderExtraPayload = {};
 
   app.innerHTML =
     '<div class="page-head"><h1>New run</h1><p class="subtitle">Configure a bulk or spatial multiscale simulation — choose a model, signalling curves, treatment, and submit.</p></div>' +
@@ -3278,6 +3279,7 @@ async function renderHome(app, query) {
   }
   const modelSelectEl = $('#modelSelect');
   if (modelSelectEl) modelSelectEl.addEventListener('change', () => {
+    builderExtraPayload = {};
     updateModelInfo();
     const mid = modelSelectEl.value ? String(modelSelectEl.value) : 'tf7-combined';
     const mm = findModelById(cacheModelsData, mid);
@@ -3596,9 +3598,13 @@ async function renderHome(app, query) {
       ['SS', 'TC'].forEach(ph => {
         const ed = editors[c + ':' + ph];
         if (!ed) return;
-        const saved = entry[ph] || {};
-        const pts = Array.isArray(saved.points) && saved.points.length ? deepCopyPoints(saved.points) : [[0, 0], [100000, 0]];
-        if (saved.imported) {
+        const raw = entry[ph];
+        const isArray = Array.isArray(raw);
+        const saved = (!isArray && raw && typeof raw === 'object') ? raw : {};
+        const rawPts = isArray ? raw : saved.points;
+        const pts = Array.isArray(rawPts) && rawPts.length ? deepCopyPoints(rawPts) : [[0, 0], [100000, 0]];
+        const imported = isArray ? true : !!saved.imported;
+        if (imported) {
           setImportedEditorPoints(ed, pts);
         } else {
           ed._importedPointsSet = false;
@@ -4887,6 +4893,9 @@ async function renderHome(app, query) {
       }
       if ($('#storeAllSpecies') && $('#storeAllSpecies').checked) payload.store_all_species = true;
       else payload.store_species = allSpecies.length ? allSpecies.filter(n => selectedSpecies.has(n)) : Array.from(selectedSpecies);
+      if (mode === 'bulk' && builderExtraPayload && typeof builderExtraPayload === 'object') {
+        Object.keys(builderExtraPayload).forEach(k => { if (builderExtraPayload[k] !== undefined) payload[k] = copyJsonValue(builderExtraPayload[k]); });
+      }
       btn.disabled = true;
       setStatus(statusEl, 'Submitting job' + (conditionPayload.length > 1 ? ' with ' + conditionPayload.length + ' conditions' : '') + '…', 'info');
       const data = await fetchJSON('/api/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
@@ -4949,58 +4958,30 @@ async function renderHome(app, query) {
       }
       syncStoreAllToggle();
       renderSpeciesList();
-      // condition tab name
-      if (cfg.condition_name) {
-        const cond = activeCondition();
-        if (cond) {
-          cond.name = String(cfg.condition_name);
-          const cn = $('#conditionName');
-          if (cn) cn.value = cond.name;
-          renderConditionTabs();
-        }
-      }
-      // input curves (including extra imported signals)
-      const curves = cfg.curves && typeof cfg.curves === 'object' ? cfg.curves : {};
-      const curveKeys = Object.keys(curves);
-      ['TLR', 'BCR', 'NIK'].forEach(k => { if (curveKeys.indexOf(k) === -1) curveKeys.push(k); });
-      resetExtraBuilderCurves(new Set(curveKeys));
-      curveKeys.forEach(k => addBuilderCurve(k));
-      curveKeys.forEach(k => {
-        const phases = curves[k] || {};
-        ['SS', 'TC'].forEach(ph => {
-          const entry = phases[ph];
-          if (Array.isArray(entry) && entry.length) setImportedEditorPoints(editors[k + ':' + ph], entry);
-        });
-      });
-      // mutations
-      const mutHost = $('#mutationRows');
-      if (mutHost) {
-        mutHost.innerHTML = '';
-        const muts = Array.isArray(cfg.mutations) ? cfg.mutations : [];
-        let added = 0;
-        muts.forEach(m => {
-          if (!Array.isArray(m) || !m[0]) return;
-          addMutationRow(String(m[0]), num(m[1], 1)); added++;
-        });
-        if (!added) addMutationRow('', 1);
-      }
-      // treatment
-      const trt = cfg.treatment && typeof cfg.treatment === 'object' ? cfg.treatment : {};
-      const tName = trt.name === undefined || trt.name === null ? '' : String(trt.name);
-      $('#treatName').value = tName;
-      $('#treatStart').value = Number.isFinite(Number(trt.start_h)) ? Number(trt.start_h) : 0;
-      const trtPresetSel = $('#treatmentPreset');
-      if (trtPresetSel) {
-        const opt = Array.from(trtPresetSel.options).find(o => o.value && o.value.toLowerCase() === tName.toLowerCase());
-        trtPresetSel.value = opt ? opt.value : '';
-      }
-      const trtHost = $('#treatmentTargets');
-      if (trtHost) {
-        trtHost.innerHTML = '';
-        const targets = Array.isArray(trt.targets) ? trt.targets : [];
-        targets.forEach(t => { if (Array.isArray(t) && t[0]) addTreatmentRow(resolveParamTargetName(String(t[0])), num(t[1], 1)); });
-        if (!$$('.target-row', trtHost).length) addTreatmentRow('', 1);
-      }
+      // condition tabs: catalog/recreate configs can define one or multiple conditions
+      builderExtraPayload = {};
+      if (cfg.founder_draws !== undefined) builderExtraPayload.founder_draws = copyJsonValue(cfg.founder_draws);
+      const rawConds = Array.isArray(cfg.conditions) && cfg.conditions.length
+        ? cfg.conditions
+        : [{ name: cfg.condition_name || 'Condition 1', curves: cfg.curves || {}, treatment: cfg.treatment || {}, mutations: cfg.mutations || [] }];
+      const zeroCurveSpec = () => ({ SS: [[0, 0], [100000, 0]], TC: [[0, 0], [100000, 0]] });
+      const fullConditionCurves = raw => {
+        const src = raw && typeof raw === 'object' ? copyJsonValue(raw) : {};
+        if (!src.TLR) src.TLR = zeroCurveSpec();
+        if (!src.BCR) src.BCR = zeroCurveSpec();
+        if (!src.NIK) src.NIK = { SS: [[0, 0.75], [100000, 0.75]], TC: [[0, 0.75], [100000, 0.75]] };
+        return src;
+      };
+      conditionState.conditions = rawConds.map((cc, idx) => ({
+        id: idx + 1,
+        name: String((cc && cc.name) || ('Condition ' + (idx + 1))).trim() || ('Condition ' + (idx + 1)),
+        curves: fullConditionCurves(cc && cc.curves),
+        treatment: copyJsonValue((cc && cc.treatment) || {}),
+        mutations: Array.isArray(cc && cc.mutations) ? copyJsonValue(cc.mutations) : []
+      }));
+      conditionState.seq = conditionState.conditions.length;
+      conditionState.activeId = conditionState.conditions[0].id;
+      loadConditionToDom(conditionState.conditions[0]);
       // spatial arrangement + snapshot storage cap
       const capRaw = cfg.snapshot_cap_mb;
       if (capRaw !== undefined && capRaw !== null && Number.isFinite(Number(capRaw))) {
@@ -5197,22 +5178,28 @@ async function renderHome(app, query) {
       if (String(window.CohortBuilder.getDatasetId() || '') !== String(cfg.cohort_dataset_id || '')) return false;
       if (typeof window.CohortBuilder.getDataset === 'function' && !window.CohortBuilder.getDataset()) return false;
     }
-    if (conditionState.conditions.length !== 1) return false;
+    const expectedConditions = Array.isArray(cfg.conditions) && cfg.conditions.length
+      ? cfg.conditions
+      : [{ name: cfg.condition_name || '', curves: cfg.curves || {}, treatment: cfg.treatment || {}, mutations: cfg.mutations || [] }];
+    if (conditionState.conditions.length !== expectedConditions.length) return false;
     snapshotActiveCondition();
-    const cond = conditionState.conditions[0] || {};
-    if (String(cond.name || '').trim() !== String(cfg.condition_name || '').trim()) return false;
-    const curTrt = cond.treatment || {};
-    const expTrt = cfg.treatment && typeof cfg.treatment === 'object' ? cfg.treatment : {};
-    if (String(curTrt.name || '').trim() !== String(expTrt.name || '').trim()) return false;
-    if (!matchNumEqual(Number(curTrt.start_h || 0), Number(expTrt.start_h || 0), 1e-9)) return false;
-    if (!matchPairsEqual(curTrt.targets || [], expTrt.targets || [])) return false;
-    if (!matchPairsEqual(cond.mutations || [], cfg.mutations || [])) return false;
-    const curCurves = matchEffectiveCurves(collectConditionCurves());
-    const expCurves = matchEffectiveCurves(cfg.curves || {});
-    const ck = Object.keys(curCurves).sort(), ek = Object.keys(expCurves).sort();
-    if (ck.length !== ek.length || ck.some((k, i) => k !== ek[i])) return false;
-    for (const k of ck) {
-      if (!matchPointsEqual(curCurves[k].SS, expCurves[k].SS) || !matchPointsEqual(curCurves[k].TC, expCurves[k].TC)) return false;
+    for (let ci = 0; ci < expectedConditions.length; ci++) {
+      const cond = conditionState.conditions[ci] || {};
+      const exp = expectedConditions[ci] || {};
+      if (String(cond.name || '').trim() !== String(exp.name || '').trim()) return false;
+      const curTrt = cond.treatment || {};
+      const expTrt = exp.treatment && typeof exp.treatment === 'object' ? exp.treatment : {};
+      if (String(curTrt.name || '').trim() !== String(expTrt.name || '').trim()) return false;
+      if (!matchNumEqual(Number(curTrt.start_h || 0), Number(expTrt.start_h || 0), 1e-9)) return false;
+      if (!matchPairsEqual(curTrt.targets || [], expTrt.targets || [])) return false;
+      if (!matchPairsEqual(cond.mutations || [], exp.mutations || [])) return false;
+      const curCurves = matchEffectiveCurves(cond.curves || {});
+      const expCurves = matchEffectiveCurves(exp.curves || {});
+      const ck = Object.keys(curCurves).sort(), ek = Object.keys(expCurves).sort();
+      if (ck.length !== ek.length || ck.some((k, i) => k !== ek[i])) return false;
+      for (const k of ck) {
+        if (!matchPointsEqual(curCurves[k].SS, expCurves[k].SS) || !matchPointsEqual(curCurves[k].TC, expCurves[k].TC)) return false;
+      }
     }
     return true;
   }

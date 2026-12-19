@@ -24,6 +24,7 @@ import glob
 import hmac
 import io
 import json
+import math
 import os
 import queue
 import re
@@ -436,7 +437,8 @@ def write_status(job_id, status):
 def read_status(job_id):
     _d, p = job_paths(job_id)
     try:
-        return json.load(open(p))
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
     except Exception:
         return None
 
@@ -1043,7 +1045,8 @@ def run_job(job_id):
                     "treatment": cond_spec.get("treatment", {}),
                 }
                 for _bk in ("step_min", "pre_sim_time_min", "rng_mode",
-                            "param_draw_mode", "zero_myd88", "initial_conditions"):
+                            "param_draw_mode", "zero_myd88", "initial_conditions",
+                            "founder_draws"):
                     if cond_spec.get(_bk) is not None:
                         bulk_cfg[_bk] = cond_spec[_bk]
                 if cond_spec.get("store_all_species"):
@@ -2901,7 +2904,7 @@ def _bulk_repro_spec(slug, meta):
                "screen": _spec_bool(spec.get("screen"), True),
                "driver_mutations": driver_muts, "driver_treatment": trt}
         for _bk in ("step_min", "pre_sim_time_min", "rng_mode", "param_draw_mode",
-                    "zero_myd88", "initial_conditions"):
+                    "zero_myd88", "initial_conditions", "founder_draws"):
             if spec.get(_bk) is not None:
                 res[_bk] = copy.deepcopy(spec[_bk])
         if spec.get("store_all_species"):
@@ -3166,7 +3169,7 @@ def _generate_bulk_driver_notebook(slug, meta, spec, manifest):
     if manifest and manifest.get("signal_parameters"):
         driver_cfg["signal_parameters"] = {str(k): str(v) for k, v in manifest["signal_parameters"].items()}
     for _bk in ("step_min", "pre_sim_time_min", "rng_mode", "param_draw_mode",
-                "zero_myd88", "initial_conditions"):
+                "zero_myd88", "initial_conditions", "founder_draws"):
         if spec.get(_bk) is not None:
             driver_cfg[_bk] = spec[_bk]
     if spec.get("store_all_species"):
@@ -3444,7 +3447,7 @@ def recreate_payload(slug):
             "exact": True, "source_job": jid, "warnings": warnings,
         }
         for _bk in ("step_min", "pre_sim_time_min", "rng_mode", "param_draw_mode",
-                    "zero_myd88", "max_gens", "initial_conditions"):
+                    "zero_myd88", "max_gens", "initial_conditions", "founder_draws"):
             if spec.get(_bk) is not None:
                 payload[_bk] = copy.deepcopy(spec[_bk])
         return payload, None
@@ -5193,8 +5196,154 @@ def _published_meta_matches(meta, entry):
     return True
 
 
+def _pub_approx_equal(a, b, tol=1e-9):
+    if isinstance(a, bool) or isinstance(b, bool):
+        return bool(a) == bool(b)
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        try:
+            fa, fb = float(a), float(b)
+        except (TypeError, ValueError):
+            return False
+        if not (math.isfinite(fa) and math.isfinite(fb)):
+            return False
+        return abs(fa - fb) <= tol * max(1.0, abs(fa), abs(fb))
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_pub_approx_equal(x, y, tol) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        if set(a.keys()) != set(b.keys()):
+            return False
+        return all(_pub_approx_equal(a[k], b[k], tol) for k in a)
+    return str(a) == str(b)
+
+
+def _pub_curve_map_equal(a, b):
+    ca = _normalize_curves_map(a or {})
+    cb = _normalize_curves_map(b or {})
+    if set(ca.keys()) != set(cb.keys()):
+        return False
+    for sig in ca:
+        pa, pb = ca.get(sig) or {}, cb.get(sig) or {}
+        if set(pa.keys()) != set(pb.keys()):
+            return False
+        for ph in pa:
+            if not _pub_approx_equal(pa.get(ph) or [], pb.get(ph) or []):
+                return False
+    return True
+
+
+def _pub_pairs_equal(a, b):
+    def _norm(items):
+        out = []
+        for x in items or []:
+            if isinstance(x, (list, tuple)) and len(x) >= 2:
+                try:
+                    out.append((str(x[0]), float(x[1])))
+                except (TypeError, ValueError):
+                    pass
+        out.sort(key=lambda t: (t[0], t[1]))
+        return out
+    na, nb = _norm(a), _norm(b)
+    if len(na) != len(nb):
+        return False
+    return all(x[0] == y[0] and _pub_approx_equal(x[1], y[1]) for x, y in zip(na, nb))
+
+
+def _pub_treatment_equal(a, b):
+    a = a if isinstance(a, dict) else {}
+    b = b if isinstance(b, dict) else {}
+    if str(a.get("name") or "") != str(b.get("name") or ""):
+        return False
+    if not _pub_approx_equal(float(a.get("start_h", 0) or 0), float(b.get("start_h", 0) or 0)):
+        return False
+    return _pub_pairs_equal(a.get("targets") or [], b.get("targets") or [])
+
+
+def _pub_condition_equal(cond_spec, cond_bc):
+    if str(cond_spec.get("name") or "").strip() != str(cond_bc.get("name") or "").strip():
+        return False
+    if not _pub_curve_map_equal(cond_spec.get("curves") or {}, cond_bc.get("curves") or {}):
+        return False
+    if not _pub_treatment_equal(cond_spec.get("treatment") or {}, cond_bc.get("treatment") or {}):
+        return False
+    if not _pub_pairs_equal(cond_spec.get("mutations") or [], cond_bc.get("mutations") or []):
+        return False
+    return True
+
+
+def _pub_job_spec_matches_builder(spec, bc):
+    if not isinstance(spec, dict) or not isinstance(bc, dict):
+        return False
+    if str(spec.get("model_id") or "tf7-combined") != str(bc.get("model_id") or "tf7-combined"):
+        return False
+    mode_spec = str(spec.get("mode") or spec.get("run_type") or "bulk").lower()
+    mode_bc = str(bc.get("mode") or bc.get("run_type") or "bulk").lower()
+    if mode_spec == "bulkguided":
+        mode_spec = "bulk"
+    if mode_bc == "bulkguided":
+        mode_bc = "bulk"
+    if mode_spec != mode_bc:
+        return False
+    for k in ("n_founders", "duration_h", "seed", "divCV"):
+        if bc.get(k) is not None and not _pub_approx_equal(spec.get(k), bc.get(k), 1e-6 if k == "duration_h" else 0):
+            return False
+    if bc.get("screen") is not None and _spec_bool(spec.get("screen"), False) != bool(bc.get("screen")):
+        return False
+    if bc.get("store_all_species") is not None and bool(spec.get("store_all_species")) != bool(bc.get("store_all_species")):
+        return False
+    for k in _MODEL_BULK_DEFAULT_KEYS:
+        if k in bc and not _pub_approx_equal(spec.get(k), bc.get(k)):
+            return False
+    exp_conds = bc.get("conditions")
+    if not isinstance(exp_conds, list) or not exp_conds:
+        exp_conds = [{"name": bc.get("condition_name", ""), "curves": bc.get("curves") or {},
+                      "treatment": bc.get("treatment") or {}, "mutations": bc.get("mutations") or []}]
+    spec_conds, _multi = _conditions_from_spec(spec, "")
+    if len(spec_conds) != len(exp_conds):
+        return False
+    for sc, ec in zip(spec_conds, exp_conds):
+        if not isinstance(ec, dict) or not _pub_condition_equal(sc, ec):
+            return False
+    return True
+
+
+def _published_existing_job(entry):
+    if not os.path.isdir(JOBS_DIR):
+        return None
+    bc = entry.get("builder_config") if isinstance(entry.get("builder_config"), dict) else {}
+    best = None
+    try:
+        names = os.listdir(JOBS_DIR)
+    except OSError:
+        return None
+    for jid in names:
+        st = read_status(jid)
+        if not isinstance(st, dict) or st.get("status") != "done":
+            continue
+        if not _pub_job_spec_matches_builder(st.get("spec") or {}, bc):
+            continue
+        slugs = [x for x in (st.get("result_slugs") or []) if isinstance(x, str) and slug_ok(x)]
+        if st.get("result_slug") and slug_ok(st.get("result_slug")) and st.get("result_slug") not in slugs:
+            slugs.insert(0, st.get("result_slug"))
+        if not slugs:
+            continue
+        info = {
+            "slug": slugs[0],
+            "title": str(st.get("name") or entry.get("label") or jid),
+            "url": "#/job/" + urllib.parse.quote(jid, safe=""),
+            "n_patients": None, "n_completed": None, "default_panel_id": None,
+            "created": st.get("finished") or st.get("created"),
+            "job_id": jid, "result_slugs": slugs,
+        }
+        if best is None or str(info.get("created") or "") > str(best.get("created") or ""):
+            best = info
+    return best
+
+
 def _published_existing_result(entry):
-    """Return the matching existing cohort result if an exact published setup already exists."""
+    """Return the matching existing result/job if an exact published setup already exists."""
+    bc0 = entry.get("builder_config") if isinstance(entry.get("builder_config"), dict) else {}
+    if isinstance(bc0.get("conditions"), list) and bc0.get("conditions"):
+        return _published_existing_job(entry)
     slugs = []
     preferred = str(entry.get("result_slug") or "").strip()
     if preferred:
@@ -6210,7 +6359,7 @@ def _apply_model_param_aliases(spec, manifest):
 
 _MODEL_BULK_DEFAULT_KEYS = (
     "step_min", "pre_sim_time_min", "rng_mode", "param_draw_mode",
-    "zero_myd88", "max_gens", "initial_conditions",
+    "zero_myd88", "max_gens", "initial_conditions", "founder_draws",
 )
 
 

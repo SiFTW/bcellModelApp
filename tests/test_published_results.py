@@ -51,63 +51,73 @@ class PublishedResultsCatalogTests(unittest.TestCase):
             self.assertAlmostEqual(pts[0][1], 0.0)
             self.assertGreater(pts[-1][1], 70.0)
 
-    def test_catalog_includes_vareli_and_jayawant_close_reproductions(self):
+    def test_catalog_groups_vareli_and_jayawant_into_multi_condition_runs(self):
         cat = server.load_published_results_catalog()
         by_paper = {p.get("id"): p for p in cat["papers"]}
+        self.assertEqual(set(by_paper), {"norris-2024", "vareli-2025", "jayawant-2023"})
+        self.assertEqual(sum(len(p["entries"]) for p in cat["papers"]), 6)
+
         v = by_paper["vareli-2025"]
         self.assertIn("Vareli et al. 2025", v["heading"])
-        self.assertEqual([e["id"] for e in v["entries"]], [
-            "vareli-2025-fig7d-wt",
-            "vareli-2025-fig7d-ikbe-ko",
-            "vareli-2025-fig7d-ikba-mut",
+        self.assertEqual([e["id"] for e in v["entries"]], ["vareli-2025-fig7d", "vareli-2025-fig6ab"])
+        v7 = v["entries"][0]["builder_config"]
+        self.assertEqual(v7["model_id"], "vareli-2025-bcr-tlr-nfkb")
+        self.assertEqual(v7["mode"], "bulk")
+        self.assertEqual(v7["n_founders"], 25)
+        self.assertEqual(v7["duration_h"], 24.0)
+        self.assertEqual(v7["step_min"], 5.0)
+        self.assertEqual(v7["pre_sim_time_min"], 60000.0)
+        self.assertEqual(v7["rng_mode"], "legacy")
+        self.assertEqual(v7["param_draw_mode"], "distributed")
+        self.assertFalse(v7["zero_myd88"])
+        self.assertTrue(v7["store_all_species"])
+        self.assertNotIn("condition_name", v7)
+        self.assertEqual([c["name"] for c in v7["conditions"]], ["RIVA in spleen (WT)", "RIVA in eKO", "RIVA in aMut"])
+        self.assertEqual(v7["conditions"][0]["curves"]["NIK"]["TC"], [[0.0, 0.9], [100000.0, 0.9]])
+        self.assertIn("IKK_activity", v7["conditions"][0]["curves"])
+        targets = [c["treatment"]["targets"] for c in v7["conditions"]]
+        self.assertEqual(targets, [
+            [["kmax_IkBeSynth-NFkB", 10.0]],
+            [["kmax_IkBeSynth-NFkB", 0.0]],
+            [["kmax_IkBeSynth-NFkB", 10.0], ["k1_IkBaSynth-NFkB", 0.25]],
         ])
-        for e in v["entries"]:
-            bc = e["builder_config"]
-            self.assertEqual(bc["model_id"], "vareli-2025-bcr-tlr-nfkb")
-            self.assertEqual(bc["mode"], "bulk")
-            self.assertEqual(bc["n_founders"], 25)
-            self.assertEqual(bc["duration_h"], 24.0)
-            self.assertEqual(bc["step_min"], 5.0)
-            self.assertEqual(bc["pre_sim_time_min"], 60000.0)
-            self.assertEqual(bc["rng_mode"], "legacy")
-            self.assertEqual(bc["param_draw_mode"], "distributed")
-            self.assertFalse(bc["zero_myd88"])
-            self.assertTrue(bc["store_all_species"])
-            self.assertEqual(bc["curves"]["NIK"]["TC"], [[0.0, 0.9], [100000.0, 0.9]])
-            self.assertIn("IKK_activity", bc["curves"])
-            self.assertEqual(e["match"]["kind"], "bulk")
-        targets = {e["id"]: e["builder_config"]["treatment"]["targets"] for e in v["entries"]}
-        self.assertEqual(targets["vareli-2025-fig7d-wt"], [["kmax_IkBeSynth-NFkB", 10.0]])
-        self.assertEqual(targets["vareli-2025-fig7d-ikbe-ko"], [["kmax_IkBeSynth-NFkB", 0.0]])
-        self.assertEqual(targets["vareli-2025-fig7d-ikba-mut"], [["kmax_IkBeSynth-NFkB", 10.0], ["k1_IkBaSynth-NFkB", 0.25]])
+
+        v6 = v["entries"][1]["builder_config"]
+        self.assertEqual([c["name"] for c in v6["conditions"]], ["SUDHL8", "RIVA"])
+        self.assertEqual(v6["conditions"][0]["curves"]["BCR"]["TC"], [[0.0, 0.005], [100000.0, 0.005]])
+        self.assertEqual(v6["conditions"][1]["curves"]["BCR"]["TC"], [[0.0, 0.0], [100000.0, 0.0]])
+        self.assertEqual(len(v6["conditions"][0]["curves"]["NIK"]["TC"]), 1441)
+        self.assertEqual(v6["conditions"][0]["treatment"]["targets"], [["k1_MYD88SELFACTIVATION-TLR", 0.0], ["k1_IkBdRelA50Ass-NFkB", 0.1]])
+        draws = v6["founder_draws"]
+        self.assertEqual(len(draws), 51)
+        self.assertEqual(len(draws[0]), 25)
+        self.assertAlmostEqual(draws[0][0], 0.77622765, places=6)
 
         j = by_paper["jayawant-2023"]
         self.assertIn("Jayawant et al. 2023", j["heading"])
-        self.assertEqual(len(j["entries"]), 9)
-        conds = [e["builder_config"]["condition_name"] for e in j["entries"]]
-        self.assertEqual(conds, [
+        self.assertEqual(len(j["entries"]), 1)
+        j5 = j["entries"][0]["builder_config"]
+        self.assertEqual(j5["model_id"], "jayawant-2023-bcr-tlr-nfkb")
+        self.assertEqual(j5["mode"], "bulk")
+        self.assertEqual(j5["n_founders"], 25)
+        self.assertEqual(j5["duration_h"], 8.0)
+        self.assertEqual(j5["step_min"], 1.0)
+        self.assertEqual(j5["pre_sim_time_min"], 100000.0)
+        self.assertEqual(j5["rng_mode"], "julia18")
+        self.assertEqual(j5["param_draw_mode"], "distributed")
+        self.assertFalse(j5["zero_myd88"])
+        self.assertEqual([c["name"] for c in j5["conditions"]], [
             "U2932R1_noMuts_TLR", "U2932R2_noMuts_TLR",
             "U2932R1_TAK1muts_TLR", "U2932R2_TAK1muts_TLR",
             "HBL1_noMuts_TLR", "HBL1_myd88_Muts_TLR",
             "HBL1_CD79B_Muts_TLR", "HBL1_myd88CD79B_Muts_TLR",
             "RIVA_TLR_TLR",
         ])
-        for e in j["entries"]:
-            bc = e["builder_config"]
-            self.assertEqual(bc["model_id"], "jayawant-2023-bcr-tlr-nfkb")
-            self.assertEqual(bc["mode"], "bulk")
-            self.assertEqual(bc["n_founders"], 25)
-            self.assertEqual(bc["duration_h"], 8.0)
-            self.assertEqual(bc["step_min"], 1.0)
-            self.assertEqual(bc["pre_sim_time_min"], 100000.0)
-            self.assertEqual(bc["rng_mode"], "julia18")
-            self.assertEqual(bc["param_draw_mode"], "distributed")
-            self.assertFalse(bc["zero_myd88"])
-            self.assertEqual(bc["curves"]["TLR"]["TC"], [[0.0, 0.0], [10.0, 0.0], [10.0, 100.0], [30.0, 100.0], [30.0, 0.0], [480.0, 0.0]])
-            self.assertEqual(e["match"]["kind"], "bulk")
-        hbl1 = {e["builder_config"]["condition_name"]: e["builder_config"] for e in j["entries"]}
-        self.assertEqual(hbl1["HBL1_CD79B_Muts_TLR"]["curves"]["BCR"]["TC"], [[0.0, 0.05], [100000.0, 0.05]])
-        self.assertEqual(hbl1["HBL1_myd88_Muts_TLR"]["treatment"]["targets"], [["k1_RelASynth-NFkB", 0.6], ["k1_MYD88SELFACTIVATION-TLR", 10.0]])
+        c0 = j5["conditions"][0]
+        self.assertEqual(c0["curves"]["TLR"]["TC"], [[0.0, 0.0], [10.0, 0.0], [10.0, 100.0], [30.0, 100.0], [30.0, 0.0], [480.0, 0.0]])
+        byname = {c["name"]: c for c in j5["conditions"]}
+        self.assertEqual(byname["HBL1_CD79B_Muts_TLR"]["curves"]["BCR"]["TC"], [[0.0, 0.05], [100000.0, 0.05]])
+        self.assertEqual(byname["HBL1_myd88_Muts_TLR"]["treatment"]["targets"], [["k1_RelASynth-NFkB", 0.6], ["k1_MYD88SELFACTIVATION-TLR", 10.0]])
 
     def test_bulk_model_manifests_and_defaults(self):
         for mid, expected in [
@@ -136,35 +146,58 @@ class PublishedResultsCatalogTests(unittest.TestCase):
         self.assertEqual(spec["rng_mode"], "julia18")
         self.assertEqual(spec["initial_conditions"]["MYD88"], 0.1)
 
-    def test_existing_exact_result_detection_for_bulk_entry(self):
+    def test_existing_exact_result_detection_matches_multi_condition_job(self):
         tmp = tempfile.mkdtemp(prefix="published-bulk-test-")
-        old_results = server.RESULTS_DIR
+        old_results, old_jobs = server.RESULTS_DIR, server.JOBS_DIR
         try:
-            server.RESULTS_DIR = tmp
+            server.RESULTS_DIR = os.path.join(tmp, "results")
+            server.JOBS_DIR = os.path.join(tmp, "jobs")
+            os.makedirs(server.RESULTS_DIR); os.makedirs(server.JOBS_DIR)
             cat = server.load_published_results_catalog()
-            entry = next(e for e in next(p for p in cat["papers"] if p["id"] == "jayawant-2023")["entries"]
-                         if e["builder_config"]["condition_name"] == "HBL1_noMuts_TLR")
+            entry = next(e for e in next(p for p in cat["papers"] if p["id"] == "vareli-2025")["entries"]
+                         if e["id"] == "vareli-2025-fig6ab")
+            bc = entry["builder_config"]
             self.assertIsNone(server._published_existing_result(entry))
-            rdir = os.path.join(tmp, "bulk-rerun")
-            os.makedirs(rdir)
-            meta = {
-                "slug": "bulk-rerun", "title": "HBL1 rerun", "kind": "bulk",
-                "model_id": "jayawant-2023-bcr-tlr-nfkb",
-                "condition_name": "HBL1_noMuts_TLR", "treatment": "HBL1_noMuts_TLR",
-                "n_founders": 25, "duration_h": 8.0, "seed": 123, "divCV": 0.0,
-                "screened": False, "created": "2026-12-19T00:00:00",
+            spec = {
+                "name": bc["job_name"], "model_id": bc["model_id"], "mode": "bulk", "run_type": "bulk",
+                "n_founders": bc["n_founders"], "divCV": bc["divCV"], "duration_h": bc["duration_h"],
+                "seed": bc["seed"], "screen": bc["screen"], "store_all_species": bc["store_all_species"],
+                "step_min": bc["step_min"], "pre_sim_time_min": bc["pre_sim_time_min"],
+                "rng_mode": bc["rng_mode"], "param_draw_mode": bc["param_draw_mode"],
+                "zero_myd88": bc["zero_myd88"], "max_gens": bc["max_gens"],
+                "initial_conditions": bc["initial_conditions"], "founder_draws": bc["founder_draws"],
+                "conditions": [
+                    {"name": c["name"], "curves": c["curves"], "treatment": c["treatment"], "mutations": c["mutations"]}
+                    for c in bc["conditions"]
+                ],
             }
-            with open(os.path.join(rdir, "metadata.json"), "w") as f:
-                json.dump(meta, f)
+            status = {
+                "id": "jobtest1", "status": "done", "name": bc["job_name"],
+                "spec": spec, "result_slugs": ["job-jobtest1-c1", "job-jobtest1-c2"],
+                "result_slug": "job-jobtest1-c1", "created": "2026-12-19T00:00:00",
+            }
+            server.write_status("jobtest1", status)
             got = server._published_existing_result(entry)
             self.assertIsNotNone(got)
-            self.assertEqual(got["slug"], "bulk-rerun")
-            # Another Jayawant condition must not match this result.
-            other = next(e for e in next(p for p in cat["papers"] if p["id"] == "jayawant-2023")["entries"]
-                         if e["builder_config"]["condition_name"] == "HBL1_myd88_Muts_TLR")
-            self.assertIsNone(server._published_existing_result(other))
+            self.assertEqual(got["url"], "#/job/jobtest1")
+            self.assertEqual(got["slug"], "job-jobtest1-c1")
+            # Changing one condition curve/treatment stops matching.
+            spec2 = json.loads(json.dumps(spec))
+            spec2["conditions"][0]["curves"]["BCR"]["TC"] = [[0.0, 0.0], [100000.0, 0.0]]
+            server.write_status("jobtest1", dict(status, spec=spec2))
+            self.assertIsNone(server._published_existing_result(entry))
+            # Changing founder draws (saved realization) also stops matching.
+            spec3 = json.loads(json.dumps(spec))
+            spec3["founder_draws"][0][0] += 0.01
+            server.write_status("jobtest1", dict(status, spec=spec3))
+            self.assertIsNone(server._published_existing_result(entry))
+            # Different condition list must not match either.
+            spec4 = json.loads(json.dumps(spec))
+            spec4["conditions"] = spec4["conditions"][:1]
+            server.write_status("jobtest1", dict(status, spec=spec4))
+            self.assertIsNone(server._published_existing_result(entry))
         finally:
-            server.RESULTS_DIR = old_results
+            server.RESULTS_DIR, server.JOBS_DIR = old_results, old_jobs
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_builtin_legacy_model_manifest_order_and_flags(self):

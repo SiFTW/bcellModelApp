@@ -456,7 +456,32 @@ const DIST_IDX = begin
 end
 const _DISTRIBUTED_ONLY_DRAWS = CFG_DRAW_MODE in ("distributed", "distributed_only")
 const PARAM_DRAW_DIM1 = _DISTRIBUTED_ONLY_DRAWS ? length(DIST_IDX) : length(paramVals)
-const PARAM_DISTRIBUTIONS = bulk_param_draws(CFG_SEED, PARAM_DRAW_DIM1, CFG_NFOUNDERS)
+function _bulk_parse_founder_draws(raw)
+    raw isa AbstractVector || error("founder_draws must be a 2D JSON array")
+    nrows = length(raw)
+    ncols = nrows == 0 ? 0 : (raw[1] isa AbstractVector ? length(raw[1]) : 0)
+    M = Matrix{Float64}(undef, nrows, ncols)
+    for i in 1:nrows
+        row = raw[i]
+        (row isa AbstractVector && length(row) == ncols) ||
+            error("founder_draws row $i must have $ncols values")
+        for j in 1:ncols
+            v = _bcfg_f(row[j], NaN)
+            isfinite(v) || error("founder_draws[$i,$j] is not numeric")
+            M[i, j] = v
+        end
+    end
+    return M
+end
+const CFG_FOUNDER_DRAWS_RAW = cfgget("founder_draws", nothing)
+const PARAM_DISTRIBUTIONS = if CFG_FOUNDER_DRAWS_RAW === nothing
+    bulk_param_draws(CFG_SEED, PARAM_DRAW_DIM1, CFG_NFOUNDERS)
+else
+    _M = _bulk_parse_founder_draws(CFG_FOUNDER_DRAWS_RAW)
+    size(_M) == (PARAM_DRAW_DIM1, CFG_NFOUNDERS) ||
+        error("founder_draws must have size $(PARAM_DRAW_DIM1) x $(CFG_NFOUNDERS); got $(size(_M))")
+    _M
+end
 function _param_name_candidates(s::String)
     cands = String[]
     j = findlast('-', s)
