@@ -32,7 +32,9 @@ The three Norris cohort results are also bundled as built-in cohort results (wit
 4/5 Kaplan–Meier panels) under `data/cohort/reproduced/`, and their exact mapped cohort datasets are
 tracked under `data/cohort/reproduced_datasets/`. For Jayawant Figure 5B–E the built-in bundle stores
 the saved 25-cell paper reference curves (the app's close rerun difference from cells that missed the
-20-min TLR pulse is noted in the catalogue). Vareli and Jayawant use tracked paper module files
+20-min TLR pulse is noted in the catalogue). Jayawant and Vareli built-in bundles also include each
+run's 25 individual t=0 steady-state cell/founder values (`steady_cells.csv`) for the steady-state
+box plots; new bulk simulation runs write the same file automatically. Vareli and Jayawant use tracked paper module files
 under `data/published_models/` and their manifests carry the per-model bulk defaults
 (`step_min`, `pre_sim_time_min`, `rng_mode`, `param_draw_mode`, `zero_myd88`, initial conditions).
 A catalog entry can also supply `founder_draws` (rows = distributed parameters in model parameter

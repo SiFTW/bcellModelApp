@@ -672,6 +672,21 @@ Threads.@threads for i in 1:CFG_NFOUNDERS
                      bulk_callbacks(0.0, 1 < CFG_MAX_GENS), treated)
 end
 
+# Per-cell steady-state (t=0) values for steady-state box plots.
+# Every founder cell is recorded before the first time step, including
+# pre-treatment steady states. One row per founder/replicate cell.
+steady_io = open(joinpath(OUTDIR, "steady_cells.csv"), "w")
+println(steady_io, "cell,replicate,founder," * join(ALL_SPECIES_BULK, ","))
+for c in cells
+    vals = String[]
+    for k in 1:length(ALL_SPECIES_BULK)
+        j = ALL_IDX_BULK[k]
+        push!(vals, j === nothing ? "" : string(c.y[j]))
+    end
+    println(steady_io, "$(c.id),1,$(c.founder)," * join(vals, ","))
+end
+close(steady_io)
+
 # Restore TC curves in the global dict after founder SS (main loop also
 # packs TC_DICT explicitly per cell).
 for (sig, fn) in TC_SIG

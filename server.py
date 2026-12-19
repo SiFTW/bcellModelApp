@@ -322,6 +322,65 @@ def _csv_header(path):
         return []
 
 
+_STEADY_CELLS_CACHE = {}
+
+
+def _steady_cells_for_result(rdir):
+    """Load per-cell t=0 steady-state values from optional steady_cells.csv.
+
+    Returns {species_name: [numeric values]}. Rows without a usable cell value
+    are skipped; files from older runs simply return {}."""
+    p = os.path.join(rdir, "steady_cells.csv")
+    try:
+        st = os.stat(p)
+    except OSError:
+        return {}
+    key = os.path.abspath(p)
+    stamp = (st.st_mtime_ns, st.st_size)
+    cached = _STEADY_CELLS_CACHE.get(key)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    out = {}
+    try:
+        with open(p, newline="", encoding="utf-8-sig") as f:
+            r = csv.DictReader(f)
+            fields = list(r.fieldnames or [])
+            skip = {"cell", "id", "founder", "replicate", "rep", "time_h", "time"}
+            cols = [c for c in fields if c and c not in skip]
+            buckets = {c: [] for c in cols}
+            for row in r:
+                for c in cols:
+                    raw = row.get(c)
+                    if raw in (None, ""):
+                        continue
+                    try:
+                        v = float(raw)
+                    except (TypeError, ValueError):
+                        continue
+                    if v == v and v not in (float("inf"), float("-inf")):
+                        buckets[c].append(v)
+            out = {c: vals for c, vals in buckets.items() if vals}
+    except OSError:
+        out = {}
+    if len(_STEADY_CELLS_CACHE) > 128:
+        _STEADY_CELLS_CACHE.clear()
+    _STEADY_CELLS_CACHE[key] = (stamp, out)
+    return out
+
+
+def _steady_values_for_var(rdir, var):
+    cells = _steady_cells_for_result(rdir)
+    if not cells:
+        return []
+    v = str(var or "")
+    m = re.match(r"^mean_(.+)$", v)
+    base = m.group(1) if m else re.sub(r"^(sd_|rep_sd_|rep_sd_mean_)", "", v)
+    for cand in (v, base, "mean_" + base):
+        if cand in cells:
+            return cells[cand]
+    return []
+
+
 def _bulk_markers_available(rdir):
     for fname in ("species_series.csv", "series.csv"):
         p = os.path.join(rdir, fname)
@@ -1668,7 +1727,8 @@ class Handler(BaseHTTPRequestHandler):
                 reps = _meta_replicates(meta)
                 return self._json({"columns": cols, "rows": rows, "replicates": reps,
                                    "replicate_seeds": meta.get("replicate_seeds") or [],
-                                   "single_replicate": reps == 1})
+                                   "single_replicate": reps == 1,
+                                   "steady_cells": _steady_cells_for_result(rdir)})
             m = re.match(r"^/api/runs/([^/]+)/frames$", path)
             if m:
                 slug = m.group(1)
@@ -1890,6 +1950,7 @@ class Handler(BaseHTTPRequestHandler):
                         "replicate_seeds": meta.get("replicate_seeds") or [],
                         "points": pts, "sd_points": sd_pts, "rep_sd_points": rep_sd_pts,
                         "has_sd": bool(has_sd), "has_rep_sd": bool(has_rep_sd),
+                        "steady_values": _steady_values_for_var(rdir, var),
                     })
                 return self._json({"variable": var, "series": series_out, "errors": errors})
             if path == "/api/signals":

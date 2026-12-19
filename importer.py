@@ -718,7 +718,7 @@ def _sample_sd(vals):
 
 def _copy_bulk_core_files(src, dest):
     os.makedirs(dest, exist_ok=True)
-    for name in ("series.csv", "species_series.csv", "events.csv", "config.json", "timing.txt", "cell_markers.csv"):
+    for name in ("series.csv", "species_series.csv", "steady_cells.csv", "events.csv", "config.json", "timing.txt", "cell_markers.csv"):
         sp = os.path.join(src, name)
         if os.path.isfile(sp):
             shutil.copy(sp, os.path.join(dest, name))
@@ -911,6 +911,36 @@ def _bulk_meta(meta_extra, slug, source, series_path, reps, seeds):
     return meta
 
 
+def _merge_steady_cells(rep_dirs, out_path):
+    """Combine per-replicate steady_cells.csv files with replicate numbering."""
+    tables = []
+    species_cols = []
+    for idx, rd in enumerate(rep_dirs):
+        p = os.path.join(rd, "steady_cells.csv")
+        if not os.path.isfile(p):
+            continue
+        with open(p, newline="", encoding="utf-8-sig") as f:
+            r = csv.DictReader(f)
+            fields = list(r.fieldnames or [])
+            rows = list(r)
+        scols = [c for c in fields if c not in ("cell", "id", "founder", "replicate", "rep", "time_h", "time")]
+        for c in scols:
+            if c not in species_cols:
+                species_cols.append(c)
+        tables.append((idx + 1, rows))
+    if not tables or not species_cols:
+        return False
+    with open(out_path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["cell", "replicate", "founder"] + species_cols)
+        for rep, rows in tables:
+            for i, row in enumerate(rows):
+                cell = row.get("cell") or row.get("id") or str(i + 1)
+                founder = row.get("founder") or cell
+                w.writerow([cell, rep, founder] + [row.get(c, "") for c in species_cols])
+    return True
+
+
 def import_bulk_replicate_outdirs(rep_outdirs, meta_extra, slug):
     """Import R bulk-job replicate output dirs into ONE result with nested replicates."""
     rep_outdirs = [p for p in rep_outdirs if os.path.isfile(os.path.join(p, "series.csv"))]
@@ -936,6 +966,8 @@ def import_bulk_replicate_outdirs(rep_outdirs, meta_extra, slug):
     if any(os.path.isfile(os.path.join(rd, "species_series.csv")) for rd in rep_dirs):
         _aggregate_named_csv(rep_dirs, "species_series.csv", os.path.join(d, "species_series.csv"),
                              count_source="series.csv", count_col="n_tumour")
+    if any(os.path.isfile(os.path.join(rd, "steady_cells.csv")) for rd in rep_dirs):
+        _merge_steady_cells(rep_dirs, os.path.join(d, "steady_cells.csv"))
     source = os.path.dirname(rep_outdirs[0]) if len(rep_outdirs) > 1 else rep_outdirs[0]
     meta = _bulk_meta(meta_extra or {}, slug, source, os.path.join(d, "series.csv"), reps, seeds)
     meta["replicate_dirs"] = ["replicates/rep-%d" % (i + 1) for i in range(len(rep_outdirs))]

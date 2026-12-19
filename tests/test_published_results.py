@@ -273,6 +273,27 @@ class PublishedResultsCatalogTests(unittest.TestCase):
             server._PUBLISHED_REPRO_ENSURED = old_flag
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_builtin_published_bundles_include_individual_steady_cells(self):
+        import csv as _csv
+        import gzip as _gzip
+        import io as _io
+        base = os.path.join(APP_ROOT, "data", "published_results", "reproduced")
+        checked = 0
+        for fn in ("jayawant-2023-fig5.json.gz", "vareli-2025-fig7d.json.gz", "vareli-2025-fig6ab.json.gz"):
+            with _gzip.open(os.path.join(base, fn), "rt", encoding="utf-8") as f:
+                bundle = json.load(f)
+            for cond in bundle["conditions"]:
+                self.assertIn("steady_cells.csv", cond["files"], cond["slug"])
+                cells = list(_csv.DictReader(_io.StringIO(cond["files"]["steady_cells.csv"])))
+                self.assertEqual(len(cells), 25, cond["slug"])
+                series = list(_csv.DictReader(_io.StringIO(cond["files"]["species_series.csv"])))
+                key = "RelAnp50n"
+                self.assertIn(key, cells[0], cond["slug"])
+                vals = [float(r[key]) for r in cells]
+                self.assertAlmostEqual(sum(vals) / len(vals), float(series[0]["mean_" + key]), places=4)
+                checked += 1
+        self.assertEqual(checked, 14)
+
     def test_jayawant_builtin_reference_curves_match_figure5_ordering(self):
         import csv as _csv
         import gzip as _gzip

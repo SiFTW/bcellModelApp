@@ -832,7 +832,7 @@ function drawChart(canvas, series, opts) {
   return geom;
 }
 
-/* ---------- steady-state bar graph helpers ---------- */
+/* ---------- steady-state box-plot helpers ---------- */
 function steadyPanelLabel(text) {
   let s = String(text === null || text === undefined ? '' : text).trim();
   if (!s) return '';
@@ -874,9 +874,48 @@ function steadyValueAtZero(points, sdPoints) {
   }
   return { value, sd, t: Number(points[idx][0]) };
 }
-/* Draw absolute steady-state mean bars with mean ± SD error bars.
-   items: [{label, value, sd, color}] */
-function drawSteadyBarChart(canvas, items, opts) {
+function steadyQuantile(sorted, p) {
+  const n = sorted.length;
+  if (!n) return null;
+  if (n === 1) return sorted[0];
+  const pos = (n - 1) * p;
+  const lo = Math.floor(pos), hi = Math.ceil(pos);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+}
+function steadyBoxStats(values) {
+  const vals = (Array.isArray(values) ? values : []).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
+  if (!vals.length) return null;
+  const n = vals.length;
+  const mean = vals.reduce((a, b) => a + b, 0) / n;
+  let sd = 0;
+  if (n > 1) {
+    const ss = vals.reduce((a, b) => a + (b - mean) * (b - mean), 0);
+    sd = Math.sqrt(ss / (n - 1));
+  }
+  return {
+    values: vals, n,
+    min: vals[0], max: vals[n - 1],
+    q1: steadyQuantile(vals, 0.25),
+    median: steadyQuantile(vals, 0.5),
+    q3: steadyQuantile(vals, 0.75),
+    mean, sd
+  };
+}
+function steadyCellsForVar(varName, steadyCells) {
+  if (!steadyCells || typeof steadyCells !== 'object') return [];
+  const v = String(varName || '');
+  if (Array.isArray(steadyCells[v])) return steadyCells[v].map(Number).filter(Number.isFinite);
+  const base = seriesDisplayBase(v);
+  for (const cand of [base, 'mean_' + base, v.replace(/^mean_/, '')]) {
+    if (Array.isArray(steadyCells[cand])) return steadyCells[cand].map(Number).filter(Number.isFinite);
+  }
+  return [];
+}
+/* Draw absolute steady-state box plots: box (Q1–Q3 + median), min–max whiskers,
+   mean ± SD error bar, and jittered individual cell/founder dots inside the box.
+   items: [{label, value, sd, values, color, slug}] */
+function drawSteadyBoxPlot(canvas, items, opts) {
   if (!canvas) return null;
   opts = opts || {};
   const dpr = window.devicePixelRatio || 1;
@@ -891,16 +930,27 @@ function drawSteadyBarChart(canvas, items, opts) {
   ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cssW, cssH);
   const vis = (Array.isArray(items) ? items : []).map(it => {
     const o = it || {};
-    const value = Number(o.value);
-    const sdRaw = o.sd === null || o.sd === undefined ? NaN : Number(o.sd);
+    const rawVals = Array.isArray(o.values) ? o.values.map(Number).filter(Number.isFinite) : [];
+    const rawMean = Number(o.value);
+    const rawSd = o.sd === null || o.sd === undefined ? NaN : Number(o.sd);
+    let stats = steadyBoxStats(rawVals);
+    if (!stats) {
+      if (!Number.isFinite(rawMean)) return null;
+      const sdv = (Number.isFinite(rawSd) && rawSd >= 0) ? rawSd : null;
+      const lo = sdv !== null ? rawMean - sdv : rawMean;
+      const hi = sdv !== null ? rawMean + sdv : rawMean;
+      stats = { values: [], n: 0, min: lo, max: hi, q1: lo, median: rawMean, q3: hi, mean: rawMean, sd: sdv || 0 };
+    }
     return {
       label: steadyPanelLabel(o.label),
-      value,
-      sd: (Number.isFinite(sdRaw) && sdRaw >= 0) ? sdRaw : null,
+      value: stats.mean,
+      sd: stats.sd !== null && Number.isFinite(stats.sd) ? stats.sd : null,
+      values: stats.values,
+      stats,
       color: o.color || PALETTE[0],
       slug: o.slug || ''
     };
-  }).filter(it => Number.isFinite(it.value));
+  }).filter(Boolean);
   if (!vis.length) {
     ctx.fillStyle = '#8593a3'; ctx.font = '11px sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -913,19 +963,27 @@ function drawSteadyBarChart(canvas, items, opts) {
   const padB = Math.max(62, Math.min(150, labelMax * 6.0 + 18));
   const plotW = Math.max(20, cssW - padL - padR);
   const plotH = Math.max(20, cssH - padT - padB);
-  const sds = vis.map(it => it.sd === null ? 0 : it.sd);
-  let yMax = Math.max(1e-12, ...vis.map((it, i) => Math.max(it.value, it.value + sds[i])));
-  let yMin = Math.min(0, ...vis.map((it, i) => it.value - sds[i]));
-  if (!Number.isFinite(yMin)) yMin = 0;
-  if (!Number.isFinite(yMax)) yMax = yMin + 1;
-  if (yMax <= yMin) yMax = yMin + 1;
-  const span0 = yMax - yMin;
-  yMax += span0 * 0.10;
-  if (yMin < 0) yMin -= span0 * 0.05;
+  let lo = Infinity, hi = -Infinity;
+  vis.forEach(it => {
+    const st = it.stats;
+    lo = Math.min(lo, st.min, st.q1, st.mean - (st.sd || 0));
+    hi = Math.max(hi, st.max, st.q3, st.mean + (st.sd || 0));
+  });
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) { lo = 0; hi = 1; }
+  if (hi <= lo) {
+    const pad0 = Math.max(1e-12, Math.abs(hi) * 0.1, 0.5);
+    lo -= pad0; hi += pad0;
+  }
+  const span0 = hi - lo;
+  let yMin = lo - span0 * 0.14;
+  let yMax = hi + span0 * 0.14;
+  if (lo >= 0 && yMin < 0) yMin = 0;
   const yTicks0 = niceTicks(yMin, yMax, 4);
-  if (yTicks0.length && yTicks0[yTicks0.length - 1] > yMax) yMax = yTicks0[yTicks0.length - 1];
-  const yTicks = yTicks0.filter(t => t >= yMin - 1e-12 && t <= yMax + 1e-12);
-  const X = value => padL + ((value - yMin) / Math.max(1e-12, yMax - yMin)) * plotW;
+  if (yTicks0.length) {
+    if (yTicks0[0] < yMin) yMin = yTicks0[0];
+    if (yTicks0[yTicks0.length - 1] > yMax) yMax = yTicks0[yTicks0.length - 1];
+  }
+  const yTicks = niceTicks(yMin, yMax, 4).filter(t => t >= yMin - 1e-12 && t <= yMax + 1e-12);
   const Y = value => padT + (1 - ((value - yMin) / Math.max(1e-12, yMax - yMin))) * plotH;
   /* y grid + ticks */
   ctx.font = '10px sans-serif';
@@ -950,56 +1008,100 @@ function drawSteadyBarChart(canvas, items, opts) {
     ctx.fillText(yLabel, 0, 0);
     ctx.restore();
   }
-  /* bars + mean ± SD error bars */
   const n = vis.length;
   const slotW = plotW / n;
-  const barW = Math.min(28, Math.max(5, slotW * 0.58));
-  const baselineY = Y(0);
+  const boxW = Math.min(30, Math.max(7, slotW * 0.58));
   vis.forEach((it, i) => {
+    const st = it.stats;
     const cx = padL + (i + 0.5) * slotW;
-    const topY = Y(it.value);
-    const yA = Math.min(topY, baselineY), yB = Math.max(topY, baselineY);
+    const color = it.color;
+    const capW = Math.max(4, boxW * 0.44);
+    /* min–max whiskers (box-plot range) */
     ctx.save();
-    ctx.globalAlpha = 0.78;
-    ctx.fillStyle = it.color;
-    ctx.fillRect(cx - barW / 2, yA, barW, Math.max(1, yB - yA));
-    ctx.globalAlpha = 1;
-    ctx.strokeStyle = it.color; ctx.lineWidth = 1;
-    ctx.strokeRect(cx - barW / 2 + 0.5, yA + 0.5, Math.max(1, barW - 1), Math.max(1, yB - yA - 1));
+    ctx.strokeStyle = '#475569'; ctx.lineWidth = 1.1; ctx.lineCap = 'butt';
+    ctx.beginPath();
+    ctx.moveTo(cx, Y(st.min)); ctx.lineTo(cx, Y(st.q1));
+    ctx.moveTo(cx, Y(st.q3)); ctx.lineTo(cx, Y(st.max));
+    ctx.moveTo(cx - capW, Y(st.min)); ctx.lineTo(cx + capW, Y(st.min));
+    ctx.moveTo(cx - capW, Y(st.max)); ctx.lineTo(cx + capW, Y(st.max));
+    ctx.stroke();
     ctx.restore();
-    /* mean marker, matching the diamond/circle look of the published panels */
-    const r = Math.max(2.2, Math.min(3.6, barW * 0.26));
-    ctx.save();
-    ctx.beginPath(); ctx.arc(cx, topY, r, 0, Math.PI * 2);
-    ctx.fillStyle = it.color; ctx.fill();
-    ctx.strokeStyle = '#111827'; ctx.lineWidth = 1; ctx.stroke();
-    ctx.restore();
-    if (it.sd !== null && it.sd > 0) {
-      const hi = Y(it.value + it.sd), lo = Y(it.value - it.sd);
-      const cap = Math.max(4, Math.min(barW * 0.62, 10));
+    /* mean ± SD error bar (black, behind the box fill but on top of whiskers) */
+    if (st.sd > 0) {
+      const mlo = st.mean - st.sd, mhi = st.mean + st.sd;
+      const mcap = Math.min(boxW * 0.34, capW);
       ctx.save();
-      ctx.strokeStyle = '#111827'; ctx.lineWidth = 1.2; ctx.lineCap = 'butt';
+      ctx.strokeStyle = '#111827'; ctx.lineWidth = 1.25; ctx.lineCap = 'butt';
       ctx.beginPath();
-      ctx.moveTo(cx, hi); ctx.lineTo(cx, lo);
-      ctx.moveTo(cx - cap, hi); ctx.lineTo(cx + cap, hi);
-      ctx.moveTo(cx - cap, lo); ctx.lineTo(cx + cap, lo);
+      ctx.moveTo(cx, Y(mlo)); ctx.lineTo(cx, Y(mhi));
+      ctx.moveTo(cx - mcap, Y(mlo)); ctx.lineTo(cx + mcap, Y(mlo));
+      ctx.moveTo(cx - mcap, Y(mhi)); ctx.lineTo(cx + mcap, Y(mhi));
       ctx.stroke();
       ctx.restore();
     }
-    /* rotated colour-coded condition label under each bar */
+    /* box */
+    const yQ3 = Y(st.q3), yQ1 = Y(st.q1);
+    const boxTop = Math.min(yQ3, yQ1), boxH = Math.max(1, Math.abs(yQ1 - yQ3));
+    ctx.save();
+    ctx.globalAlpha = 0.30;
+    ctx.fillStyle = color;
+    ctx.fillRect(cx - boxW / 2, boxTop, boxW, boxH);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = color; ctx.lineWidth = 1.15;
+    ctx.strokeRect(cx - boxW / 2, boxTop, boxW, boxH);
+    ctx.restore();
+    /* individual dots jittered inside the box */
+    const vals = st.values;
+    if (vals.length) {
+      const jitterSpan = boxW * 0.72;
+      const r = vals.length > 80 ? 1.15 : (vals.length > 30 ? 1.35 : 1.7);
+      ctx.save();
+      ctx.globalAlpha = vals.length > 80 ? 0.55 : 0.72;
+      ctx.fillStyle = color;
+      for (let k = 0; k < vals.length; k++) {
+        let frac;
+        if (vals.length === 1) frac = 0;
+        else {
+          // deterministic low-discrepancy jitter spreads dots across the box
+          frac = ((((k + 1) * 0.6180339887498949) % 1) - 0.5) * jitterSpan;
+          if (Math.abs(frac) > jitterSpan / 2) frac = Math.sign(frac) * jitterSpan / 2;
+        }
+        ctx.beginPath();
+        ctx.arc(cx + frac, Y(vals[k]), r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    /* median line */
+    ctx.save();
+    ctx.strokeStyle = '#111827'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(cx - boxW / 2, Y(st.median)); ctx.lineTo(cx + boxW / 2, Y(st.median)); ctx.stroke();
+    ctx.restore();
+    /* mean marker (diamond with dark outline) */
+    const my = Y(st.mean), mr = Math.max(2.3, Math.min(3.4, boxW * 0.24));
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(cx, my - mr); ctx.lineTo(cx + mr, my);
+    ctx.lineTo(cx, my + mr); ctx.lineTo(cx - mr, my);
+    ctx.closePath();
+    ctx.fillStyle = '#ffffff'; ctx.fill();
+    ctx.strokeStyle = '#111827'; ctx.lineWidth = 1.1; ctx.stroke();
+    ctx.restore();
+    /* rotated colour-coded condition label under each box */
     const label = it.label || '';
     if (label) {
       ctx.save();
       ctx.translate(cx, padT + plotH + 8);
       ctx.rotate(-Math.PI / 2);
       ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-      ctx.font = '10px sans-serif'; ctx.fillStyle = it.color;
+      ctx.font = '10px sans-serif'; ctx.fillStyle = color;
       ctx.fillText(label, 0, 0);
       ctx.restore();
     }
   });
-  const readout = vis.map(it => it.label + ': ' + fmt(it.value) + (it.sd !== null ? ' ± ' + fmt(it.sd) : '')).join('; ');
-  try { canvas.setAttribute('aria-label', (opts.title || 'Steady-state bar graph') + (yLabel ? ' (' + yLabel + ')' : '') + ' — ' + readout); } catch (e) { /* ignore */ }
+  const readout = vis.map(it => it.label + ': mean ' + fmt(it.value) + (it.sd !== null ? ' ± ' + fmt(it.sd) : '') +
+    (it.stats.n ? ' (n=' + it.stats.n + ')' : '')).join('; ');
+  try { canvas.setAttribute('aria-label', (opts.title || 'Steady-state box plot') + (yLabel ? ' (' + yLabel + ')' : '') + ' — ' + readout); } catch (e) { /* ignore */ }
   canvas._steadyGeom = { cssW, cssH, padL, padR, padT, padB, plotW, plotH, yMin, yMax, items: vis };
   return canvas._steadyGeom;
 }
@@ -5761,7 +5863,7 @@ async function renderRun(app, slug) {
     '<section class="card"><h2>Time series</h2>' +
       '<div class="toolbar"><label class="field" for="varSelect"><span class="lbl">Variable</span><input type="text" id="varSelect" list="varSelectOptions" autocomplete="off" spellcheck="false" placeholder="Type to search, e.g. RelA" aria-label="Variable (autocomplete)" style="min-width:260px"><datalist id="varSelectOptions"></datalist></label>' +
       '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="logToggle"> Log scale (y)</label>' +
-      '<label class="inline-check hidden-section" id="runSteadyToggleWrap" title="Show or hide the absolute steady-state (t=0) bar graph on the left"><input type="checkbox" id="runSteadyToggle" checked> Steady State</label>' +
+      '<label class="inline-check hidden-section" id="runSteadyToggleWrap" title="Show or hide the absolute steady-state (t=0) box plots on the left"><input type="checkbox" id="runSteadyToggle" checked> Steady State</label>' +
       '<label class="field" title="Plot absolute values or fold change relative to t=0"><span class="lbl">Values</span><select id="runValueMode"><option value="absolute">Absolute values</option><option value="fold">Fold change from t=0</option></select></label>' +
       '<label class="field hidden-section" id="runErrWrap" title="Choose whether shaded error bands show SD across replicate runs or SD across individual cells (when available)."><span class="lbl">Error region</span><select id="runErrMode"><option value="replicate">Replicates</option><option value="cell">Cells</option></select></label>' +
       '<label class="inline-check hidden-section" id="runTreatLineWrap" title="Overlay the treatment start time as a dashed vertical line on the plot"><input type="checkbox" id="runTreatLine"> Treatment start</label>' +
@@ -5771,9 +5873,10 @@ async function renderRun(app, slug) {
       '<button type="button" id="runExportPng">PNG</button><button type="button" id="runExportTiff">TIFF</button><button type="button" id="runExportSvg">SVG</button></div>' +
       '<div id="runExportStatus" class="status-box" style="display:none"></div>' +
       '<div class="timecourse-split" id="runChartSplit">' +
-        '<aside class="steady-panel hidden-section" id="runSteadyPanel" aria-label="Absolute steady-state concentration bar graph">' +
-          '<div class="steady-head"><span class="steady-title" id="runSteadyTitle">Steady State</span><button type="button" class="small" id="runSteadyHide" title="Hide steady-state bar graph">Hide</button></div>' +
-          '<canvas id="runSteadyChart" class="steady-chart" width="220" height="300" role="img" aria-label="Absolute steady-state bar graph"></canvas>' +
+        '<button type="button" class="steady-tray-tab hidden-section" id="runSteadyTab" aria-expanded="true" aria-controls="runSteadyPanel" title="Show or hide steady-state box plots"><span class="steady-tray-arrow" id="runSteadyTabArrow">◀</span><span class="steady-tray-label">Steady State</span></button>' +
+        '<aside class="steady-panel hidden-section" id="runSteadyPanel" aria-label="Absolute steady-state concentration box plots">' +
+          '<div class="steady-head"><span class="steady-title" id="runSteadyTitle">Steady State</span><button type="button" class="small" id="runSteadyHide" title="Hide steady-state box plots">Hide</button></div>' +
+          '<canvas id="runSteadyChart" class="steady-chart" width="220" height="300" role="img" aria-label="Absolute steady-state box plots"></canvas>' +
           '<div class="chart-note" id="runSteadyNote"></div>' +
         '</aside>' +
         '<div class="timecourse-main"><canvas id="seriesChart" class="main-chart" width="980" height="360"></canvas></div>' +
@@ -6113,15 +6216,23 @@ async function renderRun(app, slug) {
     const valueModeEl = $('#runValueMode');
     const runSteadyToggle = $('#runSteadyToggle');
     const runSteadyToggleWrap = $('#runSteadyToggleWrap');
+    const runSteadyTab = $('#runSteadyTab');
+    const runSteadyTabArrow = $('#runSteadyTabArrow');
     const runSteadyPanel = $('#runSteadyPanel');
     const runSteadyCanvas = $('#runSteadyChart');
     const runSteadyNote = $('#runSteadyNote');
     const runSteadyHide = $('#runSteadyHide');
-    function updateRunSteady(raw, v, sdKind, foldMode) {
+    function updateRunSteady(raw, v, sdKind, foldMode, steadyValues) {
       const hasData = !!(raw && Number.isFinite(Number(raw.value)));
+      const cellVals = Array.isArray(steadyValues) ? steadyValues.map(Number).filter(Number.isFinite) : [];
       if (runSteadyToggleWrap) runSteadyToggleWrap.classList.toggle('hidden-section', !hasData);
+      if (runSteadyTab) runSteadyTab.classList.toggle('hidden-section', !hasData);
       const show = hasData && (!runSteadyToggle || runSteadyToggle.checked);
       if (runSteadyPanel) runSteadyPanel.classList.toggle('hidden-section', !show);
+      if (runSteadyTab) {
+        runSteadyTab.setAttribute('aria-expanded', show ? 'true' : 'false');
+        if (runSteadyTabArrow) runSteadyTabArrow.textContent = show ? '◀' : '▶';
+      }
       if (!hasData) {
         if (runSteadyNote) runSteadyNote.textContent = '';
         if (runSteadyCanvas) runSteadyCanvas._steadyKey = '';
@@ -6130,13 +6241,14 @@ async function renderRun(app, slug) {
       const baseLabel = seriesDisplayBase(v);
       const hasSd = raw.sd !== null && raw.sd !== undefined && Number.isFinite(Number(raw.sd));
       if (runSteadyNote) {
-        runSteadyNote.textContent = 't = 0 absolute mean' + (hasSd ? ' ± SD (' + sdKind + ')' : '') + (foldMode ? ' — not fold change' : '');
+        runSteadyNote.textContent = (cellVals.length ? 'n = ' + cellVals.length + ' individual cells · ' : 'summary only · ') +
+          't = 0 absolute · box Q1–Q3, whiskers min–max, mean ± SD' + (foldMode ? ' — not fold change' : '');
       }
       if (!show) { if (runSteadyCanvas) runSteadyCanvas._steadyKey = ''; return; }
-      const key = [v, raw.value, hasSd ? raw.sd : '', sdKind, runSteadyCanvas ? runSteadyCanvas.clientWidth : 0].join('|');
+      const key = [v, raw.value, hasSd ? raw.sd : '', sdKind, cellVals.join(','), runSteadyCanvas ? runSteadyCanvas.clientWidth : 0].join('|');
       if (runSteadyCanvas && runSteadyCanvas._steadyKey === key) return;
       const label = meta.condition || meta.condition_name || meta.treatment || meta.title || slug;
-      drawSteadyBarChart(runSteadyCanvas, [{ label: String(label), value: raw.value, sd: hasSd ? raw.sd : null, color: PALETTE[0] }], {
+      drawSteadyBoxPlot(runSteadyCanvas, [{ label: String(label), value: raw.value, sd: hasSd ? raw.sd : null, values: cellVals, color: PALETTE[0] }], {
         yLabel: steadyAxisLabel(baseLabel), title: 'Steady state'
       });
       if (runSteadyCanvas) runSteadyCanvas._steadyKey = key;
@@ -6216,7 +6328,7 @@ async function renderRun(app, slug) {
         chartOpts.xMin = firstRowT;
         chartOpts.xMax = lastRowT;
       }
-      updateRunSteady(steadyRaw, v, sdKind, foldMode);
+      updateRunSteady(steadyRaw, v, sdKind, foldMode, steadyCellsForVar(v, seriesData && seriesData.steady_cells));
       drawChart($('#seriesChart'), overlays.concat([mainSeries]), chartOpts);
     }
     runSeriesDraw = drawSeries;
@@ -6247,6 +6359,11 @@ async function renderRun(app, slug) {
         runSteadyToggle.checked = false;
         runSteadyToggle.dispatchEvent(new Event('change'));
       }
+    });
+    if (runSteadyTab) runSteadyTab.addEventListener('click', () => {
+      if (!runSteadyToggle) return;
+      runSteadyToggle.checked = !runSteadyToggle.checked;
+      runSteadyToggle.dispatchEvent(new Event('change'));
     });
     if (runGenShowSel) runGenShowSel.addEventListener('change', () => drawSeries(runHoverT));
     if (runTreatLineEl) runTreatLineEl.addEventListener('change', () => {
@@ -8279,7 +8396,7 @@ async function renderCompare(app, query) {
       '<div class="toolbar cmp-controls">' +
         '<label class="field" for="cmpVar"><span class="lbl">Variable</span><input type="text" id="cmpVar" list="cmpVarOptions" autocomplete="off" spellcheck="false" placeholder="Type to search, e.g. RelA" aria-label="Variable (autocomplete)" style="min-width:260px"><datalist id="cmpVarOptions"></datalist></label>' +
         '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpLog"> Log scale (y)</label>' +
-        '<label class="inline-check hidden-section" id="cmpSteadyToggleWrap" title="Show or hide the absolute steady-state (t=0) bar graph on the left"><input type="checkbox" id="cmpSteadyToggle" checked> Steady State</label>' +
+        '<label class="inline-check hidden-section" id="cmpSteadyToggleWrap" title="Show or hide the absolute steady-state (t=0) box plots on the left"><input type="checkbox" id="cmpSteadyToggle" checked> Steady State</label>' +
         '<label class="field" title="Plot absolute values or fold change relative to t=0"><span class="lbl">Values</span><select id="cmpValueMode"><option value="absolute">Absolute values</option><option value="fold">Fold change from t=0</option></select></label>' +
         '<label class="inline-check" style="padding-bottom:8px"><input type="checkbox" id="cmpNorm"> Per 100 founders</label>' +
         '<label class="field hidden-section" id="cmpErrWrap" title="Choose replicate SD bands or individual-cell SD bands where available"><span class="lbl">Error region</span><select id="cmpErrMode"><option value="replicate">Replicates</option><option value="cell">Cells</option></select></label>' +
@@ -8293,9 +8410,10 @@ async function renderCompare(app, query) {
       '<h2 id="cmpTitle" class="cmp-title">Cell number — selected runs (0)</h2>' +
       '<div id="cmpEmpty" class="cmp-empty">No runs plotted yet. Pick a set from “Load whole set” above or use the filters to tick runs, then press “Plot selected”.</div>' +
       '<div class="cmp-chart-row">' +
-        '<aside class="steady-panel cmp-steady-panel hidden-section" id="cmpSteadyPanel" aria-label="Absolute steady-state concentration bar graph">' +
-          '<div class="steady-head"><span class="steady-title" id="cmpSteadyTitle">Steady State</span><button type="button" class="small" id="cmpSteadyHide" title="Hide steady-state bar graph">Hide</button></div>' +
-          '<canvas id="cmpSteadyChart" class="steady-chart" width="220" height="440" role="img" aria-label="Absolute steady-state bar graph"></canvas>' +
+        '<button type="button" class="steady-tray-tab hidden-section" id="cmpSteadyTab" aria-expanded="true" aria-controls="cmpSteadyPanel" title="Show or hide steady-state box plots"><span class="steady-tray-arrow" id="cmpSteadyTabArrow">◀</span><span class="steady-tray-label">Steady State</span></button>' +
+        '<aside class="steady-panel cmp-steady-panel hidden-section" id="cmpSteadyPanel" aria-label="Absolute steady-state concentration box plots">' +
+          '<div class="steady-head"><span class="steady-title" id="cmpSteadyTitle">Steady State</span><button type="button" class="small" id="cmpSteadyHide" title="Hide steady-state box plots">Hide</button></div>' +
+          '<canvas id="cmpSteadyChart" class="steady-chart" width="220" height="440" role="img" aria-label="Absolute steady-state box plots"></canvas>' +
           '<div class="chart-note" id="cmpSteadyNote"></div>' +
         '</aside>' +
         '<canvas id="cmpChart" class="main-chart compare-chart cmp-chart" width="1100" height="520"></canvas>' +
@@ -8360,6 +8478,8 @@ async function renderCompare(app, query) {
   const cmpValueModeEl = $('#cmpValueMode');
   const cmpSteadyToggle = $('#cmpSteadyToggle');
   const cmpSteadyToggleWrap = $('#cmpSteadyToggleWrap');
+  const cmpSteadyTab = $('#cmpSteadyTab');
+  const cmpSteadyTabArrow = $('#cmpSteadyTabArrow');
   const cmpSteadyPanel = $('#cmpSteadyPanel');
   const cmpSteadyCanvas = $('#cmpSteadyChart');
   const cmpSteadyNote = $('#cmpSteadyNote');
@@ -8772,33 +8892,42 @@ async function renderCompare(app, query) {
       const sdPts = cmpSdPointsFor(s, errCtx.mode);
       const z = steadyValueAtZero(s.points, sdPts);
       if (!z || !Number.isFinite(Number(z.value))) return;
+      const vals = Array.isArray(s.steady_values) ? s.steady_values.map(Number).filter(Number.isFinite).map(x => x * factor) : [];
       items.push({
         label: s.label || s.condition || s.slug,
         value: Number(z.value) * factor,
         sd: (z.sd !== null && z.sd !== undefined) ? Number(z.sd) * factor : null,
+        values: vals,
         color: s.color,
         slug: s.slug
       });
     });
     const hasData = items.some(it => Number.isFinite(Number(it.value)));
     if (cmpSteadyToggleWrap) cmpSteadyToggleWrap.classList.toggle('hidden-section', !hasData);
+    if (cmpSteadyTab) cmpSteadyTab.classList.toggle('hidden-section', !hasData);
     const show = hasData && (!cmpSteadyToggle || cmpSteadyToggle.checked);
     if (cmpSteadyPanel) cmpSteadyPanel.classList.toggle('hidden-section', !show);
+    if (cmpSteadyTab) {
+      cmpSteadyTab.setAttribute('aria-expanded', show ? 'true' : 'false');
+      if (cmpSteadyTabArrow) cmpSteadyTabArrow.textContent = show ? '◀' : '▶';
+    }
     if (!hasData) {
       if (cmpSteadyNote) cmpSteadyNote.textContent = '';
       if (cmpSteadyCanvas) cmpSteadyCanvas._steadyKey = '';
       return;
     }
+    const hasDots = items.some(it => it.values.length > 0);
     const hasSd = items.some(it => it.sd !== null && Number.isFinite(Number(it.sd)));
     if (cmpSteadyNote) {
       cmpSteadyNote.textContent = items.length + ' condition' + (items.length === 1 ? '' : 's') +
-        ' · t = 0 absolute mean' + (hasSd ? ' ± SD' : '') + (foldMode ? ' — not fold change' : '');
+        ' · t = 0 absolute · box Q1–Q3, whiskers min–max, mean ± SD' + (hasDots ? ' · dots = individual cells' : (hasSd ? ' · summary only' : '')) +
+        (foldMode ? ' — not fold change' : '');
     }
     if (!show) { if (cmpSteadyCanvas) cmpSteadyCanvas._steadyKey = ''; return; }
     const key = [v, errCtx.mode, normalize ? 'norm' : 'abs', cmpSteadyCanvas ? cmpSteadyCanvas.clientWidth : 0,
-      items.map(it => it.slug + ':' + it.value + ':' + (it.sd === null ? '' : it.sd)).join(';')].join('|');
+      items.map(it => it.slug + ':' + it.value + ':' + (it.sd === null ? '' : it.sd) + ':' + it.values.join(',')).join(';')].join('|');
     if (cmpSteadyCanvas && cmpSteadyCanvas._steadyKey === key) return;
-    drawSteadyBarChart(cmpSteadyCanvas, items, {
+    drawSteadyBoxPlot(cmpSteadyCanvas, items, {
       yLabel: steadyAxisLabel(v) + (normalize ? ' (per 100 founders)' : ''),
       title: 'Steady state'
     });
@@ -8949,6 +9078,7 @@ async function renderCompare(app, query) {
       points: cleanPoints(s && s.points),
       sd_points: (s && Array.isArray(s.sd_points) && s.sd_points.length) ? s.sd_points : null,
       rep_sd_points: (s && Array.isArray(s.rep_sd_points) && s.rep_sd_points.length) ? s.rep_sd_points : null,
+      steady_values: (s && Array.isArray(s.steady_values)) ? s.steady_values.map(Number).filter(Number.isFinite) : [],
       replicates: Math.max(1, Number(s && s.replicates) || 1),
       replicate_seeds: (s && Array.isArray(s.replicate_seeds)) ? s.replicate_seeds : []
     }));
@@ -9069,6 +9199,11 @@ async function renderCompare(app, query) {
       cmpSteadyToggle.checked = false;
       cmpSteadyToggle.dispatchEvent(new Event('change'));
     }
+  });
+  if (cmpSteadyTab) cmpSteadyTab.addEventListener('click', () => {
+    if (!cmpSteadyToggle) return;
+    cmpSteadyToggle.checked = !cmpSteadyToggle.checked;
+    cmpSteadyToggle.dispatchEvent(new Event('change'));
   });
   normEl.addEventListener('change', redrawOnly);
   if (cmpTreatLineEl) cmpTreatLineEl.addEventListener('change', redrawOnly);
