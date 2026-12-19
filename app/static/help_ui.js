@@ -62,9 +62,11 @@
           <tr><td>Mode — Bulk</td><td>Well-mixed population simulation using the bulk driver (fast; no spatial positions or snapshots).</td></tr>
           <tr><td>Mode — Spatial</td><td>Agent-based spatial simulation using the spatial engine (2D or 3D, snapshots, regions, stromal arrangement). Spatial founder screening defaults on.</td></tr>
           <tr><td>Founders (n_founders)</td><td>Number of initial tumour founder cells/clones drawn. For spatial templates, this is how many tumour positions are sampled from the template's tumour candidates.</td></tr>
+          <tr><td>Duration (duration_h, hours)</td><td>Simulated duration in hours. Bulk and spatial time series run from t = 0 to this value.</td></tr>
+          <tr><td>Run parameters (main fields)</td><td>Job name, Run type (Bulk / Spatial / Cohort), Founders and Duration are always visible.</td></tr>
+          <tr><td>Advanced parameters (tray)</td><td>Expand to change Division CV (divCV), Seed, Replicates, CPU cores and Founder screening. Defaults are suitable for most runs.</td></tr>
           <tr><td>Division CV (divCV)</td><td>Division-timing coefficient of variation across cells. Presets 0 and 0.072; choose <code>Custom…</code> to type any non-negative value.</td></tr>
           <tr><td>Custom divCV</td><td>Appears when Custom is selected; enter the division-timing CV directly.</td></tr>
-          <tr><td>Duration (duration_h, hours)</td><td>Simulated duration in hours. Bulk and spatial time series run from t = 0 to this value.</td></tr>
           <tr><td>Seed</td><td>Random seed for founder parameter draws, stochastic events and template subsampling. Reusing the same seed reproduces the same simulation.</td></tr>
           <tr><td>Replicates</td><td>Runs the whole simulation N times using seeds seed, seed+1, …, seed+N−1 and combines them into one result with replicate mean ± SD error regions.</td></tr>
           <tr><td>CPU cores</td><td>Julia threads requested for the job. The server clamps it to its cap and leaves cores free for other users.</td></tr>
@@ -75,7 +77,7 @@
       id: 'species', title: 'New run — Species storage',
       html: `
         <table class="help-doc-table"><thead><tr><th>Field / button</th><th>What it does</th></tr></thead><tbody>
-          <tr><td>Store all 282 species</td><td>Stores every model species in the output tables/snapshots. This makes every species available for plotting and diagram inspection, but increases file size.</td></tr>
+          <tr><td>Store all species</td><td>Checked by default: stores every model species in the output tables/snapshots, making every species available for plotting and diagram inspection (larger files). Uncheck to reveal the species picker and store only a chosen subset.</td></tr>
           <tr><td>Search species</td><td>Filters the checkbox list by species name.</td></tr>
           <tr><td>Select all / None</td><td>Checks or unchecks every species currently in the list.</td></tr>
           <tr><td>Species checkboxes</td><td>Species to store when Store all is off. Cell-cycle markers (Cdh1, cycA, cycE, cycB, cycD, Mass) are always stored for spatial snapshots and bulk marker output.</td></tr>
@@ -88,9 +90,9 @@
         <table class="help-doc-table"><thead><tr><th>Field / button</th><th>What it does</th></tr></thead><tbody>
           <tr><td>Condition tabs / + Add condition / ×</td><td>Switch between conditions, add another condition tab, edit its name using the name box, and close a tab. <strong>+ Add condition</strong> adds an independent condition to the same job.</td></tr>
           <tr><td>Condition name</td><td>Name for the active condition, used in result titles, Compare sets and condition tabs.</td></tr>
-          <tr><td>Curve cards (TLR, BCR, NIK and imported signals)</td><td>Each signalling input has <strong>SS</strong> (steady-state/pre-stimulation) and <strong>TC</strong> (time-course) sub-curves. Preset selects a named shape (e.g. none, CpG, BCR, NIK baseline); the table/plot below shows and edits the actual points.</td></tr>
-          <tr><td>Preset (per curve)</td><td>Loads a named preset's points for that curve sub-type. Editing points changes the curve from the preset; selecting a preset overwrites current points.</td></tr>
-          <tr><td>t_min / value point table</td><td>Editable curve points. <code>t_min</code> is time in minutes from simulation start and <code>value</code> is the input amplitude. Linear interpolation is used between points and the end values are held beyond the range.</td></tr>
+          <tr><td>Curve cards (TLR, BCR, NIK and imported signals)</td><td>Each signalling input has <strong>SS</strong> (steady-state/pre-stimulation) and <strong>TC</strong> (time-course) selects, both defaulting to <strong>None</strong>. Cards stay compact until either select is set to a named preset (read-only graph preview) or <strong>Custom…</strong> (graph plus editable point table).</td></tr>
+          <tr><td>Preset / Custom (per curve phase)</td><td>Loads a named preset's points for that curve phase, or chooses Custom… to edit the points. The graph expands only for active (non-None) phases. Choosing None returns the phase to zero and collapses it.</td></tr>
+          <tr><td>t_min / value point table</td><td>Shown for Custom… curves. <code>t_min</code> is time in minutes from simulation start and <code>value</code> is the input amplitude. Linear interpolation is used between points and the end values are held beyond the range.</td></tr>
           <tr><td>Remove (point row)</td><td>Deletes that point from the curve; at least one point remains.</td></tr>
           <tr><td>+ Add point</td><td>Appends a new point after the last one so you can extend or shape the curve.</td></tr>
           <tr><td>Treatment preset</td><td>Loads a built-in treatment (none, venetoclax, rchop, rchop_ven, pola_rchp, nikinh, nikinh_ven), filling its name, start time and parameter targets.</td></tr>
@@ -98,7 +100,7 @@
           <tr><td>Start (start_h, hours)</td><td>Time in hours at which treatment starts. Before start no treatment scaling is applied; at/after start the targets take effect. In spatial runs a delayed treatment is applied at the first step at or after this time.</td></tr>
           <tr><td>Targets rows</td><td>Parameter name/autocomplete field and multiplier. A multiplier scales that parameter (e.g. 0.1 reduces a rate to 10%). Context text shows reactions using the parameter; <strong>Remove</strong> deletes the target row.</td></tr>
           <tr><td>+ Add target</td><td>Adds another parameter target to the treatment.</td></tr>
-          <tr><td>Individual mutations</td><td>The legacy per-condition individual-mutation rows were replaced by the patient-oriented cohort workflow. To apply patient-specific mutations, choose <strong>Run type = Cohort</strong>, upload/load a cBioPortal dataset and map mutations to parameters in the cohort table below the Conditions card. Legacy job specs that still contain mutations remain supported by the engines.</td></tr>
+          <tr><td>Individual mutations (Mutations tray)</td><td>For Bulk and Spatial runs, expand the collapsible <strong>Mutations</strong> panel under Conditions to multiply individual parameters from the start of the run (applied after founder screening, independent of treatment timing). It is hidden for Cohort runs, which derive patient-specific mutations from the uploaded dataset and the <code>muts2params</code> table instead.</td></tr>
         </tbody></table>`
     },
     {
@@ -528,6 +530,7 @@
       title: 'Set CPU cores',
       body: 'Set <strong>CPU cores</strong> to <code>4</code> (or another value allowed by the server). Fewer cores leave resources free for other users. Press Enter or Tab.',
       target: '#cores',
+      before: () => { const d = document.querySelector('#advancedParamsPanel'); if (d) d.open = true; },
       advanceOn: ['change', 'blur'],
       validate: el => { const n = Number(el.value); return Number.isFinite(n) && n >= 1 && n <= 16; },
       invalidHint: 'Enter a core count between 1 and 16.'
@@ -535,7 +538,7 @@
     {
       title: 'Add CpG stimulation',
       body: 'In the <strong>TLR</strong> curve card find the <strong>TC</strong> sub-curve and change its <strong>Preset</strong> to <code>CpG</code>. This turns on TLR signalling during the run so the concentration plot has a visible response.',
-      target: '.curve-card[data-curve="TLR"] .curve-sub:nth-child(2) .curve-preset',
+      target: '.curve-card[data-curve="TLR"] .curve-preset[data-phase="TC"]',
       advanceOn: ['change'],
       validate: el => String(el.value || '') === 'CpG',
       invalidHint: 'Choose CpG from this Preset dropdown to continue (or click Next to skip).'
@@ -695,6 +698,7 @@
     tour.token = (tour.token || 0) + 1;
     const i = tour.stepIndex;
     const step = tour.steps[i];
+    if (typeof step.before === 'function') { try { step.before(); } catch (e) { /* ignore */ } }
     const pop = hq('#tourPopover');
     if (!pop) return;
     if (step.route && !location.hash.startsWith(step.route)) {

@@ -151,6 +151,29 @@ small, .muted { color: var(--text-muted); }
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 14px 18px;
 }
+.advanced-params-panel {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.advanced-params-panel > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--primary-dark);
+  padding: 3px 0;
+}
+.advanced-params-panel > summary .muted { font-weight: 400; font-size: 12px; margin-left: 6px; }
+.advanced-params-panel[open] > summary { margin-bottom: 10px; }
+.condition-subsection.builder-details > summary {
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #334155;
+}
+.condition-subsection.builder-details > summary .muted { font-weight: 400; font-size: 12px; margin-left: 6px; }
+.condition-subsection.builder-details[open] > summary { margin-bottom: 8px; }
+.condition-subsection.builder-details > p { margin: 0 0 8px; }
 .loading-card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -310,22 +333,26 @@ table.mini select { min-height: 30px; padding: 3px 6px; }
 .badge.spatial { background: #e7f4f1; border-color: #b7ddd4; color: #0e5a4f; }
 
 /* Curve editors */
-.curve-card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); padding: 14px 16px; margin-bottom: 14px; }
-.curve-card > h3 { margin-top: 0; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.curve-card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); padding: 10px 14px 12px; margin-bottom: 10px; }
+.curve-card.curve-card-empty { padding-bottom: 10px; }
+.curve-card > h3 { margin: 0 0 8px; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .curve-card > h3 .curve-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   background: var(--primary); color: #fff;
   font-size: 12px; padding: 2px 8px; border-radius: 4px; letter-spacing: 0.04em;
 }
-.curve-subs { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
+.curve-controls { display: grid; grid-template-columns: repeat(2, minmax(120px, 220px)); gap: 8px 12px; align-items: end; }
+.curve-picker { min-width: 0; }
+.curve-picker select { min-height: 32px; padding: 5px 8px; }
+.curve-subs { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; margin-top: 10px; }
 .curve-sub {
   background: #fff;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 12px 14px;
+  padding: 10px 12px;
 }
-.curve-sub-head { display: flex; align-items: end; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
-.curve-sub-head .field { flex: 1 1 160px; }
+.curve-preset-note { font-size: 12px; margin: 2px 0 4px; }
+.curve-add-row { margin-top: 8px; }
 .sub-label { font-weight: 700; font-size: 13px; color: var(--primary-dark); text-transform: uppercase; letter-spacing: 0.05em; }
 canvas.curve-preview {
   width: 100%;

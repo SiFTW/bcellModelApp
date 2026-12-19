@@ -3144,18 +3144,23 @@ async function renderHome(app, query) {
       '</details>' +
     '</section>' +
 
-    '<section class="card"><h2>Run parameters <span class="muted" style="font-size:13px;font-weight:400">shared by all conditions</span></h2><div class="grid-form">' +
+    '<section class="card"><h2>Run parameters <span class="muted" style="font-size:13px;font-weight:400">shared by all conditions</span></h2>' +
+      '<div class="grid-form">' +
       '<label class="field"><span class="lbl">Job name</span><input type="text" id="jobName" placeholder="Optional name for this run"></label>' +
       '<div class="field"><span class="lbl">Run type</span><div class="radio-group">' +
         '<label><input type="radio" name="mode" value="bulk" checked> Bulk</label>' +
         '<label><input type="radio" name="mode" value="spatial"> Spatial</label>' +
         '<label><input type="radio" name="mode" value="cohort"> Cohort</label></div>' +
         '<span class="field-hint">Cohort simulates every patient in an uploaded cBioPortal dataset using patient-specific mutations mapped to model parameters.</span></div>' +
-      '<label class="field"><span class="lbl">Founders (n_founders)</span><input type="number" id="nFounders" value="100" min="1" step="1"></label>' +
+      '<label class="field"><span class="lbl">Founders</span><input type="number" id="nFounders" value="100" min="1" step="1"></label>' +
+      '<label class="field"><span class="lbl">Duration (hours)</span><input type="number" id="durationH" value="72" min="0" step="any"></label>' +
+      '</div>' +
+      '<details class="advanced-params-panel" id="advancedParamsPanel">' +
+        '<summary>Advanced parameters <span class="muted">division CV, seed, replicates, CPU cores, founder screening</span></summary>' +
+        '<div class="grid-form">' +
       '<div class="field"><span class="lbl">Division CV (divCV)</span><select id="divCVSel">' +
         '<option value="0">0</option><option value="0.072" selected>0.072</option><option value="custom">Custom…</option></select>' +
         '<span id="divCVCustWrap" class="hidden-section"><input type="number" id="divCVCustom" value="0.072" step="any" min="0" style="margin-top:6px"></span></div>' +
-      '<label class="field"><span class="lbl">Duration (duration_h, hours)</span><input type="number" id="durationH" value="72" min="0" step="any"></label>' +
       '<label class="field"><span class="lbl">Seed</span><input type="number" id="seed" value="123" step="1"></label>' +
       '<label class="field" title="Run the whole simulation this many times with consecutive seeds (seed, seed+1, …). Replicates are combined into one result with replicate ± SD error regions instead of appearing as separate runs."><span class="lbl">Replicates</span><input type="number" id="replicates" value="1" min="1" max="50" step="1"><span class="field-hint">Runs the full simulation N times with consecutive seeds (seed, seed+1, …); combines them into one result with replicate error regions.</span></label>' +
       '<label class="field"><span class="lbl">CPU cores</span>' +
@@ -3164,24 +3169,26 @@ async function renderHome(app, query) {
       '<div class="field"><span class="lbl" data-tip="Reject and redraw founder parameter sets whose unstimulated, unmutated lineage proliferates autonomously (at least 4 divisions or generation 4 within the screening horizon). Prevents immortal autonomous clones; disable to match unscreened runs. Mutations and treatments are applied after screening." title="Reject and redraw founder parameter sets whose unstimulated, unmutated lineage proliferates autonomously (at least 4 divisions or generation 4 within the screening horizon). Disable to match unscreened runs.">Founder screening</span>' +
         '<label class="inline-check" style="padding-top:8px;padding-bottom:4px" title="Reject and redraw founder parameter sets whose unstimulated, unmutated lineage proliferates autonomously (at least 4 divisions or generation 4 within the screening horizon). Disable to match unscreened runs. Mutations and treatments are applied after screening."><input type="checkbox" id="screenFounders" data-auto="1"> Screen founders</label>' +
         '<span class="field-hint">Rejects/redraws founders that proliferate without stimulus. Off by default for bulk runs (matches the packaged NB02 reference, which is unscreened); on by default for spatial runs.</span></div>' +
-    '</div></section>' +
+        '</div>' +
+      '</details>' +
+    '</section>' +
 
     '<section class="card" id="speciesSection"><h2>Species storage <span class="muted" style="font-size:13px;font-weight:400">shared by all conditions</span></h2>' +
-      '<label class="inline-check"><input type="checkbox" id="storeAllSpecies"> Store all 282 species</label>' +
-      '<p class="muted" style="font-size:12.5px;margin-top:6px">Only stored species can be plotted/coloured later; storing all species makes larger files.</p>' +
-      '<div id="speciesStorageWrap">' +
+      '<label class="inline-check"><input type="checkbox" id="storeAllSpecies" checked> Store all 282 species</label>' +
+      '<p class="muted" style="font-size:12.5px;margin-top:6px">Default: stores every species so any species can be plotted or inspected later (larger files). Uncheck to choose a specific subset.</p>' +
+      '<div id="speciesStorageWrap" class="hidden-section">' +
         '<label class="field" style="max-width:520px"><span class="lbl">Search species</span><input type="search" id="speciesFilter" placeholder="Filter species…"></label>' +
         '<div class="btn-row species-actions"><button type="button" id="speciesSelectAll" class="small">Select all</button><button type="button" id="speciesSelectNone" class="small">None</button><span id="speciesCount" class="muted"></span></div>' +
         '<div id="speciesList" class="species-checklist"><p class="muted">Loading species…</p></div>' +
       '</div></section>' +
 
-    '<section class="card" id="conditionsCard"><h2>Conditions <span class="muted" style="font-size:13px;font-weight:400">signalling curves and treatments are defined per condition; model, run parameters and species storage are shared</span></h2>' +
+    '<section class="card" id="conditionsCard"><h2>Conditions <span class="muted" style="font-size:13px;font-weight:400">signalling curves, treatment and mutations are defined per condition; model, run parameters and species storage are shared</span></h2>' +
       '<div id="conditionTabs" class="condition-tabs" role="tablist" aria-label="Simulation conditions"></div>' +
       '<div class="condition-panel" id="conditionPanel" role="tabpanel">' +
         '<label class="field condition-name-field"><span class="lbl">Condition name</span><input type="text" id="conditionName" value="Condition 1" placeholder="e.g. control / rchop" aria-label="Condition name"></label>' +
         '<div class="condition-subsection" id="conditionCurvesSection">' +
           '<h3>Signalling curves</h3>' +
-          '<p class="muted">Each curve has SS and TC sub-curves. Pick a preset or edit points (time in minutes, value). Defaults: TLR = none, BCR = none, NIK = baseline.</p>' +
+          '<p class="muted">Each curve defaults to SS = None and TC = None. Choose a preset for a preview, or Custom… to expand the graph and edit points (time in minutes, value).</p>' +
           '<div id="curveEditors"></div>' +
         '</div>' +
         '<div class="condition-subsection" id="conditionTreatmentSection">' +
@@ -3193,6 +3200,12 @@ async function renderHome(app, query) {
           '</div><h4>Targets</h4><div id="treatmentTargets"></div>' +
           '<div class="btn-row"><button type="button" id="addTargetBtn">+ Add target</button></div>' +
         '</div>' +
+        '<details class="condition-subsection builder-details" id="mutationsCard">' +
+          '<summary>Mutations <span class="muted">optional parameter multipliers</span></summary>' +
+          '<p class="muted">Mutations multiply individual parameters from the start of the run (applied after founder screening, independent of treatment timing).</p>' +
+          '<div id="mutationRows"></div>' +
+          '<div class="btn-row"><button type="button" id="addMutation">+ Add mutation</button></div>' +
+        '</details>' +
       '</div>' +
     '</section>' +
 
@@ -3272,11 +3285,43 @@ async function renderHome(app, query) {
   }
 
   /* --- curve editors --- */
+  function zeroCurvePoints() { return [[0, 0], [100000, 0]]; }
+  function curvePointsMatch(a, b) {
+    const pa = cleanPoints(a), pb = cleanPoints(b);
+    if (pa.length !== pb.length) return false;
+    for (let i = 0; i < pa.length; i++) {
+      if (Math.abs(pa[i][0] - pb[i][0]) > 1e-9 || Math.abs(pa[i][1] - pb[i][1]) > 1e-8) return false;
+    }
+    return true;
+  }
+  function curvePointsAreZero(pts) {
+    const pa = cleanPoints(pts);
+    return !pa.length || pa.every(p => Math.abs(p[1]) <= 1e-12);
+  }
+  function curvePresetPoints(curve, preset, sub) {
+    const map = cacheCurves && cacheCurves[curve];
+    const entry = map && map[preset];
+    if (entry && Array.isArray(entry[sub]) && entry[sub].length) return deepCopyPoints(entry[sub]);
+    return null;
+  }
+  function curvePresetMatch(curve, sub, pts) {
+    if (curvePointsAreZero(pts)) return 'none';
+    const map = (cacheCurves && cacheCurves[curve]) || {};
+    const names = Object.keys(map).filter(n => n && n !== 'none');
+    for (let i = 0; i < names.length; i++) {
+      const p = map[names[i]] && map[names[i]][sub];
+      if (Array.isArray(p) && p.length && curvePointsMatch(pts, p)) return names[i];
+    }
+    return 'custom';
+  }
   function drawPreview(editor) {
+    if (!editor || !editor.canvas) return;
+    if (editor.panel && editor.panel.classList.contains('hidden-section')) return;
     drawChart(editor.canvas, [{ label: editor.curve + ' ' + editor.sub, color: editor.curve === 'NIK' ? '#1b7a6e' : '#24507a', points: cleanPoints(editor.points), visible: true }],
       { small: true, xLabel: 't (min)', yLabel: 'value' });
   }
   function renderEditorRows(editor) {
+    if (!editor.tbody) return;
     editor.tbody.innerHTML = editor.points.map((p, i) =>
       '<tr><td><input type="number" step="any" class="pt-t" value="' + esc(p[0]) + '" aria-label="t_min"></td>' +
       '<td><input type="number" step="any" class="pt-v" value="' + esc(p[1]) + '" aria-label="value"></td>' +
@@ -3289,32 +3334,98 @@ async function renderHome(app, query) {
       renderEditorRows(editor); drawPreview(editor);
     }));
   }
-  function setEditorPoints(editor, pts) { editor.points = cleanPoints(pts).length ? deepCopyPoints(pts) : [[0, 0]]; renderEditorRows(editor); drawPreview(editor); }
-  function applyCurvePreset(editor, presetName) {
-    if (presetName === '__imported') return;
-    const map = cacheCurves && cacheCurves[editor.curve];
-    editor._importedPointsSet = false;
-    if (map && map[presetName]) setEditorPoints(editor, map[presetName][editor.sub]);
-    else if (presetName === 'none') setEditorPoints(editor, [[0, 0], [100000, 0]]);
+  function setEditorPoints(editor, pts) {
+    editor.points = cleanPoints(pts).length ? deepCopyPoints(pts) : zeroCurvePoints();
+    renderEditorRows(editor);
+    drawPreview(editor);
   }
-  function createCurveEditor(curve, sub) {
+  function syncCurveCardVisibility(curve) {
+    const card = builderCurveCards[curve];
+    if (!card) return;
+    const active = ['SS', 'TC'].some(ph => {
+      const ed = editors[curve + ':' + ph];
+      return !!(ed && ed.presetSel && ed.presetSel.value !== 'none');
+    });
+    const subs = $('.curve-subs', card);
+    if (subs) subs.classList.toggle('hidden-section', !active);
+    card.classList.toggle('curve-card-empty', !active);
+  }
+  function syncCurveEditorVisibility(editor) {
+    if (!editor || !editor.presetSel) return;
+    const val = String(editor.presetSel.value || 'none');
+    const active = val !== 'none';
+    const custom = val === 'custom';
+    if (editor.panel) editor.panel.classList.toggle('hidden-section', !active);
+    if (!active) {
+      syncCurveCardVisibility(editor.curve);
+      return;
+    }
+    if (editor.tableWrap) editor.tableWrap.classList.toggle('hidden-section', !custom);
+    if (editor.addRow) editor.addRow.classList.toggle('hidden-section', !custom);
+    if (editor.note) {
+      editor.note.classList.toggle('hidden-section', custom);
+      if (!custom) {
+        const opt = editor.presetSel.options[editor.presetSel.selectedIndex];
+        editor.note.textContent = 'Preset: ' + (opt ? opt.textContent : val) + ' — choose Custom… to edit points.';
+      }
+    }
+    syncCurveCardVisibility(editor.curve);
+    drawPreview(editor);
+  }
+  function applyCurvePreset(editor, presetName) {
+    if (!editor || !editor.presetSel) return;
+    const name = String(presetName || 'none');
+    if (name === 'none') {
+      editor._importedPointsSet = false;
+      setEditorPoints(editor, zeroCurvePoints());
+    } else if (name !== 'custom') {
+      const pts = curvePresetPoints(editor.curve, name, editor.sub);
+      editor._importedPointsSet = false;
+      if (pts) setEditorPoints(editor, pts);
+    }
+    syncCurveEditorVisibility(editor);
+  }
+  function createCurveEditor(curve, sub, controlsHost, bodiesHost) {
+    const picker = document.createElement('label');
+    picker.className = 'field curve-picker';
+    picker.innerHTML = '<span class="lbl">' + esc(sub) + '</span><select class="curve-preset" data-phase="' + esc(sub) + '"></select>';
+    controlsHost.appendChild(picker);
     const wrap = document.createElement('div');
-    wrap.className = 'curve-sub';
+    wrap.className = 'curve-sub hidden-section';
+    wrap.setAttribute('data-phase', sub);
     wrap.innerHTML =
       '<div class="sub-label">' + esc(sub) + '</div>' +
-      '<div class="curve-sub-head"><label class="field"><span class="lbl">Preset</span><select class="curve-preset"></select></label></div>' +
       '<canvas class="curve-preview" width="520" height="220"></canvas>' +
+      '<div class="curve-preset-note muted hidden-section"></div>' +
       '<div class="points-table-wrap"><table class="mini"><thead><tr><th>t_min</th><th>value</th><th></th></tr></thead><tbody class="points-body"></tbody></table></div>' +
-      '<div class="btn-row"><button type="button" class="small add-point">+ Add point</button></div>';
-    const editor = { curve, sub, points: [[0, 0]], presetSel: $('.curve-preset', wrap), tbody: $('.points-body', wrap), canvas: $('canvas', wrap) };
-    editor.presetSel.addEventListener('change', () => applyCurvePreset(editor, editor.presetSel.value));
+      '<div class="btn-row curve-add-row"><button type="button" class="small add-point">+ Add point</button></div>';
+    bodiesHost.appendChild(wrap);
+    const editor = {
+      curve, sub, points: zeroCurvePoints(),
+      presetSel: $('.curve-preset', picker),
+      tbody: $('.points-body', wrap),
+      canvas: $('canvas', wrap),
+      panel: wrap,
+      tableWrap: $('.points-table-wrap', wrap),
+      addRow: $('.curve-add-row', wrap),
+      note: $('.curve-preset-note', wrap),
+      _importedPointsSet: false
+    };
+    editor.presetSel.innerHTML = '<option value="none">None</option><option value="custom">Custom…</option>';
+    editor.presetSel.value = 'none';
+    editor.presetSel.addEventListener('change', () => {
+      editor._importedPointsSet = false;
+      applyCurvePreset(editor, editor.presetSel.value);
+    });
     $('.add-point', wrap).addEventListener('click', () => {
       const last = editor.points[editor.points.length - 1] || [0, 0];
       editor.points.push([last[0] + 10, last[1]]);
       renderEditorRows(editor); drawPreview(editor);
     });
+    renderEditorRows(editor);
     editors[curve + ':' + sub] = editor;
-    return wrap;
+    syncCurveEditorVisibility(editor);
+    return editor;
   }
   const curveHost = $('#curveEditors');
   const builderCurveOrder = [];
@@ -3324,33 +3435,42 @@ async function renderHome(app, query) {
       const editor = editors[curve + ':' + sub];
       if (!editor) return;
       const map = (cacheCurves && cacheCurves[curve]) || {};
-      const names = Object.keys(map);
-      if (names.length) {
-        editor.presetSel.innerHTML = names.map(n => '<option value="' + esc(n) + '">' + esc(n) + '</option>').join('');
-        let desired = curve === 'NIK' ? 'baseline' : 'none';
-        if (names.indexOf(desired) === -1) desired = names[0] || '';
-        if (desired) { editor.presetSel.value = desired; applyCurvePreset(editor, desired); }
+      const names = Object.keys(map).filter(n => n && n !== 'none');
+      const prev = String(editor.presetSel.value || 'none');
+      let html = '<option value="none">None</option>';
+      names.forEach(n => { html += '<option value="' + esc(n) + '">' + esc(n) + '</option>'; });
+      html += '<option value="custom">Custom…</option>';
+      editor.presetSel.innerHTML = html;
+      const hasPrev = Array.from(editor.presetSel.options).some(o => o.value === prev);
+      if (hasPrev) {
+        editor.presetSel.value = prev;
       } else {
-        editor.presetSel.innerHTML = '<option value="none">none (zero)</option><option value="__imported">Imported from notebook</option>';
-        editor.presetSel.value = editor._importedPointsSet ? '__imported' : 'none';
-        if (!editor._importedPointsSet) setEditorPoints(editor, [[0, 0], [100000, 0]]);
+        editor.presetSel.value = 'none';
+        editor._importedPointsSet = false;
+        editor.points = zeroCurvePoints();
+        renderEditorRows(editor);
       }
+      syncCurveEditorVisibility(editor);
     });
+    syncCurveCardVisibility(curve);
   }
   function addBuilderCurve(curve) {
     const name = String(curve || '').trim();
     if (!name || builderCurveCards[name]) return;
     const card = document.createElement('div');
-    card.className = 'curve-card';
+    card.className = 'curve-card curve-card-empty';
     card.setAttribute('data-curve', name);
-    card.innerHTML = '<h3><span class="curve-code">' + esc(name) + '</span> curve</h3><div class="curve-subs"></div>';
+    card.innerHTML = '<h3><span class="curve-code">' + esc(name) + '</span> curve</h3>' +
+      '<div class="curve-controls"></div><div class="curve-subs hidden-section"></div>';
+    const controls = $('.curve-controls', card);
     const subs = $('.curve-subs', card);
-    subs.appendChild(createCurveEditor(name, 'SS'));
-    subs.appendChild(createCurveEditor(name, 'TC'));
     curveHost.appendChild(card);
     builderCurveCards[name] = card;
     builderCurveOrder.push(name);
+    createCurveEditor(name, 'SS', controls, subs);
+    createCurveEditor(name, 'TC', controls, subs);
     if (cacheCurves) populateCurvePresetsForCurve(name);
+    syncCurveCardVisibility(name);
   }
   function removeBuilderCurve(curve) {
     const card = builderCurveCards[curve];
@@ -4025,8 +4145,6 @@ async function renderHome(app, query) {
     }
     cond.curves = collectConditionCurves();
     cond.treatment = collectConditionTreatment();
-    // The current builder has no mutation-row editor (legacy/imported specs still
-    // carry mutations per condition); preserve stored values instead of wiping them.
     if ($('#mutationRows')) cond.mutations = collectConditionMutations();
     else if (!Array.isArray(cond.mutations)) cond.mutations = [];
   }
@@ -4086,25 +4204,21 @@ async function renderHome(app, query) {
         const isArray = Array.isArray(raw);
         const saved = (!isArray && raw && typeof raw === 'object') ? raw : {};
         const rawPts = isArray ? raw : saved.points;
-        const pts = Array.isArray(rawPts) && rawPts.length ? deepCopyPoints(rawPts) : [[0, 0], [100000, 0]];
-        const imported = isArray ? true : !!saved.imported;
-        if (imported) {
-          setImportedEditorPoints(ed, pts);
-        } else {
+        const hasPts = Array.isArray(rawPts) && rawPts.length > 0;
+        const pts = hasPts ? deepCopyPoints(rawPts) : zeroCurvePoints();
+        const desired = hasPts ? curvePresetMatch(c, ph, pts) : 'none';
+        const opts = Array.from(ed.presetSel.options);
+        const val = opts.some(o => o.value === desired) ? desired : (desired === 'none' ? 'none' : 'custom');
+        ed.presetSel.value = val;
+        if (val === 'none') {
           ed._importedPointsSet = false;
-          if (ed.presetSel) {
-            if (saved.preset && !Array.from(ed.presetSel.options).some(o => o.value === saved.preset)) {
-              const opt = document.createElement('option');
-              opt.value = saved.preset;
-              opt.textContent = saved.preset;
-              ed.presetSel.appendChild(opt);
-            }
-            const opts = Array.from(ed.presetSel.options);
-            const val = saved.preset || (opts[0] ? opts[0].value : '');
-            if (opts.some(o => o.value === val)) ed.presetSel.value = val;
-          }
+          ed.points = zeroCurvePoints();
+          renderEditorRows(ed);
+        } else {
+          ed._importedPointsSet = val === 'custom' && hasPts && (isArray || !!saved.imported);
           setEditorPoints(ed, pts);
         }
+        syncCurveEditorVisibility(ed);
       });
     });
     const trt = cond.treatment && typeof cond.treatment === 'object' ? cond.treatment : {};
@@ -4125,8 +4239,11 @@ async function renderHome(app, query) {
     const mutHost = $('#mutationRows');
     if (mutHost) {
       mutHost.innerHTML = '';
-      (Array.isArray(cond.mutations) ? cond.mutations : []).forEach(m => { if (Array.isArray(m) && m[0]) addMutationRow(String(m[0]), num(m[1], 1)); });
+      const muts = Array.isArray(cond.mutations) ? cond.mutations : [];
+      muts.forEach(m => { if (Array.isArray(m) && m[0]) addMutationRow(String(m[0]), num(m[1], 1)); });
     }
+    const mutCard = $('#mutationsCard');
+    if (mutCard) mutCard.open = Array.isArray(cond.mutations) && cond.mutations.length > 0;
     refreshParamAutocompleteContexts();
     renderConditionTabs();
   }
@@ -4254,15 +4371,10 @@ async function renderHome(app, query) {
   }
   function setImportedEditorPoints(editor, pts) {
     if (!editor || !Array.isArray(pts) || !pts.length) return;
-    if (!Array.from(editor.presetSel.options).some(o => o.value === '__imported')) {
-      const opt = document.createElement('option');
-      opt.value = '__imported';
-      opt.textContent = 'Imported from notebook';
-      editor.presetSel.appendChild(opt);
-    }
-    editor.presetSel.value = '__imported';
     editor._importedPointsSet = true;
+    if (editor.presetSel) editor.presetSel.value = 'custom';
     setEditorPoints(editor, pts);
+    syncCurveEditorVisibility(editor);
   }
   function applyImportedSheet(condIdx) {
     const a = importState.analysis;
@@ -4339,6 +4451,8 @@ async function renderHome(app, query) {
         added++;
       });
       if (!added) addMutationRow('', 1);
+      const mutCardEl = $('#mutationsCard');
+      if (mutCardEl && added) mutCardEl.open = true;
     }
     if (cond) {
       const activeCond = activeCondition();
@@ -4828,8 +4942,10 @@ async function renderHome(app, query) {
       const st = $('h2 span', cards);
       if (st) st.textContent = mode === 'cohort'
         ? 'signalling curves and treatment are shared by every patient in the cohort run'
-        : 'signalling curves and treatments are defined per condition; model, run parameters and species storage are shared';
+        : 'signalling curves, treatment and mutations are defined per condition; model, run parameters and species storage are shared';
     }
+    const mutCard = $('#mutationsCard');
+    if (mutCard) mutCard.classList.toggle('hidden-section', mode === 'cohort');
     const sf = $('#screenFounders');
     if (sf && sf.dataset.auto !== '0') sf.checked = mode === 'spatial';
     const repInput = $('#replicates');
@@ -5312,7 +5428,7 @@ async function renderHome(app, query) {
         name: String(c.name || ('Condition ' + (i + 1))).trim() || ('Condition ' + (i + 1)),
         curves: copyJsonValue(c.curves || {}),
         treatment: copyJsonValue(c.treatment || {}),
-        mutations: copyJsonValue(c.mutations || [])
+        mutations: mode === 'cohort' ? [] : copyJsonValue(c.mutations || [])
       }));
       const firstCond = conditionPayload[0];
       const curves = firstCond ? firstCond.curves : {};
