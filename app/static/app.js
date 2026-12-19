@@ -6046,7 +6046,7 @@ async function renderRun(app, slug) {
       '<div class="timecourse-split" id="runChartSplit">' +
         '<button type="button" class="steady-tray-tab hidden-section" id="runSteadyTab" aria-expanded="true" aria-controls="runSteadyPanel" title="Show or hide steady-state box plots"><span class="steady-tray-arrow" id="runSteadyTabArrow">◀</span><span class="steady-tray-label">Steady State</span></button>' +
         '<aside class="steady-panel hidden-section" id="runSteadyPanel" aria-label="Absolute steady-state concentration box plots">' +
-          '<div class="steady-head"><span class="steady-title" id="runSteadyTitle">Steady State</span><button type="button" class="small" id="runSteadyHide" title="Hide steady-state box plots">Hide</button></div>' +
+          '<div class="steady-head"><span class="steady-title" id="runSteadyTitle">Steady State</span></div>' +
           '<canvas id="runSteadyChart" class="steady-chart" width="220" height="300" role="img" aria-label="Absolute steady-state box plots"></canvas>' +
           '<div class="chart-note" id="runSteadyNote"></div>' +
         '</aside>' +
@@ -6399,7 +6399,6 @@ async function renderRun(app, slug) {
     const runSteadyPanel = $('#runSteadyPanel');
     const runSteadyCanvas = $('#runSteadyChart');
     const runSteadyNote = $('#runSteadyNote');
-    const runSteadyHide = $('#runSteadyHide');
     function updateRunSteady(raw, v, sdKind, foldMode, steadyValues) {
       const hasData = !!(raw && Number.isFinite(Number(raw.value)));
       const cellVals = Array.isArray(steadyValues) ? steadyValues.map(Number).filter(Number.isFinite) : [];
@@ -6531,12 +6530,6 @@ async function renderRun(app, slug) {
     if (runSteadyToggle) runSteadyToggle.addEventListener('change', () => {
       if (runSteadyCanvas) runSteadyCanvas._steadyKey = '';
       drawSeries(runHoverT);
-    });
-    if (runSteadyHide) runSteadyHide.addEventListener('click', () => {
-      if (runSteadyToggle && runSteadyToggle.checked) {
-        runSteadyToggle.checked = false;
-        runSteadyToggle.dispatchEvent(new Event('change'));
-      }
     });
     if (runSteadyTab) runSteadyTab.addEventListener('click', () => {
       if (!runSteadyToggle) return;
@@ -8589,7 +8582,7 @@ async function renderCompare(app, query) {
       '<div class="cmp-chart-row">' +
         '<button type="button" class="steady-tray-tab hidden-section" id="cmpSteadyTab" aria-expanded="true" aria-controls="cmpSteadyPanel" title="Show or hide steady-state box plots"><span class="steady-tray-arrow" id="cmpSteadyTabArrow">◀</span><span class="steady-tray-label">Steady State</span></button>' +
         '<aside class="steady-panel cmp-steady-panel hidden-section" id="cmpSteadyPanel" aria-label="Absolute steady-state concentration box plots">' +
-          '<div class="steady-head"><span class="steady-title" id="cmpSteadyTitle">Steady State</span><button type="button" class="small" id="cmpSteadyHide" title="Hide steady-state box plots">Hide</button></div>' +
+          '<div class="steady-head"><span class="steady-title" id="cmpSteadyTitle">Steady State</span></div>' +
           '<canvas id="cmpSteadyChart" class="steady-chart" width="220" height="440" role="img" aria-label="Absolute steady-state box plots"></canvas>' +
           '<div class="chart-note" id="cmpSteadyNote"></div>' +
         '</aside>' +
@@ -8624,7 +8617,9 @@ async function renderCompare(app, query) {
         '<div id="cmpCCNote" class="chart-note"></div>' +
       '</div>' +
     '</section>' +
-    '<section class="card" id="cmpLineageCard"><h2>Lineage tree</h2>' +
+    '<details class="card result-tray" id="cmpLineageCard" open>' +
+      '<summary class="result-tray-summary"><h2>Lineage tree</h2><span id="cmpLineageReason" class="result-tray-reason hidden-section"></span></summary>' +
+      '<div class="result-tray-body" id="cmpLineageBody">' +
       '<div class="toolbar"><label class="field"><span class="lbl">Run</span><select id="cmpLineageRun"><option value="">No runs plotted</option></select></label>' +
       '<label class="field"><span class="lbl">Founder lineage</span><select id="cmpLineageFounder"><option value="all">All founders</option></select></label>' +
       '<label class="field lineno-height-field" title="Plot height in pixels (or drag the handle in the bottom-right corner of the tree)"><span class="lbl">Tree height (px)</span><input type="number" id="cmpLineageHeight" min="200" max="1600" step="20" value="460"></label>' +
@@ -8638,7 +8633,7 @@ async function renderCompare(app, query) {
       '<div class="lineage-resize-wrap"><canvas id="cmpLineageChart" class="main-chart lineage-chart" width="1100" height="460"></canvas>' +
         '<div id="cmpLineageResizeHandle" class="lineage-resize-handle" role="separator" aria-label="Drag to resize lineage tree height" title="Drag to resize height (double-click resets)"></div></div>' +
       '<div id="cmpLineageLegend" class="gradient-legend"><div class="gradient-bar"></div><div class="gradient-labels"><span id="cmpLineageGenMin">generation min</span><span id="cmpLineageGenMax">generation max</span></div></div>' +
-    '</section>';
+      '</div></details>';
 
   const cmpJumpCCBtn = $('#cmpJumpCC');
   if (cmpJumpCCBtn) cmpJumpCCBtn.addEventListener('click', () => {
@@ -8660,7 +8655,6 @@ async function renderCompare(app, query) {
   const cmpSteadyPanel = $('#cmpSteadyPanel');
   const cmpSteadyCanvas = $('#cmpSteadyChart');
   const cmpSteadyNote = $('#cmpSteadyNote');
-  const cmpSteadyHide = $('#cmpSteadyHide');
   const logEl = $('#cmpLog');
   const normEl = $('#cmpNorm');
   const cmpTreatLineEl = $('#cmpTreatLine');
@@ -8707,6 +8701,41 @@ async function renderCompare(app, query) {
     }
   });
   let cmpLineageLoadedSlug = null;
+  function compareRunLineageCapability(s) {
+    const meta = s && resultsBySlug.get(String(s.slug));
+    if (!meta) return { cc: true, apop: true, known: false };
+    const cc = (meta.has_cellcycle === undefined || meta.has_cellcycle === null) ? true : !!meta.has_cellcycle;
+    const apop = (meta.has_apoptosis === undefined || meta.has_apoptosis === null) ? true : !!meta.has_apoptosis;
+    return { cc, apop, known: true };
+  }
+  function compareLineageEligibility() {
+    const eligible = [];
+    let allNoCC = true, allNoApop = true;
+    (seriesRaw || []).forEach(s => {
+      const cap = compareRunLineageCapability(s);
+      if (cap.known) {
+        if (cap.cc) allNoCC = false;
+        if (cap.apop) allNoApop = false;
+      } else {
+        allNoCC = false; allNoApop = false;
+      }
+      if (cap.cc && cap.apop) eligible.push(s);
+    });
+    let reason = '';
+    if (seriesRaw.length && !eligible.length) {
+      const multi = seriesRaw.length > 1;
+      if (allNoCC && allNoApop) {
+        reason = 'Not available — ' + (multi ? 'these models have' : 'this model has') + ' no cell cycle or apoptosis module.';
+      } else if (allNoCC) {
+        reason = 'Not available — ' + (multi ? 'these models do not include' : 'this model has no') + ' cell cycle module (lineage tree requires both cell cycle and apoptosis).';
+      } else if (allNoApop) {
+        reason = 'Not available — ' + (multi ? 'these models do not include' : 'this model has no') + ' apoptosis module (lineage tree requires both cell cycle and apoptosis).';
+      } else {
+        reason = 'Not available — lineage tree requires models that include both cell cycle and apoptosis modules.';
+      }
+    }
+    return { eligible, reason };
+  }
   function syncCompareLineage() {
     if (!cmpLineageRunSel) return;
     const prev = cmpLineageRunSel.value;
@@ -8714,11 +8743,24 @@ async function renderCompare(app, query) {
       cmpLineageRunSel.innerHTML = '<option value="">No runs plotted</option>';
       cmpLineageRunSel.value = '';
       if (cmpLineageLoadedSlug !== '') { cmpLineageLoadedSlug = ''; cmpLineageUI.load(''); }
+      setResultTrayUnavailable('#cmpLineageCard', '#cmpLineageBody', '#cmpLineageReason',
+        'Select at least one run to load its lineage tree.');
       return;
     }
-    cmpLineageRunSel.innerHTML = seriesRaw.map(s =>
+    const elig = compareLineageEligibility();
+    const runs = elig.eligible;
+    if (!runs.length) {
+      cmpLineageRunSel.innerHTML = '<option value="">No eligible runs</option>';
+      cmpLineageRunSel.value = '';
+      if (cmpLineageLoadedSlug !== '') { cmpLineageLoadedSlug = ''; cmpLineageUI.load(''); }
+      setResultTrayUnavailable('#cmpLineageCard', '#cmpLineageBody', '#cmpLineageReason',
+        elig.reason || 'Not available — lineage tree requires models that include both cell cycle and apoptosis modules.');
+      return;
+    }
+    setResultTrayAvailable('#cmpLineageCard', '#cmpLineageBody', '#cmpLineageReason');
+    cmpLineageRunSel.innerHTML = runs.map(s =>
       '<option value="' + esc(s.slug) + '">' + esc((s.label || s.condition || s.title || s.slug) + ' — ' + s.slug) + '</option>').join('');
-    if (seriesRaw.some(s => s.slug === prev)) cmpLineageRunSel.value = prev;
+    if (runs.some(s => s.slug === prev)) cmpLineageRunSel.value = prev;
     if (cmpLineageRunSel.value !== cmpLineageLoadedSlug) {
       cmpLineageLoadedSlug = cmpLineageRunSel.value;
       cmpLineageUI.load(cmpLineageLoadedSlug);
@@ -8752,9 +8794,11 @@ async function renderCompare(app, query) {
   async function ensureCompareLineages() {
     if (!genShowSel || genShowSel.value === 'off') return;
     if (!seriesRaw.length) return;
+    const eligible = compareLineageEligibility().eligible;
+    if (!eligible.length) return;
     const seq = ++genLoadSeq;
     let maxG = 0;
-    await Promise.all(seriesRaw.map(async s => {
+    await Promise.all(eligible.map(async s => {
       if (compareLineageBySlug.has(s.slug)) {
         const d0 = compareLineageBySlug.get(s.slug);
         if (d0) maxG = Math.max(maxG, d0.max_gen || 0);
@@ -9370,12 +9414,6 @@ async function renderCompare(app, query) {
   if (cmpSteadyToggle) cmpSteadyToggle.addEventListener('change', () => {
     if (cmpSteadyCanvas) cmpSteadyCanvas._steadyKey = '';
     drawCompare(null);
-  });
-  if (cmpSteadyHide) cmpSteadyHide.addEventListener('click', () => {
-    if (cmpSteadyToggle && cmpSteadyToggle.checked) {
-      cmpSteadyToggle.checked = false;
-      cmpSteadyToggle.dispatchEvent(new Event('change'));
-    }
   });
   if (cmpSteadyTab) cmpSteadyTab.addEventListener('click', () => {
     if (!cmpSteadyToggle) return;
