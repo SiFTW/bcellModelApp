@@ -718,15 +718,17 @@
     const hit = all.find(n => groups[n] !== 'count' && n.startsWith('avg_')) || all.find(n => groups[n] !== 'count') || all[0] || '';
     return hit;
   }
-  function drawKM(canvas, strata) {
+  function drawKM(canvas, strata, opts) {
     if (!canvas) return;
-    const W = 980, H = 390;
+    opts = opts || {};
+    const W = Number(opts.width) || 980, H = Number(opts.height) || 390;
+    const compact = !!opts.compact;
     canvas.width = W; canvas.height = H;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.clearRect(0, 0, W, H);
     ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
-    const padL = 66, padR = 24, padT = 26, padB = 52;
+    const padL = compact ? 58 : 66, padR = compact ? 16 : 24, padT = compact ? 22 : 26, padB = compact ? 44 : 52;
     const plotW = W - padL - padR, plotH = H - padT - padB;
     let maxT = 0;
     (strata || []).forEach(s => { if (s.km && s.km.max_time) maxT = Math.max(maxT, Number(s.km.max_time)); });
@@ -785,11 +787,11 @@
     });
     // legend
     let lx = padL + 8, ly = padT + 6;
-    ctx.font = '12px sans-serif'; ctx.textAlign = 'left';
+    ctx.font = (compact ? '11px sans-serif' : '12px sans-serif'); ctx.textAlign = 'left';
     (strata || []).forEach(s => {
       const text = (s.label || '') + ' (n=' + (s.n || 0) + ', events=' + (s.events || 0) + (s.median_survival != null ? ', median ' + fmt(s.median_survival, 1) + ' mo' : ', median NR') + ')';
       const tw = ctx.measureText(text).width + 22;
-      if (lx + tw > W - padR) { lx = padL + 8; ly += 19; }
+      if (lx + tw > W - padR) { lx = padL + 8; ly += (compact ? 17 : 19); }
       ctx.fillStyle = s.color || '#24507a';
       ctx.fillRect(lx, ly - 8, 14, 3);
       ctx.fillStyle = '#334155';
@@ -992,6 +994,13 @@
       regFilter: 'all',
       regSearch: '',
       multivariate: null,
+      additionalOpen: false,
+      additionalRuns: null,
+      additionalSelected: new Set(),
+      additionalResults: null,
+      additionalLoaded: false,
+      additionalBusy: false,
+      conditionSignatures: {},
       busy: false
     };
     document.title = (meta.title || slug) + ' — Cohort result';
@@ -1068,7 +1077,20 @@
       '<div id="cohortStratNote" class="chart-note"></div>' +
       '<div class="cohort-km-wrap"><canvas id="cohortKmCanvas" width="980" height="390" role="img" aria-label="Kaplan-Meier survival plot"></canvas></div>' +
       '<div id="cohortStrataTable" class="table-wrap"></div>' +
-      '<div id="cohortLogrankStats" class="cohort-stats"></div></section>';
+      '<div id="cohortLogrankStats" class="cohort-stats"></div>' +
+      '<div class="cohort-additional-tools">' +
+        '<button type="button" id="cohortAdditionalToggle">Check of stratification in additional cohorts</button>' +
+        '<div id="cohortAdditionalPanel" class="cohort-additional-panel hidden-section">' +
+          '<div class="cohort-additional-head">' +
+            '<div><h3>Check stratification in additional cohorts</h3>' +
+            '<p class="muted" style="font-size:12.5px;margin:2px 0 0">Select one or more existing cohort runs. The current survival metric and strata rules are applied to each selected cohort; average/median thresholds are recalculated within that cohort, while custom thresholds stay fixed. A warning is shown when a cohort was run with a different condition or setup.</p></div>' +
+            '<div class="btn-row" style="margin:0"><button type="button" id="cohortAdditionalRefresh">Refresh runs</button><button type="button" id="cohortAdditionalRun" class="primary">Compare selected cohorts</button></div>' +
+          '</div>' +
+          '<div id="cohortAdditionalStatus" class="status-box" style="display:none"></div>' +
+          '<div id="cohortAdditionalList" class="cohort-additional-list"><p class="muted">Open the selector to load existing cohort runs.</p></div>' +
+          '<div id="cohortAdditionalResults" class="cohort-additional-results"></div>' +
+        '</div>' +
+      '</div></section>';
 
     const regCard = '<section class="card" id="cohortRegressionCard"><h2>Regression analysis — prognostic predictors</h2>' +
       '<p class="muted" style="font-size:12.5px">Univariate Cox proportional-hazards models rank every model-derived metric (average/peak/final/AUC abundance and cell-count features) by its association with the selected survival endpoint. HR is per 1 SD increase in the predictor; p-values are Benjamini–Hochberg q-valued for multiple testing. Select predictors to fit a multivariable Cox model.</p>' +
@@ -1168,20 +1190,20 @@
       renderRules();
     });
     function setStatusEl(el, text, kind) { statusEl(el, text, kind); }
+    function strataNoteText(result) {
+      if (!result) return '';
+      if (!result.n_subjects) return 'No completed patients have a valid survival time/status for this metric.';
+      let txt = 'Survival metric: ' + (result.survival_metric_label || result.survival_metric) + ' · ' + result.n_subjects + ' patients with valid survival data' +
+        (result.n_excluded_by_rules ? ' · ' + result.n_excluded_by_rules + ' excluded because a rule metric was missing' : '');
+      const rulesEval = result.rules || [];
+      if (rulesEval.length) txt += ' · ' + rulesEval.map(r => r.label + ' (' + ({'>=':'≥','>':'>','<=':'≤','<':'<'}[r.op] || r.op) + ' ' + fmt(r.threshold) + ')').join('; ');
+      return txt;
+    }
     function renderStrata(result) {
       const strata = result.strata || [];
       drawKM($('#cohortKmCanvas'), strata);
       const note = $('#cohortStratNote');
-      if (note) {
-        if (!result.n_subjects) note.textContent = 'No completed patients have a valid survival time/status for this metric.';
-        else {
-          let txt = 'Survival metric: ' + (result.survival_metric_label || result.survival_metric) + ' · ' + result.n_subjects + ' patients with valid survival data' +
-            (result.n_excluded_by_rules ? ' · ' + result.n_excluded_by_rules + ' excluded because a rule metric was missing' : '');
-          const rulesEval = result.rules || [];
-          if (rulesEval.length) txt += ' · ' + rulesEval.map(r => r.label + ' (' + ({'>=':'≥','>':'>','<=':'≤','<':'<'}[r.op] || r.op) + ' ' + fmt(r.threshold) + ')').join('; ');
-          note.textContent = txt;
-        }
-      }
+      if (note) note.textContent = strataNoteText(result);
       const tableHost = $('#cohortStrataTable');
       tableHost.innerHTML = strata.length ? '<table class="data"><thead><tr><th>Stratum</th><th class="num">n</th><th class="num">Events</th><th class="num">Censored</th><th class="num">Median survival (months)</th><th class="num">RMST (months, up to max follow-up)</th><th class="num">Max follow-up (months)</th></tr></thead><tbody>' +
         strata.map(s => '<tr><td><span class="cohort-swatch" style="background:' + esc(s.color) + '"></span>' + esc(s.label) + '</td><td class="num">' + esc(s.n) + '</td><td class="num">' + esc(s.events) + '</td><td class="num">' + esc(s.censored) + '</td><td class="num">' + (s.median_survival != null ? fmt(s.median_survival, 2) : 'not reached') + '</td><td class="num">' + fmt(s.rmst, 2) + '</td><td class="num">' + fmt(s.max_time, 2) + '</td></tr>').join('') + '</tbody></table>' : '';
@@ -1198,6 +1220,294 @@
         statsEl.innerHTML = '<div class="cohort-stat-box muted">A single stratum is shown — add another rule to compare groups with the log-rank test.</div>';
       } else if (strata.length === 0) statsEl.innerHTML = '';
       else statsEl.innerHTML = '';
+    }
+    function renderAdditionalCandidates(runs) {
+      const host = $('#cohortAdditionalList');
+      if (!host) return;
+      if (!runs.length) {
+        host.innerHTML = '<p class="muted">No other completed cohort results are available.</p>';
+        return;
+      }
+      host.innerHTML = runs.map(r => {
+        const checked = state.additionalSelected.has(String(r.slug)) ? ' checked' : '';
+        const nm = r.title || r.slug;
+        const n = (r.n_patients != null ? r.n_patients : '?');
+        const bits = [
+          r.dataset_name || r.dataset_id || '',
+          r.condition ? ('condition: ' + r.condition) : '',
+          r.treatment ? ('treatment: ' + (String(r.treatment).toLowerCase() === 'none' ? 'none' : r.treatment)) : '',
+          r.duration_h != null ? (fmt(r.duration_h, 1).replace(/\.0$/, '') + ' h') : '',
+          r.model_id || ''
+        ].filter(Boolean).map(esc).join(' · ');
+        return '<label class="cohort-additional-candidate">' +
+          '<input type="checkbox" class="cohort-additional-check" data-slug="' + esc(r.slug) + '"' + checked + '>' +
+          '<span><strong>' + esc(nm) + '</strong>' +
+          '<span class="muted" style="display:block;font-size:12px">' + esc(n) + ' patients · <code>' + esc(r.slug) + '</code>' + (bits ? ' · ' + bits : '') + '</span></span></label>';
+      }).join('');
+    }
+    async function loadAdditionalRuns() {
+      const host = $('#cohortAdditionalList');
+      const refreshBtn = $('#cohortAdditionalRefresh');
+      if (!host) return;
+      if (refreshBtn) refreshBtn.disabled = true;
+      try {
+        host.innerHTML = '<p class="muted">Loading cohort runs…</p>';
+        let all = await fetchJSON('/api/results');
+        all = Array.isArray(all) ? all : [];
+        const runs = all.filter(r => r && r.slug && r.slug !== slug &&
+          (String(r.kind || '').toLowerCase() === 'cohort' || String(r.run_type || '').toLowerCase() === 'cohort'));
+        state.additionalRuns = runs;
+        state.additionalLoaded = true;
+        const present = new Set(runs.map(r => String(r.slug)));
+        Array.from(state.additionalSelected).forEach(s => { if (!present.has(s)) state.additionalSelected.delete(s); });
+        renderAdditionalCandidates(runs);
+        statusEl($('#cohortAdditionalStatus'), '', '');
+      } catch (e) {
+        host.innerHTML = '';
+        statusEl($('#cohortAdditionalStatus'), 'Could not load cohort runs: ' + (e && e.message ? e.message : e), 'error');
+      } finally {
+        if (refreshBtn) refreshBtn.disabled = false;
+      }
+    }
+    function renderAdditionalResults(items) {
+      const host = $('#cohortAdditionalResults');
+      if (!host) return;
+      if (!items || !items.length) { host.innerHTML = ''; return; }
+      host.innerHTML = items.map((item, idx) => {
+        const title = esc(item.title || item.slug || 'Cohort');
+        let html = '<section class="cohort-compare-card" data-slug="' + esc(item.slug || '') + '">' +
+          '<div class="cohort-compare-head"><div><h3>' + title + '</h3>' +
+          '<div class="muted" style="font-size:12px"><code>' + esc(item.slug || '') + '</code>' +
+            (item.dataset_name ? ' · ' + esc(item.dataset_name) : '') +
+            (item.n_patients != null ? ' · ' + esc(item.n_completed != null ? item.n_completed : '?') + ' / ' + esc(item.n_patients) + ' patients completed' : '') +
+          '</div></div>' +
+          '<a href="#/run/' + encodeURIComponent(item.slug || '') + '">Open cohort result</a></div>';
+        if (item.condition_warning && item.condition_differences && item.condition_differences.length) {
+          const labels = item.condition_differences.map(d => d.label || d.field).join(', ');
+          html += '<div class="cohort-condition-warning"><strong>Warning:</strong> this cohort was run with a different condition or setup from the main cohort: ' + esc(labels) + '.</div>';
+        } else if (item.condition_verifiable === false) {
+          html += '<div class="cohort-condition-warning"><strong>Warning:</strong> this cohort’s condition/setup could not be verified against the main cohort.</div>';
+        }
+        if (item.error) {
+          html += '<div class="status-box error">' + esc(item.error) + '</div></section>';
+          return html;
+        }
+        const analysis = item.analysis || {};
+        if (analysis.ok === false) {
+          html += '<div class="status-box error">' + esc(analysis.error || 'Analysis could not be completed.') + '</div></section>';
+          return html;
+        }
+        const strata = analysis.strata || [];
+        html += '<div class="chart-note">' + esc(strataNoteText(analysis)) + '</div>' +
+          '<div class="cohort-compare-km-wrap"><canvas id="cohortAdditionalKm_' + idx + '" width="760" height="310" role="img" aria-label="Kaplan-Meier survival plot for ' + title + '"></canvas></div>';
+        if (analysis.logrank) {
+          const lr = analysis.logrank;
+          html += '<div class="cohort-stats"><div class="cohort-stat-box"><strong>Log-rank test</strong>: χ² = ' + fmt(lr.chi2, 3) +
+            ', df = ' + esc(lr.df) + ', p = <strong>' + fmtP(lr.p) + '</strong> (n = ' + esc(lr.n_subjects) + ', events = ' + esc(lr.n_events) + ')' +
+            (lr.hazard_ratio != null ? ' · HR = ' + fmt(lr.hazard_ratio, 3) + (lr.hr_ci_low != null ? ' (95% CI ' + fmt(lr.hr_ci_low, 3) + '–' + fmt(lr.hr_ci_high, 3) + ', p = ' + fmtP(lr.hr_p) + ')' : '') : '') +
+            '</div></div>';
+        } else if (strata.length === 1) {
+          html += '<div class="cohort-stat-box muted">A single stratum is shown — no log-rank comparison available.</div>';
+        }
+        html += '</section>';
+        return html;
+      }).join('');
+      items.forEach((item, idx) => {
+        const c = $('#cohortAdditionalKm_' + idx);
+        if (c && item.analysis && item.analysis.ok !== false) {
+          drawKM(c, item.analysis.strata || [], { width: 760, height: 310, compact: true });
+        }
+      });
+    }
+    const CONDITION_DIFF_FIELDS = [
+      ['model_id', 'model'],
+      ['curves', 'signalling curves'],
+      ['treatment', 'treatment'],
+      ['mutations', 'condition-level mutations'],
+      ['n_founders', 'founders per patient'],
+      ['duration_h', 'duration'],
+      ['divCV', 'division CV'],
+      ['seed', 'seed'],
+      ['species_storage', 'species storage'],
+      ['screened', 'founder screening']
+    ];
+    function canonicalCurveMap(curves) {
+      const out = {};
+      if (!curves || typeof curves !== 'object') return out;
+      Object.keys(curves).sort().forEach(sig => {
+        const phases = curves[sig];
+        if (!phases || typeof phases !== 'object') return;
+        const item = {};
+        ['SS', 'TC'].forEach(ph => {
+          if (Array.isArray(phases[ph])) {
+            item[ph] = phases[ph].map(p => [Number(p && p[0]), Number(p && p[1])])
+              .filter(x => Number.isFinite(x[0]) && Number.isFinite(x[1]))
+              .map(x => [Math.round(x[0] * 1e9) / 1e9, Math.round(x[1] * 1e12) / 1e12]);
+          }
+        });
+        out[String(sig)] = item;
+      });
+      return out;
+    }
+    function canonicalTreatment(t) {
+      t = (t && typeof t === 'object') ? t : {};
+      const targets = [];
+      (Array.isArray(t.targets) ? t.targets : []).forEach(item => {
+        if (!Array.isArray(item) || item.length < 2) return;
+        const v = Number(item[1]);
+        if (Number.isFinite(v)) targets.push([String(item[0]), Math.round(v * 1e12) / 1e12]);
+      });
+      targets.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : (a[1] - b[1])));
+      const sh = Number(t.start_h);
+      return { name: String(t.name || ''), start_h: Number.isFinite(sh) ? Math.round(sh * 1e9) / 1e9 : 0, targets };
+    }
+    function canonicalMutations(list) {
+      const out = [];
+      (Array.isArray(list) ? list : []).forEach(item => {
+        if (!Array.isArray(item) || item.length < 2) return;
+        const v = Number(item[1]);
+        if (Number.isFinite(v)) out.push([String(item[0]), Math.round(v * 1e12) / 1e12]);
+      });
+      out.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : (a[1] - b[1])));
+      return out;
+    }
+    function conditionSignature(rec, meta) {
+      rec = (rec && typeof rec === 'object') ? rec : {};
+      meta = (meta && typeof meta === 'object') ? meta : {};
+      const num = (v, d) => { const x = Number(v); return Number.isFinite(x) ? Math.round(x * 1e9) / 1e9 : d; };
+      const pick = (a, b) => (a !== undefined && a !== null) ? a : b;
+      const species = Array.isArray(rec.store_species) ? rec.store_species.map(String).sort() : [];
+      return {
+        model_id: String(pick(rec.model_id, meta.model_id) || 'tf7-combined'),
+        curves: canonicalCurveMap(pick(rec.curves, {})),
+        treatment: canonicalTreatment(pick(rec.treatment, { name: meta.treatment || '', start_h: meta.treatment_start_h || 0, targets: [] })),
+        mutations: canonicalMutations(pick(rec.mutations, [])),
+        n_founders: Math.round(num(pick(rec.n_founders, meta.n_founders), 0)),
+        duration_h: num(pick(rec.duration_h, meta.duration_h), 0),
+        divCV: num(pick(rec.divCV, meta.divCV), 0),
+        seed: Math.round(num(pick(rec.seed, meta.seed), 0)),
+        species_storage: {
+          store_all_species: !!pick(rec.store_all_species, meta.store_all_species),
+          store_species: species
+        },
+        screened: !!(pick(rec.screen, meta.screened))
+      };
+    }
+    async function getConditionSignature(targetSlug, meta) {
+      if (state.conditionSignatures[targetSlug]) return state.conditionSignatures[targetSlug];
+      let rec = null;
+      let verified = false;
+      try {
+        rec = await fetchJSON('/api/results/' + encodeURIComponent(targetSlug) + '/recreate');
+        verified = !!rec;
+      } catch (e) {
+        rec = null;
+      }
+      const out = { signature: conditionSignature(rec, meta), verified };
+      state.conditionSignatures[targetSlug] = out;
+      return out;
+    }
+    function conditionDifferences(mainSig, otherSig) {
+      if (!mainSig || !otherSig) return null;
+      const diffs = [];
+      CONDITION_DIFF_FIELDS.forEach(([field, label]) => {
+        if (JSON.stringify(mainSig[field]) !== JSON.stringify(otherSig[field])) diffs.push({ field, label });
+      });
+      return diffs;
+    }
+    async function runAdditionalComparison() {
+      const statusHost = $('#cohortAdditionalStatus');
+      if (state.additionalBusy) return;
+      if (state.busy) {
+        statusEl(statusHost, 'The main analysis is still running; try the comparison again in a moment.', 'info');
+        return;
+      }
+      const rulePayload = buildRulePayload(statusHost);
+      if (!rulePayload) return;
+      const selected = Array.from(state.additionalSelected);
+      if (!selected.length) {
+        statusEl(statusHost, 'Select at least one additional cohort run.', 'error');
+        return;
+      }
+      state.additionalBusy = true;
+      const btn = $('#cohortAdditionalRun');
+      if (btn) btn.disabled = true;
+      try {
+        statusEl(statusHost, 'Comparing stratification in ' + selected.length + ' additional cohort' + (selected.length === 1 ? '' : 's') + '…', 'info');
+        const body = { survival_metric: state.selectedSurvival, rules: rulePayload, include_regression: false };
+        const analysisUrl = s => '/api/results/' + encodeURIComponent(s) + '/cohort/analysis';
+        const mainAnalysis = await fetchJSON(analysisUrl(slug), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+        });
+        if (!mainAnalysis || mainAnalysis.ok === false) {
+          statusEl(statusHost, (mainAnalysis && mainAnalysis.error) || 'Main analysis could not be completed.', 'error');
+          return;
+        }
+        state.analysis = mainAnalysis;
+        renderStrata(mainAnalysis);
+        const mainMeta = state.meta || {};
+        const mainCond = await getConditionSignature(slug, mainMeta);
+        const runBySlug = {};
+        (state.additionalRuns || []).forEach(r => { runBySlug[String(r.slug)] = r; });
+        const items = [];
+        for (let k = 0; k < selected.length; k++) {
+          const addSlug = selected[k];
+          const cand = runBySlug[addSlug] || { slug: addSlug };
+          const item = {
+            slug: addSlug,
+            title: cand.title || addSlug,
+            dataset_id: cand.dataset_id,
+            dataset_name: cand.dataset_name || cand.dataset_id,
+            n_patients: cand.n_patients,
+            n_completed: cand.n_completed,
+            condition: cand.condition,
+            treatment: cand.treatment,
+            model_id: cand.model_id,
+            duration_h: cand.duration_h
+          };
+          const addCond = await getConditionSignature(addSlug, cand);
+          const diffs = conditionDifferences(mainCond.signature, addCond.signature);
+          item.condition_verifiable = !!(mainCond.verified && addCond.verified);
+          item.condition_differences = diffs || [];
+          item.condition_warning = !!(diffs && diffs.length);
+          if (!item.condition_verifiable) item.condition_warning = true;
+          const cms = Array.isArray(cand.clinical_metrics) ? cand.clinical_metrics : [];
+          const avail = cms.map(m => m && m.id).filter(Boolean);
+          if (avail.length && state.selectedSurvival && avail.indexOf(state.selectedSurvival) === -1) {
+            item.error = 'Survival metric ' + state.selectedSurvival + ' is not available in this cohort (available: ' + avail.join(', ') + ').';
+            items.push(item);
+            continue;
+          }
+          try {
+            const analysis = await fetchJSON(analysisUrl(addSlug), {
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+            });
+            if (analysis && analysis.survival_metric && state.selectedSurvival && analysis.survival_metric !== state.selectedSurvival) {
+              item.error = 'Survival metric ' + state.selectedSurvival + ' is not available in this cohort (analysis fell back to ' + analysis.survival_metric + ').';
+            } else if (!analysis || analysis.ok === false) {
+              item.error = (analysis && analysis.error) || 'Analysis could not be completed.';
+            } else {
+              item.analysis = analysis;
+            }
+          } catch (e) {
+            item.error = 'Analysis failed: ' + (e && e.message ? e.message : e);
+          }
+          items.push(item);
+        }
+        state.additionalResults = items;
+        renderAdditionalResults(state.additionalResults);
+        const warnCount = items.filter(x => x.condition_warning).length;
+        const errCount = items.filter(x => x.error || (x.analysis && x.analysis.ok === false)).length;
+        let msg = 'Comparison complete for ' + items.length + ' cohort' + (items.length === 1 ? '' : 's') + '.';
+        if (warnCount) msg += ' ' + warnCount + ' cohort' + (warnCount === 1 ? '' : 's') + ' differ in condition/setup (see warnings below).';
+        if (errCount) msg += ' ' + errCount + ' cohort' + (errCount === 1 ? '' : 's') + ' could not be analysed.';
+        statusEl(statusHost, msg, (warnCount || errCount) ? 'info' : 'success');
+      } catch (e) {
+        statusEl(statusHost, 'Comparison failed: ' + (e && e.message ? e.message : e), 'error');
+      } finally {
+        state.additionalBusy = false;
+        if (btn) btn.disabled = false;
+      }
     }
     function renderFigurePanel(panelId) {
       if (!figurePresets) return;
@@ -1241,25 +1551,22 @@
       if (note) note.textContent = panel.note ? ('Note: ' + panel.note) : '';
     }
 
-    async function runAnalysis(opts2) {
-      opts2 = opts2 || {};
-      const statusStrat = $('#cohortStratStatus'), statusReg = $('#cohortRegStatus');
-      const includeReg = !!opts2.include_regression;
+    function buildRulePayload(statusHost) {
       const rulePayload = [];
       for (let i = 0; i < state.rules.length; i++) {
         const r = state.rules[i];
         const sp = resolveSpeciesChoice(r.species, speciesCatalog);
         if (!sp) {
-          statusEl(statusStrat, 'Rule ' + (i + 1) + ': choose a species from the autocomplete list.', 'error');
-          return;
+          statusEl(statusHost, 'Rule ' + (i + 1) + ': choose a species from the autocomplete list.', 'error');
+          return null;
         }
         r.species = sp;
         const spInput = $('#cohortRulesHost .cohort-rule-species[data-i="' + i + '"]');
         if (spInput && spInput.value !== sp) spInput.value = sp;
         const basis = r.basis === 'time' ? 'time' : 'peak';
         if (basis === 'time' && !speciesApiAvailable) {
-          statusEl(statusStrat, 'Specific-time stratification requires the updated server (central app restart pending). Choose Peak for now.', 'error');
-          return;
+          statusEl(statusHost, 'Specific-time stratification requires the updated server (central app restart pending). Choose Peak for now.', 'error');
+          return null;
         }
         const rr = speciesApiAvailable
           ? { species: sp, basis: basis, mode: r.mode, op: r.op }
@@ -1267,21 +1574,29 @@
         if (basis === 'time') {
           const th = Number(r.time_h);
           if (r.time_h === '' || r.time_h === null || !Number.isFinite(th) || th < 0) {
-            statusEl(statusStrat, 'Rule ' + (i + 1) + ': enter a non-negative specific time in hours.', 'error');
-            return;
+            statusEl(statusHost, 'Rule ' + (i + 1) + ': enter a non-negative specific time in hours.', 'error');
+            return null;
           }
           rr.time_h = th;
         }
         if (r.mode === 'custom') {
           const tv = Number(r.threshold);
           if (r.threshold === '' || r.threshold === null || !Number.isFinite(tv)) {
-            statusEl(statusStrat, 'Rule ' + (i + 1) + ': enter a numeric threshold for the custom split.', 'error');
-            return;
+            statusEl(statusHost, 'Rule ' + (i + 1) + ': enter a numeric threshold for the custom split.', 'error');
+            return null;
           }
           rr.threshold = tv;
         }
         rulePayload.push(rr);
       }
+      return rulePayload;
+    }
+    async function runAnalysis(opts2) {
+      opts2 = opts2 || {};
+      const statusStrat = $('#cohortStratStatus'), statusReg = $('#cohortRegStatus');
+      const includeReg = !!opts2.include_regression;
+      const rulePayload = buildRulePayload(statusStrat);
+      if (!rulePayload) return;
       if (state.busy) return;
       state.busy = true;
       const body = {
@@ -1318,7 +1633,15 @@
           if (result.multivariate && result.multivariate.error) statusEl(statusReg, 'Multivariable Cox: ' + result.multivariate.error, 'error');
           else statusEl(statusReg, 'Multivariable Cox model fitted with ' + (opts2.multivariate_metrics.length) + ' predictors.', 'success');
         }
-        if (!includeReg && !opts2.multivariate_metrics) statusEl(statusStrat, '', '');
+        if (!includeReg && !opts2.multivariate_metrics) {
+          statusEl(statusStrat, '', '');
+          if (state.additionalResults) {
+            state.additionalResults = null;
+            const addHost = $('#cohortAdditionalResults');
+            if (addHost) addHost.innerHTML = '';
+            if (state.additionalOpen) statusEl($('#cohortAdditionalStatus'), 'Main stratification rules changed — click “Compare selected cohorts” to refresh the additional cohort plots.', 'info');
+          }
+        }
       } catch (e) {
         if (opts2.multivariate_metrics) statusEl(statusReg, 'Regression failed: ' + (e && e.message ? e.message : e), 'error');
         else if (includeReg) statusEl(statusReg, 'Regression failed: ' + (e && e.message ? e.message : e), 'error');
@@ -1478,6 +1801,31 @@
         if (!btn) return;
         renderFigurePanel(btn.getAttribute('data-panel-id'));
       });
+    }
+    if ($('#cohortAdditionalToggle')) {
+      $('#cohortAdditionalToggle').addEventListener('click', async () => {
+        const panel = $('#cohortAdditionalPanel');
+        if (!panel) return;
+        panel.classList.toggle('hidden-section');
+        state.additionalOpen = !panel.classList.contains('hidden-section');
+        if (state.additionalOpen && !state.additionalLoaded) await loadAdditionalRuns();
+      });
+    }
+    if ($('#cohortAdditionalRefresh')) {
+      $('#cohortAdditionalRefresh').addEventListener('click', () => loadAdditionalRuns());
+    }
+    if ($('#cohortAdditionalList')) {
+      $('#cohortAdditionalList').addEventListener('change', e => {
+        const cb = e.target.closest('.cohort-additional-check');
+        if (!cb) return;
+        const s = cb.getAttribute('data-slug');
+        if (!s) return;
+        if (cb.checked) state.additionalSelected.add(s);
+        else state.additionalSelected.delete(s);
+      });
+    }
+    if ($('#cohortAdditionalRun')) {
+      $('#cohortAdditionalRun').addEventListener('click', () => runAdditionalComparison());
     }
     renderRules();
     renderPatients('');

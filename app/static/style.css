@@ -1031,6 +1031,23 @@ pre.log-view { max-height: 460px; }
 .cohort-strat-controls { align-items: end; }
 .cohort-series-controls { align-items: end; }
 .cohort-series-controls .grow { flex: 1 1 340px; max-width: 620px; }
+.cohort-additional-tools { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.cohort-additional-panel { margin-top: 10px; }
+.cohort-additional-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.cohort-additional-head h3 { margin: 0; }
+.cohort-additional-list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow: auto; margin-top: 10px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+.cohort-additional-candidate { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border: 1px solid transparent; border-radius: var(--radius-sm); background: var(--surface); cursor: pointer; }
+.cohort-additional-candidate:hover { border-color: #c9d8ea; background: #f8fbff; }
+.cohort-additional-candidate input { margin-top: 3px; flex: 0 0 auto; }
+.cohort-additional-candidate > span { min-width: 0; }
+.cohort-additional-candidate code { overflow-wrap: anywhere; }
+.cohort-additional-results { display: flex; flex-direction: column; gap: 14px; margin-top: 12px; }
+.cohort-compare-card { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; background: var(--surface); }
+.cohort-compare-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.cohort-compare-head h3 { margin: 0; font-size: 15px; }
+.cohort-compare-km-wrap { background: #fff; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 4px; margin: 6px 0 4px; overflow-x: auto; }
+.cohort-compare-km-wrap canvas { display: block; width: 100%; max-width: 760px; height: auto; margin: 0 auto; }
+.cohort-condition-warning { margin: 7px 0 6px; padding: 7px 10px; border: 1px solid #ecd28a; border-left: 4px solid var(--warning); border-radius: var(--radius-sm); background: var(--warning-bg); color: var(--warning); font-size: 12.5px; line-height: 1.35; }
 .cohort-km-wrap { background: #fff; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px; margin: 8px 0 10px; overflow-x: auto; }
 .cohort-km-wrap canvas { display: block; width: 100%; max-width: 100%; height: auto; }
 .cohort-stats { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
