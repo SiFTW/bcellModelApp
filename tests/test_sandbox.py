@@ -210,6 +210,7 @@ class SpawnerTests(unittest.TestCase):
         cfg.max_timeout_s = 600
         cfg.max_mem_mb = 2048
         cfg.total_cpus = 4.0
+        cfg.cpu_reserve = 1.0
         cfg.total_mem_mb = 2048
         cfg.max_work_mb = 1024
         cfg.max_output_mb = 16
@@ -272,18 +273,20 @@ class SpawnerTests(unittest.TestCase):
             self.assertEqual(h["server_name"], "test-worker")
             self.assertEqual(h["max_jobs"], 2)
             self.assertEqual(h["available_slots"], 2)
-            self.assertEqual(h["max_cpus"], 4.0)
+            self.assertEqual(h["max_cpus"], 3.0)
+            self.assertEqual(h["host_cpus"], 4.0)
+            self.assertEqual(h["host_reserved_cpus"], 1.0)
             self.assertEqual(h["max_mem_mb"], 2048)
             self.assertEqual(h["image_revision"], "testrev")
             files = common.build_input_archive({"bulk_config.json": b"{}"})
             b64 = base64.b64encode(files).decode()
             jid = mgr.submit({"kind": "bulk", "files_tar_b64": b64,
-                              "mem_limit_mb": 1024, "cpus": 2, "work_mb": 256})
+                              "mem_limit_mb": 1024, "cpus": 3, "work_mb": 256})
             h2 = mgr.health()
             self.assertEqual(h2["active_jobs"], 1)
             self.assertEqual(h2["available_slots"], 1)
-            self.assertEqual(h2["reserved_cpus"], 2.0)
-            self.assertEqual(h2["available_cpus"], 2.0)
+            self.assertEqual(h2["reserved_cpus"], 3.0)
+            self.assertEqual(h2["available_cpus"], 0.0)
             self.assertEqual(h2["reserved_mem_mb"], 1024)
             self.assertEqual(h2["available_mem_mb"], 1024)
             with self.assertRaises(RuntimeError) as ctx:
@@ -291,6 +294,29 @@ class SpawnerTests(unittest.TestCase):
                             "mem_limit_mb": 1024, "cpus": 4, "work_mb": 256})
             self.assertIn("sandbox capacity reached", str(ctx.exception))
             self.assertTrue(jid)
+        finally:
+            mgr.shutdown()
+
+    def test_cpu_reserve_and_underpowered_request_clamped(self):
+        mgr, fake, cfg = self._manager()
+        try:
+            files = common.build_input_archive({"bulk_config.json": b"{}"})
+            jid = mgr.submit({
+                "kind": "bulk", "files_tar_b64": base64.b64encode(files).decode(),
+                "env": {"JULIA_NUM_THREADS": "16"},
+                "mem_limit_mb": 512, "cpus": 16, "work_mb": 256,
+            })
+            job = mgr.jobs[jid]
+            self.assertEqual(job["requested_cpus"], 16.0)
+            self.assertEqual(job["cpus"], 3.0)
+            job_created = [c for c in fake.created if c[1].get("Cmd") == ["/opt/bcell/bin/run-job"]]
+            body = job_created[0][1]
+            self.assertEqual(body["HostConfig"]["NanoCpus"], 3_000_000_000)
+            self.assertIn("JULIA_NUM_THREADS=3", body["Env"])
+            h = mgr.health()
+            self.assertEqual(h["max_cpus"], 3.0)
+            self.assertEqual(h["available_cpus"], 0.0)
+            self.assertEqual(h["reserved_cpus"], 3.0)
         finally:
             mgr.shutdown()
 
@@ -790,6 +816,18 @@ class PoolTests(unittest.TestCase):
         self.assertTrue(p2._pool._circuits[a2.name]["failures"] > 0)
         b2.finish(p2.sandbox_id)
         self.assertEqual(p2.poll(), 0)
+
+    def test_underpowered_worker_runs_with_available_cpus(self):
+        small = FakeWorker("small", cpus=4.0, mem=8192, max_jobs=2)
+        small.reserved_cpus = 1.0  # only 3 CPUs free right now
+        pool = self._pool(small)
+        p = SandboxProcess(pool, "bulk", {"bulk_config.json": b"{}"}, {}, _LogSink(),
+                           timeout_s=60, cpus=16, mem_limit_mb=512)
+        self.assertEqual(p.worker, "small")
+        self.assertEqual(p.cpus, 3.0)
+        self.assertEqual(small.submitted[0][1]["cpus"], 3.0)
+        small.finish(p.sandbox_id)
+        self.assertEqual(p.poll(), 0)
 
     def test_midrun_worker_loss_retries_on_another_worker(self):
         a = FakeWorker("a")

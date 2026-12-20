@@ -235,6 +235,8 @@ class SandboxPool:
 
     def _select_worker(self, cpus, mem_limit_mb, exclude):
         health, errors = self._probe_workers(exclude)
+        requested_cpus = float(cpus)
+        min_alloc = min(requested_cpus, 1.0)
         with self._lock:
             candidates = []
             for idx, w in enumerate(self.workers):
@@ -251,12 +253,15 @@ class SandboxPool:
                     continue
                 if "available_cpus" in h:
                     avail_cpus = float(h.get("available_cpus", 0) or 0) - p["cpus"]
-                    if avail_cpus + 1e-9 < float(cpus):
-                        continue
                 elif "reserved_cpus" in h and "max_cpus" in h:
                     avail_cpus = float(h["max_cpus"]) - float(h["reserved_cpus"]) - p["cpus"]
-                    if avail_cpus + 1e-9 < float(cpus):
-                        continue
+                else:
+                    avail_cpus = requested_cpus
+                if avail_cpus + 1e-9 < min_alloc:
+                    continue
+                alloc_cpus = min(requested_cpus, max(0.0, avail_cpus))
+                if alloc_cpus + 1e-9 < 0.25:
+                    continue
                 if "available_mem_mb" in h:
                     avail_mem = int(h.get("available_mem_mb", 0) or 0) - p["mem"]
                     if avail_mem < int(mem_limit_mb):
@@ -267,17 +272,17 @@ class SandboxPool:
                         continue
                 # Least-loaded fraction first; ties prefer earlier/primary workers.
                 score = (active_jobs / float(max_jobs), active_jobs, idx)
-                candidates.append((score, w))
+                candidates.append((score, w, alloc_cpus))
             if not candidates:
                 detail = "; ".join("%s: %s" % (n, e) for n, e in errors.items())
                 raise SandboxUnavailableError("no healthy sandbox worker with capacity" + ((" (" + detail + ")") if detail else ""))
             candidates.sort(key=lambda x: x[0])
-            chosen = candidates[0][1]
+            _score, chosen, alloc_cpus = candidates[0]
             p = self._pending[chosen["name"]]
             p["jobs"] += 1
-            p["cpus"] += float(cpus)
+            p["cpus"] += float(alloc_cpus)
             p["mem"] += int(mem_limit_mb)
-            return chosen
+            return chosen, float(alloc_cpus)
 
     def _release_pending(self, name, cpus, mem_limit_mb):
         with self._lock:
@@ -291,7 +296,7 @@ class SandboxPool:
                        cpus=2, pids_limit=256, work_mb=4096, output_limit_mb=512,
                        exclude_workers=None):
         archive = common.build_input_archive(files)
-        payload = build_job_payload(
+        base_payload = build_job_payload(
             kind, archive, env=env, timeout_s=timeout_s, mem_limit_mb=mem_limit_mb,
             cpus=cpus, pids_limit=pids_limit, work_mb=work_mb,
             output_limit_mb=output_limit_mb, default_timeout_s=self.default_timeout_s,
@@ -301,7 +306,7 @@ class SandboxPool:
         fatal = True
         for _ in range(len(self.workers)):
             try:
-                w = self._select_worker(cpus, mem_limit_mb, attempted)
+                w, alloc_cpus = self._select_worker(cpus, mem_limit_mb, attempted)
             except SandboxUnavailableError as e:
                 errors.append(str(e))
                 fatal = False
@@ -311,10 +316,12 @@ class SandboxPool:
                 break
             name = w["name"]
             client = self.clients[name]
+            payload = dict(base_payload)
+            payload["cpus"] = alloc_cpus
             try:
                 jid = client.submit_payload(payload)
             except Exception as e:  # noqa: BLE001
-                self._release_pending(name, cpus, mem_limit_mb)
+                self._release_pending(name, alloc_cpus, mem_limit_mb)
                 self.mark_worker_failed(name, str(e))
                 attempted.add(name)
                 errors.append("%s: %s" % (name, e))
@@ -322,8 +329,9 @@ class SandboxPool:
                 if code not in (400, 401, 403):
                     fatal = False
                 continue
-            self._release_pending(name, cpus, mem_limit_mb)
-            return {"client": client, "id": jid, "worker": name}
+            self._release_pending(name, alloc_cpus, mem_limit_mb)
+            return {"client": client, "id": jid, "worker": name,
+                    "cpus": alloc_cpus, "requested_cpus": float(cpus)}
         msg = "no sandbox worker could start job" + ((": " + "; ".join(errors)) if errors else "")
         if fatal and errors:
             raise SandboxError(msg)
@@ -350,6 +358,8 @@ class SandboxProcess:
         self.error = None
         self.pid = 0
         self.rss_gb = None
+        self.cpus = float(cpus)
+        self.requested_cpus = float(cpus)
         self._started_at = time.time()
         self._last_ok = time.time()
         self._consecutive_errors = 0
@@ -383,6 +393,8 @@ class SandboxProcess:
             self.client = routed["client"]
             self.sandbox_id = routed["id"]
             self.worker = routed["worker"]
+            self.cpus = float(routed.get("cpus", cpus))
+            self.requested_cpus = float(routed.get("requested_cpus", cpus))
             self._attempted_workers.add(self.worker)
         else:
             self.client = client
@@ -435,6 +447,7 @@ class SandboxProcess:
         self.client = routed["client"]
         self.sandbox_id = routed["id"]
         self.worker = routed["worker"]
+        self.cpus = float(routed.get("cpus", self._args.get("cpus", self.cpus)))
         self._attempted_workers.add(self.worker)
         self.rss_gb = None
         self._started_at = time.time()
@@ -489,6 +502,8 @@ class SandboxProcess:
                 return self.returncode
             return None
         self._write_log(st.get("log") or "")
+        if isinstance(st.get("cpus"), (int, float)) and st.get("cpus") > 0:
+            self.cpus = float(st["cpus"])
         mem_bytes = st.get("memory_bytes")
         if mem_bytes is not None:
             try:

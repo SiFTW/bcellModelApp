@@ -128,6 +128,7 @@ Environment overrides:
 | `BCELLAPP_SANDBOX_SERVER_NAME` | hostname | optional worker display name reported by `/health` |
 | `BCELLAPP_SANDBOX_SPAWNER_HOST` / `PORT` | `127.0.0.1` / `8788` | spawner bind address/port (keep loopback/private VPN; never publish through the public tunnel) |
 | `BCELLAPP_SANDBOX_TOTAL_CPUS` / `TOTAL_MEM_MB` | host CPUs / 80% host RAM | per-worker aggregate capacity reserved across concurrent jobs and reported by `/health` |
+| `BCELLAPP_SANDBOX_RESERVED_CPUS` | `1` | CPU cores kept free on each worker for the host/OS; usable job capacity is `TOTAL_CPUS - RESERVED_CPUS`. If a job requests more cores than a worker has free, the scheduler and spawner run it on the available usable cores (minimum 1 when possible) and cap `JULIA_NUM_THREADS` to the actual allocation |
 | `BCELLAPP_SANDBOX_RUNTIME` | unset (`runc`) | optional container runtime, e.g. `runsc` for gVisor |
 | `BCELLAPP_SANDBOX_TIMEOUT_S` / `MAX_JOBS` | `14400` / `4` | spawner wall-clock timeout and concurrent-container count cap |
 | `BCELLAPP_SANDBOX_MEM_MB` / `WORK_MB` / `OUTPUT_MB` | `MEM_LIMIT_GB×1024` / `4096` / `512` | per-job memory, monitored `/work` volume and output-archive limits |

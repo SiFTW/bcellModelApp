@@ -100,9 +100,19 @@ class SpawnerConfig:
         self.max_output_mb = _env_int("BCELLAPP_SANDBOX_MAX_OUTPUT_MB", 512, 1, 4096)
         self.total_cpus = float(os.environ.get("BCELLAPP_SANDBOX_TOTAL_CPUS", str(os.cpu_count() or 4)))
         self.total_cpus = max(0.25, self.total_cpus)
+        try:
+            self.cpu_reserve = max(0.0, float(os.environ.get("BCELLAPP_SANDBOX_RESERVED_CPUS", "1")))
+        except (TypeError, ValueError):
+            self.cpu_reserve = 1.0
         self.total_mem_mb = _env_int("BCELLAPP_SANDBOX_TOTAL_MEM_MB", _default_total_mem_mb(), 256, 1048576)
         self.retain_s = _env_int("BCELLAPP_SANDBOX_RETAIN_S", 600, 30, 86400)
         self.cleanup_interval_s = _env_int("BCELLAPP_SANDBOX_CLEANUP_INTERVAL_S", 30, 5, 3600)
+
+    @property
+    def usable_cpus(self):
+        """CPU capacity available to jobs, leaving the configured reserve for the host."""
+        reserve = min(max(0.0, float(self.cpu_reserve or 0.0)), max(0.0, self.total_cpus - 0.25))
+        return max(0.25, self.total_cpus - reserve)
 
 
 class UnixHTTPConnection(http.client.HTTPConnection):
@@ -579,8 +589,8 @@ class JobManager:
         timeout_s = max(1, min(timeout_s, self.config.max_timeout_s))
         mem_mb = int(float(body.get("mem_limit_mb") or 4096))
         mem_mb = max(128, min(mem_mb, self.config.max_mem_mb))
-        cpus = float(body.get("cpus") or 2)
-        cpus = max(0.25, min(cpus, self.config.max_cpus))
+        cpus_req = float(body.get("cpus") or 2)
+        cpus_req = max(0.25, min(cpus_req, self.config.max_cpus))
         pids = int(float(body.get("pids_limit") or 256))
         pids = max(32, min(pids, self.config.max_pids))
         work_mb = int(float(body.get("work_mb") or 2048))
@@ -592,17 +602,21 @@ class JobManager:
         volume_name = "bcell-vol-" + job_id
         with self.lock:
             active_n, used_cpus, used_mem = self._active_resources_locked()
+            usable_cpus = self.config.usable_cpus
+            avail_cpus = max(0.0, usable_cpus - used_cpus)
             if (active_n >= self.config.max_jobs
-                    or used_cpus + cpus > self.config.total_cpus + 1e-9
+                    or avail_cpus < 0.25 - 1e-9
                     or used_mem + mem_mb > self.config.total_mem_mb):
                 raise RuntimeError(
                     "sandbox capacity reached (jobs %d/%d, cpus %.1f/%.1f, mem %d/%d MB)" % (
-                        active_n, self.config.max_jobs, used_cpus + cpus, self.config.total_cpus,
+                        active_n, self.config.max_jobs, used_cpus, usable_cpus,
                         used_mem + mem_mb, self.config.total_mem_mb))
+            cpus = max(0.25, min(cpus_req, avail_cpus))
             job = {
                 "id": job_id, "kind": kind, "status": "queued", "volume_name": volume_name,
                 "created": time.time(), "deadline": time.monotonic() + timeout_s,
                 "timeout_s": timeout_s, "mem_mb": mem_mb, "cpus": cpus,
+                "requested_cpus": cpus_req,
                 "pids": pids, "work_mb": work_mb, "output_mb": output_mb,
                 "log": "", "exit_code": None, "error": None,
                 "memory_bytes": None,
@@ -611,6 +625,17 @@ class JobManager:
                 "finished": None,
             }
             self.jobs[job_id] = job
+        # If fewer cores were allocated than requested, cap Julia threads to the
+        # actual container CPU allocation so jobs on small/busy workers do not
+        # oversubscribe the host.
+        env_for_job = dict(env)
+        try:
+            req_threads = int(float(env_for_job.get("JULIA_NUM_THREADS", "1")))
+        except (TypeError, ValueError):
+            req_threads = 1
+        max_threads = max(1, int(cpus + 1e-9))
+        if req_threads > max_threads:
+            env_for_job["JULIA_NUM_THREADS"] = str(max_threads)
         try:
             self.docker.create_volume(volume_name, {
                 MANAGED_LABEL_KEY: MANAGED_LABEL_VALUE,
@@ -618,7 +643,7 @@ class JobManager:
             })
             self._init_volume(job_id, volume_name)
             name = "bcell-sandbox-" + job_id
-            create = self._build_create_body(job_id, kind, env, timeout_s, mem_mb, cpus, pids, work_mb, volume_name)
+            create = self._build_create_body(job_id, kind, env_for_job, timeout_s, mem_mb, cpus, pids, work_mb, volume_name)
             created = self.docker.request_json(
                 "POST", "/containers/create?" + urllib.parse.urlencode({"name": name}),
                 obj=create, timeout=60)
@@ -783,8 +808,10 @@ class JobManager:
                 "max_jobs": self.config.max_jobs,
                 "available_slots": max(0, self.config.max_jobs - active),
                 "reserved_cpus": round(used_cpus, 2),
-                "max_cpus": round(self.config.total_cpus, 2),
-                "available_cpus": round(max(0.0, self.config.total_cpus - used_cpus), 2),
+                "max_cpus": round(self.config.usable_cpus, 2),
+                "available_cpus": round(max(0.0, self.config.usable_cpus - used_cpus), 2),
+                "host_cpus": round(self.config.total_cpus, 2),
+                "host_reserved_cpus": round(self.config.total_cpus - self.config.usable_cpus, 2),
                 "reserved_mem_mb": used_mem,
                 "max_mem_mb": self.config.total_mem_mb,
                 "available_mem_mb": max(0, self.config.total_mem_mb - used_mem),
@@ -941,9 +968,9 @@ def main():
     srv.config = cfg
     srv.manager = mgr
     sys.stderr.write(
-        "bcell sandbox spawner %s on %s:%d image=%s runtime=%s max_jobs=%d cpus=%.1f mem=%dMB\n"
+        "bcell sandbox spawner %s on %s:%d image=%s runtime=%s max_jobs=%d cpus=%.1f (usable %.1f, reserve %.1f) mem=%dMB\n"
         % (cfg.name, cfg.host, cfg.port, cfg.image, cfg.runtime or "runc", cfg.max_jobs,
-           cfg.total_cpus, cfg.total_mem_mb)
+           cfg.total_cpus, cfg.usable_cpus, cfg.total_cpus - cfg.usable_cpus, cfg.total_mem_mb)
     )
     sys.stderr.flush()
     try:

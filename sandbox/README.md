@@ -54,9 +54,15 @@ Cloudflare Tunnel protected with an Access service token).
 On every worker set:
 `BCELLAPP_SANDBOX_SERVER_NAME`, `BCELLAPP_SANDBOX_IMAGE` (same tag/digest),
 `BCELLAPP_SANDBOX_TOKEN` (per-host secret if desired),
-`BCELLAPP_SANDBOX_TOTAL_CPUS` / `TOTAL_MEM_MB` (host capacity budget) and
-`BCELLAPP_SANDBOX_MAX_JOBS`. `/health` reports active jobs, available slots,
-reserved/available CPU and memory, image ID/revision and runtime.
+`BCELLAPP_SANDBOX_TOTAL_CPUS` / `TOTAL_MEM_MB` (host capacity budget),
+`BCELLAPP_SANDBOX_RESERVED_CPUS` (CPU cores kept free for the host/OS,
+default `1`) and `BCELLAPP_SANDBOX_MAX_JOBS`. `/health` reports active jobs,
+available slots, usable/reserved/available CPU (plus host CPU/reserve),
+memory, image ID/revision and runtime. If a job asks for more cores than a
+worker has free, the scheduler prefers the least-loaded eligible worker and
+assigns the usable free cores there (at least 1 when possible) instead of
+skipping it; the container CPU limit and `JULIA_NUM_THREADS` are capped to the
+actual allocation.
 
 On the central app configure the worker list plus concurrent dispatcher
 threads, e.g.:
@@ -134,6 +140,7 @@ BCELLAPP_SANDBOX_IMAGE=bcell-julia-worker:1.13.5
 # BCELLAPP_SANDBOX_RUNTIME=runsc
 # BCELLAPP_SANDBOX_TIMEOUT_S=14400
 # BCELLAPP_SANDBOX_MAX_JOBS=4
+# BCELLAPP_SANDBOX_RESERVED_CPUS=1
 ```
 
 Install/start the local spawner unit:
