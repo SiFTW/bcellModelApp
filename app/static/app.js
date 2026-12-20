@@ -5526,6 +5526,7 @@ async function renderHome(app, query) {
       const data = await fetchJSON('/api/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       const id = data && (data.id !== undefined ? data.id : data.job_id);
       if (id === undefined || id === null || id === '') throw new Error('Server accepted the job but returned no id: ' + JSON.stringify(data));
+      if (data && data.cancel_token) saveJobCancelToken(id, data.cancel_token);
       location.hash = '#/job/' + enc(id);
     } catch (err) {
       btn.disabled = false;
@@ -9998,12 +9999,51 @@ async function renderModel(app) {
 }
 
 /* ---------- 6. Jobs ---------- */
+const JOB_CANCEL_TOKENS_KEY = 'bcellapp.jobCancelTokens.v1';
+function loadJobCancelTokens() {
+  try {
+    const raw = localStorage.getItem(JOB_CANCEL_TOKENS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+function saveJobCancelToken(id, token) {
+  if (!id || !token) return;
+  const tokens = loadJobCancelTokens();
+  tokens[String(id)] = String(token);
+  const keys = Object.keys(tokens);
+  if (keys.length > 200) keys.slice(0, keys.length - 200).forEach(k => { delete tokens[k]; });
+  try { localStorage.setItem(JOB_CANCEL_TOKENS_KEY, JSON.stringify(tokens)); } catch (e) { /* storage unavailable */ }
+}
+function getJobCancelToken(id) {
+  if (!id) return '';
+  const token = loadJobCancelTokens()[String(id)];
+  return (typeof token === 'string') ? token : '';
+}
+function clearJobCancelToken(id) {
+  if (!id) return;
+  const tokens = loadJobCancelTokens();
+  if (!Object.prototype.hasOwnProperty.call(tokens, String(id))) return;
+  delete tokens[String(id)];
+  try { localStorage.setItem(JOB_CANCEL_TOKENS_KEY, JSON.stringify(tokens)); } catch (e) { /* storage unavailable */ }
+}
 async function cancelJobRequest(id) {
-  return fetchJSON('/api/jobs/' + enc(id) + '/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const token = getJobCancelToken(id);
+  if (!token) throw new Error('Only the browser that submitted this job can cancel it (no cancel token is stored here).');
+  const out = await fetchJSON('/api/jobs/' + enc(id) + '/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Cancel-Token': token },
+    body: '{}'
+  });
+  clearJobCancelToken(id);
+  return out;
 }
 async function renderJobs(app) {
   app.innerHTML =
-    '<div class="page-head"><h1>Jobs</h1><p class="subtitle">Submitted simulation jobs. Open a job to watch its log and progress.</p></div>' +
+    '<div class="page-head"><h1>Jobs</h1><p class="subtitle">Submitted simulation jobs. Open a job to watch its log and progress. Cancel is available only in the browser that submitted the job.</p></div>' +
     '<section class="card"><div class="btn-row" style="margin-top:0"><button type="button" id="refreshJobs" class="primary">Refresh</button></div>' +
     '<div id="jobsStatus" class="status-box" style="display:none"></div>' +
     '<div id="jobsTableWrap" class="table-wrap"><p class="muted">Loading jobs…</p></div></section>';
@@ -10034,7 +10074,7 @@ async function renderJobs(app) {
           return '<tr><td><a href="#/job/' + enc(j.id) + '">' + esc(j.id) + '</a></td>' +
           '<td>' + (j.name ? '<a href="#/job/' + enc(j.id) + '">' + esc(j.name) + '</a>' : '—') + '</td>' +
           '<td>' + (j.mode ? '<span class="badge ' + esc(j.mode) + '">' + esc(j.mode) + '</span>' : '—') + '</td>' +
-          '<td>' + statusBadge(j.status) + (isActiveJob(j) ? ' <button type="button" class="small danger-ghost cancel-job-row-btn" data-job-id="' + esc(j.id) + '">Cancel</button>' : '') + '</td>' +
+          '<td>' + statusBadge(j.status) + ((isActiveJob(j) && getJobCancelToken(j.id)) ? ' <button type="button" class="small danger-ghost cancel-job-row-btn" data-job-id="' + esc(j.id) + '">Cancel</button>' : '') + '</td>' +
           '<td>' + progressMiniHTML(j) + '</td>' +
           '<td>' + esc(j.created || '—') + '</td>' +
           '<td>' + (j.result_slug ? '<a href="#/run/' + enc(j.result_slug) + '">View result</a>' : '—') + '</td>' +
@@ -10101,8 +10141,9 @@ async function renderJob(app, id) {
       $('#jobLog').textContent = (job.log_tail !== null && job.log_tail !== undefined && job.log_tail !== '') ? String(job.log_tail) : '(no log output yet)';
       $('#jobProgress').innerHTML = progressBlockHTML(job.progress, job.resources, job.status);
       const active = isActiveJob(job);
+      if (!active) clearJobCancelToken(id);
       if (cancelBtn) {
-        cancelBtn.classList.toggle('hidden-section', !active);
+        cancelBtn.classList.toggle('hidden-section', !active || !getJobCancelToken(id));
         cancelBtn.disabled = false;
       }
       const condResults = Array.isArray(job.condition_results) ? job.condition_results : [];

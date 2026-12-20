@@ -1,10 +1,16 @@
 """Regression tests for path validation, statistics and OncoKB state handling."""
 import itertools
+import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
 from unittest import mock
 
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -45,6 +51,69 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(spec["model_id"], "tf7-combined")
         finally:
             server.RESULTS_DIR, server.JOBS_DIR = old_results, old_jobs
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class JobCancelTokenTests(unittest.TestCase):
+    def test_cancel_endpoint_requires_per_job_token(self):
+        tmp = tempfile.mkdtemp(prefix="cancel-token-")
+        old_jobs = server.JOBS_DIR
+        old_admin = server.ADMIN_PASSWORD
+        srv = None
+        try:
+            server.JOBS_DIR = tmp
+            server.ADMIN_PASSWORD = ""
+            jid = "job-cancel-token"
+            server.write_status(jid, {"id": jid, "status": "running", "created": "2026-12-20T12:00:00"})
+            token = "job-specific-cancel-token"
+            server.write_job_cancel_token(jid, token)
+            tok_path = server._job_cancel_token_path(jid)
+            self.assertEqual(stat.S_IMODE(os.stat(tok_path).st_mode), 0o600)
+            with open(os.path.join(tmp, jid, "status.json"), encoding="utf-8") as f:
+                self.assertNotIn(token, f.read())
+
+            class QuietHandler(server.Handler):
+                def log_message(self, *args):
+                    pass
+
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            base = "http://127.0.0.1:%d/api/jobs/%s/cancel" % (srv.server_address[1], jid)
+
+            def post(url, headers=None):
+                hdrs = {"Content-Type": "application/json"}
+                hdrs.update(headers or {})
+                req = urllib.request.Request(url, data=b"{}", headers=hdrs, method="POST")
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return resp.status, json.load(resp)
+                except urllib.error.HTTPError as exc:
+                    return exc.code, json.loads(exc.read().decode("utf-8"))
+
+            self.assertEqual(post(base)[0], 403)
+            self.assertEqual(post(base, {"X-Cancel-Token": "wrong-token"})[0], 403)
+            self.assertEqual(server.read_status(jid)["status"], "running")
+            code, body = post(base, {"X-Cancel-Token": token})
+            self.assertEqual(code, 200)
+            self.assertEqual(body.get("status"), "cancelled")
+            self.assertEqual(server.read_status(jid)["status"], "cancelled")
+
+            # Admin password remains an explicit emergency override for legacy jobs.
+            server.ADMIN_PASSWORD = "test-admin-password"
+            legacy = "job-legacy-cancel"
+            server.write_status(legacy, {"id": legacy, "status": "running", "created": "2026-12-20T12:00:01"})
+            legacy_url = "http://127.0.0.1:%d/api/jobs/%s/cancel" % (srv.server_address[1], legacy)
+            self.assertEqual(post(legacy_url, {"X-Admin-Password": "wrong-password"})[0], 403)
+            self.assertEqual(server.read_status(legacy)["status"], "running")
+            self.assertEqual(post(legacy_url, {"X-Admin-Password": "test-admin-password"})[0], 200)
+            self.assertEqual(server.read_status(legacy)["status"], "cancelled")
+        finally:
+            if srv is not None:
+                srv.shutdown()
+                srv.server_close()
+            server.JOBS_DIR = old_jobs
+            server.ADMIN_PASSWORD = old_admin
             shutil.rmtree(tmp, ignore_errors=True)
 
 

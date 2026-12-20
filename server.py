@@ -30,6 +30,7 @@ import math
 import os
 import queue
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -880,6 +881,42 @@ def read_status(job_id):
             return json.load(f)
     except Exception:
         return None
+
+
+def _job_cancel_token_path(job_id):
+    d, _p = job_paths(job_id)
+    return os.path.join(d, "cancel.token")
+
+
+def write_job_cancel_token(job_id, token):
+    p = _job_cancel_token_path(job_id)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+    except OSError:
+        pass
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(str(token))
+    try:
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+
+
+def read_job_cancel_token(job_id):
+    try:
+        with open(_job_cancel_token_path(job_id), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def verify_job_cancel_token(job_id, provided):
+    expected = read_job_cancel_token(job_id)
+    if not expected or not provided:
+        return False
+    return hmac.compare_digest(str(expected), str(provided))
 
 
 def list_jobs():
@@ -2716,6 +2753,15 @@ class Handler(BaseHTTPRequestHandler):
                 jid = urllib.parse.unquote(m.group(1))
                 if not slug_ok(jid):
                     return self._err(400, "invalid job id")
+                if not read_status(jid):
+                    return self._err(404, "unknown job")
+                token = self.headers.get("X-Cancel-Token", "").strip()
+                admin_pw = self.headers.get("X-Admin-Password", "").strip()
+                authorized = verify_job_cancel_token(jid, token) or (
+                    bool(ADMIN_PASSWORD) and hmac.compare_digest(str(admin_pw), str(ADMIN_PASSWORD))
+                )
+                if not authorized:
+                    return self._err(403, "invalid or missing cancel token")
                 st = cancel_job(jid)
                 if not st:
                     return self._err(404, "unknown job")
@@ -3231,8 +3277,11 @@ class Handler(BaseHTTPRequestHandler):
                 if status["mode"] == "bulkGuided":
                     status["mode"] = "bulk"
                 write_status(job_id, status)
+                cancel_token = secrets.token_urlsafe(32)
+                write_job_cancel_token(job_id, cancel_token)
                 job_queue.put(job_id)
-                return self._json({"id": job_id, "status": "queued", "cores": cores})
+                return self._json({"id": job_id, "status": "queued", "cores": cores,
+                                   "cancel_token": cancel_token})
             return self._err(404, "not found")
         except BrokenPipeError:
             pass
