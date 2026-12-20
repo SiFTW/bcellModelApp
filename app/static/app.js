@@ -2866,6 +2866,17 @@ function resourceBarHTML(label, value, limit) {
     '<span class="progress-fill' + (over ? ' over-limit' : '') + '" style="width:' + (frac * 100).toFixed(1) + '%"></span></span>' +
     '<span class="resource-val">' + valTxt + ' / ' + fmt(lim, Number.isInteger(lim) ? 0 : 2) + ' GB</span></div>';
 }
+function displayServerNames(value) {
+  const aliases = { jlp: 'Workstation', jeanlucpackard: 'JLP', priti: 'PritiTheDell' };
+  const out = [];
+  String(value || '').split(',').forEach(part => {
+    const name = part.trim();
+    if (!name) return;
+    const shown = aliases[name] || name;
+    if (out.indexOf(shown) === -1) out.push(shown);
+  });
+  return out.join(', ');
+}
 function progressBlockHTML(progress, resources, status) {
   if (!progress && !resources) return '<span class="muted">No progress information reported.</span>';
   const stage = progress ? progress.stage : status;
@@ -2879,7 +2890,7 @@ function progressBlockHTML(progress, resources, status) {
     '<span class="progress-fill" style="width:' + pct.toFixed(1) + '%"></span></div>';
   if (progress && progress.detail) html += '<div class="progress-detail muted">' + esc(progress.detail) + '</div>';
   const bits = [];
-  if (progress && progress.server) bits.push('<span class="progress-server">Server: <strong>' + esc(progress.server) + '</strong></span>');
+  if (progress && progress.server) bits.push('<span class="progress-server">Server: <strong>' + esc(displayServerNames(progress.server)) + '</strong></span>');
   if (progress && progress.elapsed_seconds !== null && progress.elapsed_seconds !== undefined) bits.push(esc(elapsedText(progress.elapsed_seconds)));
   if (progress && progress.queue_position !== null && progress.queue_position !== undefined) bits.push('Queue position: ' + esc(progress.queue_position));
   if (resources && resources.cores !== null && resources.cores !== undefined) bits.push(esc(resources.cores) + ' CPU cores');
