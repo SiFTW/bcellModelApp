@@ -613,6 +613,12 @@ function bulk_autonomous_draw(pv_base, i::Int)
                 nothing
             end
             sol === nothing && continue
+            # Treat solver failures/unstable states as dead branches rather than
+            # keeping NaN cells that would poison species means for the whole run.
+            if isempty(sol.t) || !(sol.retcode == ReturnCode.Success || sol.retcode == ReturnCode.Terminated) ||
+               !all(isfinite, sol.u[end])
+                continue
+            end
             uend = sol.u[end]; tend = sol.t[end]
             fate = indexOfFateSwitch === nothing ? 0 : Int(round(uend[indexOfFateSwitch]))
             if sol.retcode == ReturnCode.Terminated && fate == 1 && c.gen < CFG_MAX_GENS
@@ -838,8 +844,14 @@ for step in 1:nsteps
             catch
                 nothing
             end
-            outcomes[ii] = sol === nothing ? nothing :
-                (u = copy(sol.u[end]), tend = sol.t[end], terminated = sol.retcode == ReturnCode.Terminated)
+            # Only accept finite, successful/terminated solves. An Unstable
+            # retcode can still carry a NaN state vector; keeping it alive would
+            # turn every weighted species mean into NaN for the rest of the run.
+            sol_ok = sol !== nothing && !isempty(sol.t) &&
+                     (sol.retcode == ReturnCode.Success || sol.retcode == ReturnCode.Terminated) &&
+                     all(isfinite, sol.u[end])
+            outcomes[ii] = sol_ok ? (u = copy(sol.u[end]), tend = sol.t[end],
+                                     terminated = sol.retcode == ReturnCode.Terminated) : nothing
         end
         next_pending = BCell[]
         for ii in 1:base_n
