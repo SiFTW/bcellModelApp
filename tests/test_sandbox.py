@@ -503,10 +503,17 @@ class ServerSandboxJobTests(unittest.TestCase):
 
 class CohortParallelAndCancelTests(unittest.TestCase):
     def _patch_cohort(self, ds, patients):
+        def _fake_import(ds_arg, patient_outputs, spec, slug=None):
+            # Regression: the progress loop must not shadow the dataset object.
+            if not isinstance(ds_arg, dict):
+                raise AssertionError("cohort import received dataset of type %s" % type(ds_arg).__name__)
+            if not isinstance(patient_outputs, list) or not all(isinstance(x, dict) for x in patient_outputs):
+                raise AssertionError("cohort import received malformed patient outputs")
+            return "cohort-test", {}
         return [
             mock.patch.object(server.cohort_mod, "load_dataset", return_value=ds),
             mock.patch.object(server.cohort_mod, "dataset_patients_for_simulation", return_value=(ds, patients)),
-            mock.patch.object(server.cohort_mod, "import_cohort_result", return_value=("cohort-test", {})),
+            mock.patch.object(server.cohort_mod, "import_cohort_result", side_effect=_fake_import),
             mock.patch.object(server.importer_mod, "build_index", return_value=[]),
         ]
 

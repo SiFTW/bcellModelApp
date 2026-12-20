@@ -1426,12 +1426,12 @@ def _run_cohort_job(job_id, spec, jobdir, outdir, logpath, env, status, t_start,
                 stt = t["state"]
                 lf = float(stt.get("local_frac") or 0.0)
                 local_sum += min(max(lf, 0.0), 1.0)
-                ds = stt.get("done_steps")
-                es = stt.get("expected_steps")
+                done_steps_val = stt.get("done_steps")
+                expected_steps_val = stt.get("expected_steps")
                 step_txt = ""
-                if ds is not None and es:
+                if done_steps_val is not None and expected_steps_val:
                     try:
-                        step_txt = " step %d/%d" % (int(ds), int(es))
+                        step_txt = " step %d/%d" % (int(done_steps_val), int(expected_steps_val))
                     except Exception:
                         step_txt = ""
                 active_parts.append(t["pid"] + step_txt)
