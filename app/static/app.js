@@ -3151,7 +3151,7 @@ async function renderHome(app, query) {
         '<label><input type="radio" name="mode" value="bulk" checked> Bulk</label>' +
         '<label><input type="radio" name="mode" value="spatial"> Spatial</label>' +
         '<label><input type="radio" name="mode" value="cohort"> Cohort</label></div>' +
-        '<span class="field-hint">Cohort simulates every patient in an uploaded cBioPortal dataset using patient-specific mutations mapped to model parameters.</span></div>' +
+        '<span class="field-hint" id="runTypeHint">Populations of cells (default)</span></div>' +
       '<label class="field"><span class="lbl">Founders</span><input type="number" id="nFounders" value="100" min="1" step="1"></label>' +
       '<label class="field"><span class="lbl">Duration (hours)</span><input type="number" id="durationH" value="72" min="0" step="any"></label>' +
       '</div>' +
@@ -4942,8 +4942,20 @@ async function renderHome(app, query) {
 
   /* --- mode / divCV / spatial toggles --- */
   function currentMode() { const r = $('input[name="mode"]:checked'); return r ? r.value : 'bulk'; }
+  function updateRunTypeHint(mode) {
+    const el = $('#runTypeHint');
+    if (!el) return;
+    const hints = {
+      bulk: 'Populations of cells (default)',
+      spatial: 'Populations of cells with spatial resolution and signalling between cells',
+      cohort: 'Patient cohorts from a sequencing dataset'
+    };
+    el.textContent = hints[mode] || hints.bulk;
+  }
+  updateRunTypeHint(currentMode());
   $$('input[name="mode"]').forEach(r => r.addEventListener('change', () => {
     const mode = currentMode();
+    updateRunTypeHint(mode);
     $('#spatialSection').classList.toggle('hidden-section', mode !== 'spatial');
     const cs = $('#cohortSection');
     if (cs) cs.classList.toggle('hidden-section', mode !== 'cohort');

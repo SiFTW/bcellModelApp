@@ -59,8 +59,9 @@
         <p>Run parameters are shared by all condition tabs in a run.</p>
         <table class="help-doc-table"><thead><tr><th>Field / button</th><th>What it does</th></tr></thead><tbody>
           <tr><td>Job name</td><td>Optional human-readable name shown in Jobs, Results and plot titles. A default is used if left blank.</td></tr>
-          <tr><td>Mode — Bulk</td><td>Well-mixed population simulation using the bulk driver (fast; no spatial positions or snapshots).</td></tr>
-          <tr><td>Mode — Spatial</td><td>Agent-based spatial simulation using the spatial engine (2D or 3D, snapshots, regions, stromal arrangement). Spatial founder screening defaults on.</td></tr>
+          <tr><td>Run type — Bulk</td><td>Populations of cells (default). Well-mixed population simulation using the bulk driver (fast; no spatial positions or snapshots).</td></tr>
+          <tr><td>Run type — Spatial</td><td>Populations of cells with spatial resolution and signalling between cells. Agent-based spatial simulation using the spatial engine (2D or 3D, snapshots, regions, stromal arrangement). Spatial founder screening defaults on.</td></tr>
+          <tr><td>Run type — Cohort</td><td>Patient cohorts from a sequencing dataset. Simulates every patient in an uploaded cBioPortal dataset using patient-specific mutations mapped to model parameters.</td></tr>
           <tr><td>Founders (n_founders)</td><td>Number of initial tumour founder cells/clones drawn. For spatial templates, this is how many tumour positions are sampled from the template's tumour candidates.</td></tr>
           <tr><td>Duration (duration_h, hours)</td><td>Simulated duration in hours. Bulk and spatial time series run from t = 0 to this value.</td></tr>
           <tr><td>Run parameters (main fields)</td><td>Job name, Run type (Bulk / Spatial / Cohort), Founders and Duration are always visible.</td></tr>
