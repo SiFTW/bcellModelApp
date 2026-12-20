@@ -66,7 +66,7 @@
           <tr><td>Duration (duration_h, hours)</td><td>Simulated duration in hours. Bulk and spatial time series run from t = 0 to this value.</td></tr>
           <tr><td>Run parameters (main fields)</td><td>Job name, Run type (Bulk / Spatial / Cohort), Founders and Duration are always visible.</td></tr>
           <tr><td>Advanced parameters (tray)</td><td>Expand to change Division CV (divCV), Seed, Replicates, CPU cores and Founder screening. Defaults are suitable for most runs.</td></tr>
-          <tr><td>Division CV (divCV)</td><td>Division-timing coefficient of variation across cells. Presets 0 and 0.072; choose <code>Custom…</code> to type any non-negative value.</td></tr>
+          <tr><td>Division CV (divCV)</td><td>Daughter-size/state asymmetry coefficient of variation at division. Presets 0 and 0.072; choose <code>Custom…</code> to type any non-negative value. With 0, daughters are identical; bulk runs fold each lineage to one weighted representative daughter for large speedups while preserving population counts, means and SDs.</td></tr>
           <tr><td>Custom divCV</td><td>Appears when Custom is selected; enter the division-timing CV directly.</td></tr>
           <tr><td>Seed</td><td>Random seed for founder parameter draws, stochastic events and template subsampling. Reusing the same seed reproduces the same simulation.</td></tr>
           <tr><td>Replicates</td><td>Runs the whole simulation N times using seeds seed, seed+1, …, seed+N−1 and combines them into one result with replicate mean ± SD error regions.</td></tr>

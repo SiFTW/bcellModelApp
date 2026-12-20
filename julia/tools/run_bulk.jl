@@ -197,6 +197,10 @@ const CFG_ZERO_MYD88 = _bcfg_b(cfgget("zero_myd88", true), true)
 const CFG_NAME = String(string(cfgget("name", "bulk")))
 const CFG_NFOUNDERS = _bcfg_i(cfgget("n_founders", cfgget("nFounders", 1)), 1)
 const CFG_DIVCV = _bcfg_f(cfgget("divCV", 0.072), 0.072)
+# With divCV=0 both daughters are identical.  In the well-mixed bulk model
+# they remain identical for the rest of the run, so simulate one representative
+# daughter per lineage and weight counts/means/SDs by represented cells.
+const FOLD_BULK_DIV = CFG_DIVCV == 0.0
 const CFG_DURATION_H = _bcfg_f(cfgget("duration_h", 24.0), 24.0)
 const CFG_SEED = _bcfg_i(cfgget("seed", 123), 123)
 const CFG_SCREEN = _bcfg_b(cfgget("screen", true), true)
@@ -573,6 +577,7 @@ mutable struct BCell
     alive::Bool; tbirth::Float64; tdeath::Float64; tcur::Float64; cause::String
     cb::Any
     treated::Bool
+    represented::Int64
 end
 mutable struct BulkScreenCell
     y::Vector{Float64}; tb::Float64; gen::Int; cb::Any; id::Int
@@ -621,8 +626,10 @@ function bulk_autonomous_draw(pv_base, i::Int)
                 maxgen = max(maxgen, c.gen + 1)
                 nextid += 1; push!(newlin, BulkScreenCell(Float64.(uL), tend, c.gen + 1,
                     bulk_callbacks(tend, c.gen + 1 < CFG_MAX_GENS), nextid))
-                nextid += 1; push!(newlin, BulkScreenCell(Float64.(uR), tend, c.gen + 1,
-                    bulk_callbacks(tend, c.gen + 1 < CFG_MAX_GENS), nextid))
+                if !FOLD_BULK_DIV
+                    nextid += 1; push!(newlin, BulkScreenCell(Float64.(uR), tend, c.gen + 1,
+                        bulk_callbacks(tend, c.gen + 1 < CFG_MAX_GENS), nextid))
+                end
                 (ndiv >= 4 || maxgen >= 4) && return true
             elseif sol.retcode == ReturnCode.Terminated && fate == 2
                 # died: branch ends
@@ -669,7 +676,7 @@ Threads.@threads for i in 1:CFG_NFOUNDERS
     y0 = findSSOfCell(InitConds, false, preSimTime, distributeDict, pv, parameterNameList, i)
     y0 = reset_birth_apoptosis!(y0)
     cells[i] = BCell(i, i, 1, 0, Float64.(vec(y0)), pv, true, 0.0, 0.0, 0.0, "",
-                     bulk_callbacks(0.0, 1 < CFG_MAX_GENS), treated)
+                     bulk_callbacks(0.0, 1 < CFG_MAX_GENS), treated, 1)
 end
 
 # Per-cell steady-state (t=0) values for steady-state box plots.
@@ -714,12 +721,26 @@ function bulk_write_cell_markers(t_h, alive_now)
     flush(markers_io)
 end
 
+function bulk_alive_weight(alive_now)
+    total = Int64(0)
+    for c in alive_now
+        total += c.represented
+    end
+    return total
+end
 function bulk_means(alive_now)
     vals = Float64[]
+    total_w = FOLD_BULK_DIV ? bulk_alive_weight(alive_now) : length(alive_now)
     for s in KEY_SPECIES_BULK
         j = KEY_IDX_BULK[s]
         if j === nothing || isempty(alive_now)
             push!(vals, NaN)
+        elseif FOLD_BULK_DIV
+            acc = 0.0
+            for c in alive_now
+                acc += c.represented * c.y[j]
+            end
+            push!(vals, acc / total_w)
         else
             push!(vals, mean(c.y[j] for c in alive_now))
         end
@@ -734,10 +755,28 @@ function bulk_all_stats(alive_now)
         fill!(means, NaN); fill!(sds, NaN)
         return means, sds
     end
+    total_w = FOLD_BULK_DIV ? bulk_alive_weight(alive_now) : length(alive_now)
     for k in 1:nsp
         j = ALL_IDX_BULK[k]
         if j === nothing
             means[k] = NaN; sds[k] = NaN
+        elseif FOLD_BULK_DIV
+            acc = 0.0
+            for c in alive_now
+                acc += c.represented * c.y[j]
+            end
+            mu = acc / total_w
+            means[k] = mu
+            if total_w > 1
+                ss = 0.0
+                for c in alive_now
+                    d = c.y[j] - mu
+                    ss += c.represented * d * d
+                end
+                sds[k] = sqrt(ss / (total_w - 1))
+            else
+                sds[k] = 0.0
+            end
         else
             vals = [c.y[j] for c in alive_now]
             means[k] = mean(vals)
@@ -749,7 +788,8 @@ end
 function bulk_write_series(t_h, births, deaths_mito, deaths_other)
     alive_now = [c for c in cells if c.alive]
     gmax = isempty(alive_now) ? 0 : maximum(c.gen for c in alive_now)
-    println(series_io, "$t_h,$(length(alive_now)),$gmax,$births,$deaths_mito,$deaths_other," *
+    n_alive = FOLD_BULK_DIV ? bulk_alive_weight(alive_now) : length(alive_now)
+    println(series_io, "$t_h,$n_alive,$gmax,$births,$deaths_mito,$deaths_other," *
             join(string.(bulk_means(alive_now)), ","))
     means, sds = bulk_all_stats(alive_now)
     println(species_io, "$t_h," * join(string.(means), ",") * "," * join(string.(sds), ","))
@@ -807,7 +847,7 @@ for step in 1:nsteps
             res = outcomes[ii]
             if res === nothing
                 ci.alive = false; ci.tdeath = t_end; ci.tcur = t_end; ci.cause = "solverfail"
-                deaths_other += 1
+                deaths_other += ci.represented
                 println(ev_io, "$(ci.tdeath / 60),$(ci.id),$(ci.parent),death,solverfail,$(ci.gen),$(ci.founder)")
                 continue
             end
@@ -823,21 +863,34 @@ for step in 1:nsteps
                     u[indexOfMass] *= 0.5; u[indexOfGM] *= 0.5
                     u[indexOfSwitch] = 1; u[indexOfFateSwitch] = 0; u[indexOfCPARP] = 0; u[indexOfCdh1] = 1.0
                 end
-                idL = Threads.atomic_add!(NEXT_ID, 1); idR = Threads.atomic_add!(NEXT_ID, 1)
-                dL = BCell(idL, ci.founder, ci.gen + 1, ci.id, Float64.(uL), deepcopy(ci.params),
-                           true, tend, 0.0, tend, "", bulk_callbacks(tend, ci.gen + 1 < CFG_MAX_GENS), ci.treated)
-                dR = BCell(idR, ci.founder, ci.gen + 1, ci.id, Float64.(uR), deepcopy(ci.params),
-                           true, tend, 0.0, tend, "", bulk_callbacks(tend, ci.gen + 1 < CFG_MAX_GENS), ci.treated)
-                push!(newcells, dL); push!(newcells, dR)
-                tend < t_end - 1e-9 && (push!(next_pending, dL); push!(next_pending, dR))
-                ci.alive = false; ci.tdeath = tend; ci.tcur = tend; ci.cause = "division"
-                births += 1
+                if FOLD_BULK_DIV
+                    idL = Threads.atomic_add!(NEXT_ID, 1)
+                    dL = BCell(idL, ci.founder, ci.gen + 1, ci.id, Float64.(uL), deepcopy(ci.params),
+                               true, tend, 0.0, tend, "", bulk_callbacks(tend, ci.gen + 1 < CFG_MAX_GENS),
+                               ci.treated, ci.represented * 2)
+                    push!(newcells, dL)
+                    tend < t_end - 1e-9 && push!(next_pending, dL)
+                    ci.alive = false; ci.tdeath = tend; ci.tcur = tend; ci.cause = "division"
+                    births += ci.represented
+                else
+                    idL = Threads.atomic_add!(NEXT_ID, 1); idR = Threads.atomic_add!(NEXT_ID, 1)
+                    dL = BCell(idL, ci.founder, ci.gen + 1, ci.id, Float64.(uL), deepcopy(ci.params),
+                               true, tend, 0.0, tend, "", bulk_callbacks(tend, ci.gen + 1 < CFG_MAX_GENS),
+                               ci.treated, 1)
+                    dR = BCell(idR, ci.founder, ci.gen + 1, ci.id, Float64.(uR), deepcopy(ci.params),
+                               true, tend, 0.0, tend, "", bulk_callbacks(tend, ci.gen + 1 < CFG_MAX_GENS),
+                               ci.treated, 1)
+                    push!(newcells, dL); push!(newcells, dR)
+                    tend < t_end - 1e-9 && (push!(next_pending, dL); push!(next_pending, dR))
+                    ci.alive = false; ci.tdeath = tend; ci.tcur = tend; ci.cause = "division"
+                    births += 1
+                end
                 println(ev_io, "$(tend / 60),$(ci.id),$(ci.parent),division,,$(ci.gen),$(ci.founder)")
             elseif indexOfFateSwitch !== nothing && terminated && fate == 2
                 mito = (IDX_CYTO_BULK !== nothing && uend[IDX_CYTO_BULK] >= 1000) ||
                        (IDX_SMAC_BULK !== nothing && uend[IDX_SMAC_BULK] >= 50)
                 ci.alive = false; ci.tdeath = tend; ci.tcur = tend; ci.cause = mito ? "mito" : "other"
-                mito ? (deaths_mito += 1) : (deaths_other += 1)
+                mito ? (deaths_mito += ci.represented) : (deaths_other += ci.represented)
                 println(ev_io, "$(tend / 60),$(ci.id),$(ci.parent),death,$(ci.cause),$(ci.gen),$(ci.founder)")
             else
                 ci.y = Float64.(uend)
@@ -852,7 +905,8 @@ for step in 1:nsteps
     append!(cells, newcells)
     flush(ev_io)
     alive_now = bulk_write_series(step * BULK_DT_MIN / 60, births, deaths_mito, deaths_other)
-    println("step $step/$nsteps t=$(step * BULK_DT_MIN / 60)h alive=$(length(alive_now)) " *
+    alive_count = FOLD_BULK_DIV ? bulk_alive_weight(alive_now) : length(alive_now)
+    println("step $step/$nsteps t=$(step * BULK_DT_MIN / 60)h alive=$alive_count " *
             "births=$births deaths_mito=$deaths_mito deaths_other=$deaths_other")
     flush(stdout)
 end
@@ -870,4 +924,5 @@ open(joinpath(OUTDIR, "timing.txt"), "w") do io
     println(io, "treatment=", CFG_TREAT_NAME)
     println(io, "treatment_start_h=", CFG_TREAT_START_H)
 end
-println("BULK RUN COMPLETE: ", CFG_NAME, " cells_ever=", length(cells), " -> ", OUTDIR)
+cells_ever = FOLD_BULK_DIV ? bulk_alive_weight(cells) : length(cells)
+println("BULK RUN COMPLETE: ", CFG_NAME, " cells_ever=", cells_ever, " -> ", OUTDIR)
