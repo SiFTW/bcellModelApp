@@ -734,21 +734,49 @@ function bulk_alive_weight(alive_now)
     end
     return total
 end
+function bulk_finite_mean(alive_now, j)
+    wsum = 0.0
+    total_w = 0.0
+    for c in alive_now
+        v = c.y[j]
+        isfinite(v) || continue
+        w = FOLD_BULK_DIV ? Float64(c.represented) : 1.0
+        total_w += w
+        wsum += w * v
+    end
+    return total_w > 0.0 ? wsum / total_w : NaN
+end
+function bulk_finite_stats(alive_now, j)
+    wsum = 0.0
+    total_w = 0.0
+    for c in alive_now
+        v = c.y[j]
+        isfinite(v) || continue
+        w = FOLD_BULK_DIV ? Float64(c.represented) : 1.0
+        total_w += w
+        wsum += w * v
+    end
+    total_w > 0.0 || return NaN, NaN
+    mu = wsum / total_w
+    ss = 0.0
+    for c in alive_now
+        v = c.y[j]
+        isfinite(v) || continue
+        w = FOLD_BULK_DIV ? Float64(c.represented) : 1.0
+        d = v - mu
+        ss += w * d * d
+    end
+    sd = total_w > 1.0 ? sqrt(max(0.0, ss / (total_w - 1.0))) : 0.0
+    return mu, sd
+end
 function bulk_means(alive_now)
     vals = Float64[]
-    total_w = FOLD_BULK_DIV ? bulk_alive_weight(alive_now) : length(alive_now)
     for s in KEY_SPECIES_BULK
         j = KEY_IDX_BULK[s]
         if j === nothing || isempty(alive_now)
             push!(vals, NaN)
-        elseif FOLD_BULK_DIV
-            acc = 0.0
-            for c in alive_now
-                acc += c.represented * c.y[j]
-            end
-            push!(vals, acc / total_w)
         else
-            push!(vals, mean(c.y[j] for c in alive_now))
+            push!(vals, bulk_finite_mean(alive_now, j))
         end
     end
     return vals
@@ -761,32 +789,12 @@ function bulk_all_stats(alive_now)
         fill!(means, NaN); fill!(sds, NaN)
         return means, sds
     end
-    total_w = FOLD_BULK_DIV ? bulk_alive_weight(alive_now) : length(alive_now)
     for k in 1:nsp
         j = ALL_IDX_BULK[k]
         if j === nothing
             means[k] = NaN; sds[k] = NaN
-        elseif FOLD_BULK_DIV
-            acc = 0.0
-            for c in alive_now
-                acc += c.represented * c.y[j]
-            end
-            mu = acc / total_w
-            means[k] = mu
-            if total_w > 1
-                ss = 0.0
-                for c in alive_now
-                    d = c.y[j] - mu
-                    ss += c.represented * d * d
-                end
-                sds[k] = sqrt(ss / (total_w - 1))
-            else
-                sds[k] = 0.0
-            end
         else
-            vals = [c.y[j] for c in alive_now]
-            means[k] = mean(vals)
-            sds[k] = length(vals) > 1 ? std(vals) : 0.0
+            means[k], sds[k] = bulk_finite_stats(alive_now, j)
         end
     end
     return means, sds
