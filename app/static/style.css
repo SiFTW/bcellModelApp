@@ -329,6 +329,9 @@ table.mini select { min-height: 30px; padding: 3px 6px; }
 .badge.running, .badge.queued, .badge.pending, .badge.created { background: var(--warning-bg); border-color: #ecd28a; color: var(--warning); }
 .badge.completed, .badge.complete, .badge.done, .badge.success { background: var(--success-bg); border-color: #bfe3cf; color: var(--success); }
 .badge.failed, .badge.error { background: var(--danger-bg); border-color: #f0c6c2; color: var(--danger); }
+.badge.cancelled, .badge.canceled { background: #eef2f7; border-color: #cbd5e1; color: #475569; }
+.card-head-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.card-head-row h2 { margin: 0; }
 .badge.bulk { background: #eef2f7; }
 .badge.spatial { background: #e7f4f1; border-color: #b7ddd4; color: #0e5a4f; }
 

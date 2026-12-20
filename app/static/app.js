@@ -2819,7 +2819,7 @@ async function exportRegionPlotTIFF(groups, opts, filenameBase) {
 /* ---------- progress helpers (jobs) ---------- */
 function stageLabel(stage) {
   if (!stage) return '—';
-  const map = { queued: 'Queued', setup: 'Setup', screening: 'Screening', running: 'Running', importing: 'Importing', done: 'Done', failed: 'Failed' };
+  const map = { queued: 'Queued', setup: 'Setup', screening: 'Screening', running: 'Running', importing: 'Importing', done: 'Done', failed: 'Failed', cancelled: 'Cancelled', canceled: 'Cancelled' };
   return map[String(stage).toLowerCase()] || String(stage);
 }
 function isTerminalStatus(status) {
@@ -2838,6 +2838,7 @@ function etaText(progress, status) {
   const st = String(status || '').toLowerCase();
   if (stage === 'done' || st === 'done' || st === 'completed' || st === 'complete') return 'done';
   if (stage === 'failed' || st === 'failed' || st === 'error') return 'failed';
+  if (stage === 'cancelled' || stage === 'canceled' || st === 'cancelled' || st === 'canceled') return 'cancelled';
   const eta = progress ? progress.eta_seconds : null;
   if (eta === null || eta === undefined || !Number.isFinite(Number(eta))) return 'estimating duration…';
   const minutes = Math.round(Number(eta) / 60);
@@ -9986,6 +9987,9 @@ async function renderModel(app) {
 }
 
 /* ---------- 6. Jobs ---------- */
+async function cancelJobRequest(id) {
+  return fetchJSON('/api/jobs/' + enc(id) + '/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+}
 async function renderJobs(app) {
   app.innerHTML =
     '<div class="page-head"><h1>Jobs</h1><p class="subtitle">Submitted simulation jobs. Open a job to watch its log and progress.</p></div>' +
@@ -10019,7 +10023,7 @@ async function renderJobs(app) {
           return '<tr><td><a href="#/job/' + enc(j.id) + '">' + esc(j.id) + '</a></td>' +
           '<td>' + (j.name ? '<a href="#/job/' + enc(j.id) + '">' + esc(j.name) + '</a>' : '—') + '</td>' +
           '<td>' + (j.mode ? '<span class="badge ' + esc(j.mode) + '">' + esc(j.mode) + '</span>' : '—') + '</td>' +
-          '<td>' + statusBadge(j.status) + '</td>' +
+          '<td>' + statusBadge(j.status) + (isActiveJob(j) ? ' <button type="button" class="small danger-ghost cancel-job-row-btn" data-job-id="' + esc(j.id) + '">Cancel</button>' : '') + '</td>' +
           '<td>' + progressMiniHTML(j) + '</td>' +
           '<td>' + esc(j.created || '—') + '</td>' +
           '<td>' + (j.result_slug ? '<a href="#/run/' + enc(j.result_slug) + '">View result</a>' : '—') + '</td>' +
@@ -10031,6 +10035,21 @@ async function renderJobs(app) {
       $('#jobsTableWrap').innerHTML = '';
     }
   }
+  $('#jobsTableWrap').addEventListener('click', async e => {
+    const btn = e.target.closest('.cancel-job-row-btn');
+    if (!btn) return;
+    const jid = btn.getAttribute('data-job-id');
+    if (!jid || !confirm('Cancel job ' + jid + '?')) return;
+    btn.disabled = true;
+    try {
+      await cancelJobRequest(jid);
+      setStatus($('#jobsStatus'), 'Job ' + jid + ' cancelled.', 'success');
+      await loadJobs();
+    } catch (err) {
+      setStatus($('#jobsStatus'), 'Could not cancel job: ' + (err && err.message ? err.message : err), 'error');
+      btn.disabled = false;
+    }
+  });
   $('#refreshJobs').addEventListener('click', loadJobs);
   await loadJobs();
 }
@@ -10040,13 +10059,27 @@ async function renderJob(app, id) {
     '<p><a href="#/jobs">&larr; All jobs</a></p>' +
     '<div class="page-head"><h1>Job <span id="jobIdTitle"></span></h1><p class="subtitle" id="jobNameSub"></p></div>' +
     '<div id="jobStatusBox" class="status-box" style="display:none"></div>' +
-    '<section class="card"><h2>Progress</h2><div id="jobProgress"><p class="muted">Loading…</p></div>' +
+    '<section class="card"><div class="card-head-row"><h2>Progress</h2><button type="button" id="cancelJobBtn" class="danger-ghost hidden-section">Cancel job</button></div><div id="jobProgress"><p class="muted">Loading…</p></div>' +
     '<div id="jobMeta" style="margin-top:14px"></div></section>' +
     '<section class="card"><h2>Log</h2><pre id="jobLog" class="code-view log-view">Loading log…</pre>' +
     '<div id="jobResultLink" style="margin-top:12px"></div></section>';
   $('#jobIdTitle').textContent = id;
   let refreshTimer = null;
   let fetching = false;
+  const cancelBtn = $('#cancelJobBtn');
+  if (cancelBtn) cancelBtn.addEventListener('click', async () => {
+    if (!confirm('Cancel job ' + id + '?')) return;
+    cancelBtn.disabled = true;
+    setStatus($('#jobStatusBox'), 'Cancelling job…', 'info');
+    try {
+      await cancelJobRequest(id);
+      setStatus($('#jobStatusBox'), 'Job cancelled.', 'success');
+      await loadJob();
+    } catch (err) {
+      setStatus($('#jobStatusBox'), 'Could not cancel job: ' + (err && err.message ? err.message : err), 'error');
+      cancelBtn.disabled = false;
+    }
+  });
   async function loadJob() {
     if (fetching) return;
     fetching = true;
@@ -10056,6 +10089,11 @@ async function renderJob(app, id) {
       $('#jobNameSub').textContent = job.name || '';
       $('#jobLog').textContent = (job.log_tail !== null && job.log_tail !== undefined && job.log_tail !== '') ? String(job.log_tail) : '(no log output yet)';
       $('#jobProgress').innerHTML = progressBlockHTML(job.progress, job.resources, job.status);
+      const active = isActiveJob(job);
+      if (cancelBtn) {
+        cancelBtn.classList.toggle('hidden-section', !active);
+        cancelBtn.disabled = false;
+      }
       const condResults = Array.isArray(job.condition_results) ? job.condition_results : [];
       const resultSlugs = (Array.isArray(job.result_slugs) && job.result_slugs.length) ? job.result_slugs : (job.result_slug ? [job.result_slug] : []);
       let resultCell = '—';
@@ -10093,7 +10131,6 @@ async function renderJob(app, id) {
         resultLinks = '<a class="btn primary" href="#/run/' + enc(resultSlugs[0]) + '">View result</a>';
       }
       $('#jobResultLink').innerHTML = resultLinks;
-      const active = isActiveJob(job);
       if (active && refreshTimer === null) {
         refreshTimer = trackTimer(setInterval(loadJob, 3000));
       } else if (!active && refreshTimer !== null) {

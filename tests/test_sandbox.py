@@ -475,6 +475,207 @@ class ServerSandboxJobTests(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class CohortParallelAndCancelTests(unittest.TestCase):
+    def _patch_cohort(self, ds, patients):
+        return [
+            mock.patch.object(server.cohort_mod, "load_dataset", return_value=ds),
+            mock.patch.object(server.cohort_mod, "dataset_patients_for_simulation", return_value=(ds, patients)),
+            mock.patch.object(server.cohort_mod, "import_cohort_result", return_value=("cohort-test", {})),
+            mock.patch.object(server.importer_mod, "build_index", return_value=[]),
+        ]
+
+    def test_parallel_cohort_patients_run_concurrently(self):
+        tmp = tempfile.mkdtemp(prefix="cohort-parallel-")
+        old_results, old_jobs = server.RESULTS_DIR, server.JOBS_DIR
+        old_imp_root = server.importer_mod.RESULTS_ROOT
+        jid = "job-cohort-parallel"
+        try:
+            server.RESULTS_DIR = os.path.join(tmp, "results")
+            server.JOBS_DIR = os.path.join(tmp, "jobs")
+            server.importer_mod.RESULTS_ROOT = server.RESULTS_DIR
+            os.makedirs(server.JOBS_DIR)
+            ds = {"id": "ds-small"}
+            patients = [
+                {"patient_id": "P%d" % i, "param_mods": {}, "sample_ids": ["S%d" % i],
+                 "mutation_count": 0, "assigned_mutations": []}
+                for i in range(1, 5)
+            ]
+            jobdir = os.path.join(tmp, "workspace")
+            os.makedirs(jobdir)
+            outdir = os.path.join(jobdir, "output")
+            logpath = os.path.join(jobdir, "job.log")
+            status = {
+                "id": jid, "status": "running", "spec": {"mode": "cohort", "n_founders": 1, "duration_h": 2},
+                "progress": {}, "resources": {"cores": 1, "rss_gb": None, "disk_gb": 0.0},
+                "result_slug": None,
+            }
+            server.write_status(jid, status)
+            track = {"active": 0, "max": 0, "lock": threading.Lock()}
+
+            class Proc:
+                def __init__(self, log_file):
+                    self.log_file = log_file
+                    self.is_sandbox = True
+                    self.pid = 0
+                    self.rss_gb = 0.1
+                    self.worker = "jlp"
+                    self.started = time.time()
+                    self.done = False
+                    self.terminated = False
+                    with track["lock"]:
+                        track["active"] += 1
+                        track["max"] = max(track["max"], track["active"])
+                    log_file.write("step 0/2\n")
+                    log_file.flush()
+
+                def _finish(self):
+                    if not self.done:
+                        self.done = True
+                        with track["lock"]:
+                            track["active"] -= 1
+
+                def poll(self):
+                    if self.terminated:
+                        self._finish()
+                        return 137
+                    if time.time() - self.started >= 0.15:
+                        self.log_file.write("step 2/2\n")
+                        self.log_file.flush()
+                        self._finish()
+                        return 0
+                    self.log_file.write("step 1/2\n")
+                    self.log_file.flush()
+                    return None
+
+                def terminate_sandbox(self):
+                    self.terminated = True
+                    self._finish()
+
+            def fake_process(kind, files, env, log_file, **kw):
+                return Proc(log_file)
+
+            patches = self._patch_cohort(ds, patients) + [
+                mock.patch.object(server, "sandbox_mode_enabled", return_value=True),
+                mock.patch.object(server, "_sandbox_process", side_effect=fake_process),
+                mock.patch.dict(os.environ, {"BCELLAPP_COHORT_POLL": "0.03", "BCELLAPP_COHORT_CONCURRENCY": "3"}),
+            ]
+            for pch in patches:
+                pch.start()
+            try:
+                server._run_cohort_job(
+                    jid, {"mode": "cohort", "n_founders": 1, "duration_h": 2, "divCV": 0.0,
+                          "cohort_dataset_id": "ds-small", "curves": {}, "treatment": {}},
+                    jobdir, outdir, logpath, {}, status, time.time(), "parallel test", 123,
+                    None, None, {},
+                )
+            finally:
+                for pch in reversed(patches):
+                    pch.stop()
+            st = server.read_status(jid)
+            self.assertEqual(st["status"], "done", st.get("error"))
+            self.assertEqual(st["progress"]["cohort_total"], 4)
+            self.assertEqual(st["progress"]["cohort_completed"], 4)
+            self.assertGreaterEqual(track["max"], 2, "cohort patients did not run concurrently")
+            self.assertIn("server", st["progress"])
+        finally:
+            server._clear_job_runtime(jid)
+            server.RESULTS_DIR, server.JOBS_DIR = old_results, old_jobs
+            server.importer_mod.RESULTS_ROOT = old_imp_root
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_cancel_job_terminates_running_cohort_processes(self):
+        tmp = tempfile.mkdtemp(prefix="cohort-cancel-")
+        old_results, old_jobs = server.RESULTS_DIR, server.JOBS_DIR
+        old_imp_root = server.importer_mod.RESULTS_ROOT
+        jid = "job-cohort-cancel"
+        try:
+            server.RESULTS_DIR = os.path.join(tmp, "results")
+            server.JOBS_DIR = os.path.join(tmp, "jobs")
+            server.importer_mod.RESULTS_ROOT = server.RESULTS_DIR
+            os.makedirs(server.JOBS_DIR)
+            ds = {"id": "ds-small"}
+            patients = [
+                {"patient_id": "P%d" % i, "param_mods": {}, "sample_ids": [], "mutation_count": 0,
+                 "assigned_mutations": []}
+                for i in range(1, 3)
+            ]
+            jobdir = os.path.join(tmp, "workspace")
+            os.makedirs(jobdir)
+            outdir = os.path.join(jobdir, "output")
+            logpath = os.path.join(jobdir, "job.log")
+            status = {
+                "id": jid, "status": "queued", "spec": {"mode": "cohort", "n_founders": 1, "duration_h": 2},
+                "progress": {}, "resources": {"cores": 1, "rss_gb": None, "disk_gb": 0.0},
+                "result_slug": None,
+            }
+            server.write_status(jid, status)
+            created = threading.Event()
+            procs = []
+
+            class SlowProc:
+                def __init__(self, log_file):
+                    self.log_file = log_file
+                    self.is_sandbox = True
+                    self.pid = 0
+                    self.rss_gb = 0.1
+                    self.worker = "jlp"
+                    self.terminated = False
+                    procs.append(self)
+                    created.set()
+                    log_file.write("step 0/2\n")
+                    log_file.flush()
+
+                def poll(self):
+                    return 137 if self.terminated else None
+
+                def terminate_sandbox(self):
+                    self.terminated = True
+
+            def fake_process(kind, files, env, log_file, **kw):
+                return SlowProc(log_file)
+
+            patches = self._patch_cohort(ds, patients) + [
+                mock.patch.object(server, "sandbox_mode_enabled", return_value=True),
+                mock.patch.object(server, "_sandbox_process", side_effect=fake_process),
+                mock.patch.dict(os.environ, {"BCELLAPP_COHORT_POLL": "0.03", "BCELLAPP_COHORT_CONCURRENCY": "2"}),
+            ]
+            for pch in patches:
+                pch.start()
+            err = {}
+
+            def runner():
+                try:
+                    server._run_cohort_job(
+                        jid, {"mode": "cohort", "n_founders": 1, "duration_h": 2, "divCV": 0.0,
+                              "cohort_dataset_id": "ds-small", "curves": {}, "treatment": {}},
+                        jobdir, outdir, logpath, {}, status, time.time(), "cancel test", 123,
+                        None, None, {},
+                    )
+                except Exception as e:  # noqa: BLE001
+                    err["exc"] = e
+
+            th = threading.Thread(target=runner, daemon=True)
+            th.start()
+            self.assertTrue(created.wait(5.0), "no patient process started")
+            deadline = time.time() + 5.0
+            while len(procs) < 2 and time.time() < deadline:
+                time.sleep(0.02)
+            out = server.cancel_job(jid)
+            self.assertEqual(out["status"], "cancelled")
+            th.join(timeout=10.0)
+            self.assertFalse(th.is_alive(), "cohort runner did not stop after cancel")
+            self.assertIsInstance(err.get("exc"), server.JobCancelled)
+            self.assertTrue(procs and all(p.terminated for p in procs))
+            self.assertEqual(server.read_status(jid)["status"], "cancelled")
+        finally:
+            for pch in reversed(patches):
+                pch.stop()
+            server._clear_job_runtime(jid)
+            server.RESULTS_DIR, server.JOBS_DIR = old_results, old_jobs
+            server.importer_mod.RESULTS_ROOT = old_imp_root
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 class FakeWorker:
     def __init__(self, name, active=0, max_jobs=2, cpus=8.0, mem=8192,
                  fail_submit=False, health_error=None):

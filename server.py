@@ -18,6 +18,7 @@ Progress: the worker polls output files (summary/series row counts, STEP log
 lines) and estimates fraction + ETA, exposed at GET /api/jobs/<id>.
 """
 import base64
+import concurrent.futures
 import copy
 import csv
 import glob
@@ -750,6 +751,114 @@ jobs_lock = threading.Lock()
 transcode_lock = threading.Lock()
 
 
+class JobCancelled(Exception):
+    """Raised inside a running job when cancellation is requested."""
+
+
+_JOB_RUNTIME_LOCK = threading.RLock()
+_JOB_RUNTIME = {}
+_JOB_LOG_LOCK = threading.Lock()
+
+
+def _job_runtime(job_id):
+    with _JOB_RUNTIME_LOCK:
+        rt = _JOB_RUNTIME.get(job_id)
+        if rt is None:
+            rt = {"event": threading.Event(), "procs": []}
+            _JOB_RUNTIME[job_id] = rt
+        return rt
+
+
+def _job_cancel_event(job_id):
+    return _job_runtime(job_id)["event"]
+
+
+def _clear_job_runtime(job_id):
+    with _JOB_RUNTIME_LOCK:
+        _JOB_RUNTIME.pop(job_id, None)
+
+
+def _is_job_cancelled(job_id):
+    rt = _job_runtime(job_id)
+    if rt["event"].is_set():
+        return True
+    st = read_status(job_id)
+    return bool(st and st.get("status") == "cancelled")
+
+
+def _check_job_cancelled(job_id):
+    if _is_job_cancelled(job_id):
+        raise JobCancelled()
+
+
+def _register_job_proc(job_id, proc):
+    rt = _job_runtime(job_id)
+    with _JOB_RUNTIME_LOCK:
+        if proc not in rt["procs"]:
+            rt["procs"].append(proc)
+    if rt["event"].is_set():
+        try:
+            _terminate(proc)
+        except Exception:
+            pass
+
+
+def _unregister_job_proc(job_id, proc):
+    with _JOB_RUNTIME_LOCK:
+        rt = _JOB_RUNTIME.get(job_id)
+        if rt:
+            try:
+                rt["procs"].remove(proc)
+            except ValueError:
+                pass
+
+
+def _terminate_job_procs(job_id):
+    with _JOB_RUNTIME_LOCK:
+        rt = _JOB_RUNTIME.get(job_id)
+        procs = list(rt["procs"]) if rt else []
+    for proc in procs:
+        try:
+            _terminate(proc)
+        except Exception:
+            pass
+
+
+def _cohort_concurrency():
+    try:
+        n = int(os.environ.get("BCELLAPP_COHORT_CONCURRENCY", "3"))
+    except (TypeError, ValueError):
+        n = 3
+    return max(1, min(n, 32))
+
+
+def cancel_job(job_id):
+    st = read_status(job_id)
+    if not st:
+        return None
+    if st.get("status") in ("done", "failed", "cancelled"):
+        return st
+    rt = _job_runtime(job_id)
+    rt["event"].set()
+    st["status"] = "cancelled"
+    st["error"] = "cancelled by user"
+    st["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    progress = st.get("progress") if isinstance(st.get("progress"), dict) else {}
+    progress["stage"] = "cancelled"
+    progress["eta_seconds"] = 0
+    progress["detail"] = "cancelled by user"
+    st["progress"] = progress
+    write_status(job_id, st)
+    with _JOB_RUNTIME_LOCK:
+        procs = list(rt["procs"])
+    for proc in procs:
+        try:
+            _terminate(proc)
+        except Exception:
+            pass
+    return st
+
+
 def job_paths(job_id):
     d = os.path.join(JOBS_DIR, job_id)
     return d, os.path.join(d, "status.json")
@@ -1057,7 +1166,6 @@ def _run_cohort_job(job_id, spec, jobdir, outdir, logpath, env, status, t_start,
     except Exception:
         poll_sleep = 2.0
     total = len(patients)
-    patient_outputs = []
     legacy_muts = []
     for m in cond_spec.get("mutations") or []:
         if isinstance(m, (list, tuple)) and len(m) >= 2:
@@ -1065,13 +1173,15 @@ def _run_cohort_job(job_id, spec, jobdir, outdir, logpath, env, status, t_start,
                 legacy_muts.append((str(m[0]), float(m[1])))
             except (TypeError, ValueError):
                 pass
-    completed = 0
     status["progress"].update({
         "stage": "setup", "fraction": 0.0, "eta_seconds": None,
         "detail": "cohort: %d patients queued" % total,
         "cohort_total": total, "cohort_completed": 0,
     })
     write_status(job_id, status)
+    _check_job_cancelled(job_id)
+
+    tasks = []
     for idx, pat in enumerate(patients):
         pid = str(pat.get("patient_id") or ("patient-%d" % (idx + 1)))
         psafe = "%04d-%s" % (idx + 1, re.sub(r"[^A-Za-z0-9_.-]+", "_", pid)[:80])
@@ -1108,100 +1218,255 @@ def _run_cohort_job(job_id, spec, jobdir, outdir, logpath, env, status, t_start,
             json.dump(bulk_cfg, f, indent=1)
         cmd = [JULIA_BIN, f"--project={JULIA_DIR}", os.path.join(JULIA_DIR, "tools", "run_bulk.jl"), cfg_path, pdir]
         expected_steps = max(1.0, float(cond_spec.get("duration_h", 144)))
-        status["progress"].update({
-            "stage": "running", "cohort_patient_index": idx + 1,
-            "cohort_current_patient": pid, "cohort_completed": completed,
-            "detail": "patient %d/%d: %s — starting…" % (idx + 1, total, pid),
+        state = {
+            "done_steps": None, "expected_steps": expected_steps, "local_frac": 0.0,
+            "rss_gb": None, "server": None, "started": False, "finished": False,
+        }
+        tasks.append({
+            "idx": idx, "pid": pid, "pat": pat, "pdir": pdir, "logp": logp,
+            "cfg_path": cfg_path, "cmd": cmd, "expected_steps": expected_steps, "state": state,
         })
-        write_status(job_id, status)
+
+    sandbox_unavailable_cls = (
+        getattr(sandbox_client_mod, "SandboxUnavailableError", None)
+        if sandbox_client_mod is not None else None
+    )
+
+    def run_patient_task(task):
+        idx = task["idx"]
+        pid = task["pid"]
+        pdir = task["pdir"]
+        logp = task["logp"]
+        state = task["state"]
+        proc = None
         rc = None
         err_msg = None
-        with open(logp, "w") as logf:
-            logf.write("=== patient %d/%d %s ===\n" % (idx + 1, total, pid))
-            logf.flush()
-            if use_sandbox:
-                _files = _sandbox_input_files(jobdir, cfg_path, "bulk_config.json")
-                proc = _sandbox_process("bulk", _files, env_local, logf, jobdir=jobdir,
-                                        outdir=pdir, status=status)
-            else:
-                proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=JULIA_DIR,
-                                        env=env_local, start_new_session=True)
-            last_disk_check = 0.0
-            while True:
-                rc = proc.poll()
-                _record_sandbox_server(status, proc)
-                now = time.time()
-                elapsed = int(now - t_start)
-                status["progress"]["elapsed_seconds"] = elapsed
-                log_tail = tail_file(logp)
-                done_steps = None
-                mm = re.findall(r"(?i)step\s+(\d+)\s*/\s*(\d+)", log_tail)
-                if mm:
-                    done_steps = int(mm[-1][0])
-                    try:
-                        expected_steps = float(mm[-1][1])
-                    except Exception:
-                        pass
-                local_frac = 0.0
-                if done_steps is not None and expected_steps:
-                    local_frac = min(done_steps / expected_steps, 0.99 if rc is None else 1.0)
-                overall_frac = (idx + local_frac) / total
-                status["progress"]["fraction"] = overall_frac if rc is None else min(1.0, (idx + (1.0 if rc == 0 else local_frac)) / total)
-                if overall_frac > 0.01 and rc is None:
-                    status["progress"]["eta_seconds"] = int(max(0, elapsed * (1.0 - overall_frac) / overall_frac))
-                step_txt = ((" — step %d/%d" % (done_steps, int(expected_steps))) if done_steps is not None else "")
-                status["progress"]["detail"] = "patient %d/%d: %s%s" % (idx + 1, total, pid, step_txt)
-                rss = _proc_rss_gb(proc) if rc is None else None
-                if rss is not None:
-                    status["resources"]["rss_gb"] = round(rss, 3)
-                if now - last_disk_check > 15:
-                    last_disk_check = now
-                    try:
-                        dgb = dir_size_bytes(jobdir) / 1024 ** 3
-                        status["resources"]["disk_gb"] = round(dgb, 3)
-                        if dgb > JOB_DISK_LIMIT_GB and rc is None:
-                            err_msg = "disk limit exceeded (%.1f GiB > %s GiB); job terminated" % (dgb, JOB_DISK_LIMIT_GB)
-                            _terminate(proc)
-                            rc = proc.wait()
-                            break
-                    except OSError:
-                        pass
-                if rss is not None and rss > MEM_LIMIT_GB and rc is None:
-                    err_msg = "memory limit exceeded (%.1f GiB > %s GiB); job terminated" % (rss, MEM_LIMIT_GB)
-                    _terminate(proc)
-                    rc = proc.wait()
-                    break
-                write_status(job_id, status)
-                if rc is not None:
-                    break
-                time.sleep(poll_sleep)
+        try:
+            _check_job_cancelled(job_id)
+            with open(logp, "w") as logf:
+                logf.write("=== patient %d/%d %s ===\n" % (idx + 1, total, pid))
+                logf.flush()
+                if use_sandbox:
+                    _files = _sandbox_input_files(jobdir, task["cfg_path"], "bulk_config.json")
+                    proc = _sandbox_process("bulk", _files, env_local, logf, jobdir=jobdir,
+                                            outdir=pdir, status=status)
+                else:
+                    proc = subprocess.Popen(task["cmd"], stdout=logf, stderr=subprocess.STDOUT,
+                                            cwd=JULIA_DIR, env=env_local, start_new_session=True)
+                _register_job_proc(job_id, proc)
+                state["started"] = True
+                state["server"] = getattr(proc, "worker", None)
+                while True:
+                    if _is_job_cancelled(job_id):
+                        raise JobCancelled()
+                    rc = proc.poll()
+                    if _is_job_cancelled(job_id):
+                        raise JobCancelled()
+                    log_tail = tail_file(logp)
+                    done_steps = None
+                    expected = float(state.get("expected_steps") or task["expected_steps"] or 1.0)
+                    mm = re.findall(r"(?i)step\s+(\d+)\s*/\s*(\d+)", log_tail)
+                    if mm:
+                        done_steps = int(mm[-1][0])
+                        try:
+                            expected = float(mm[-1][1])
+                        except Exception:
+                            pass
+                    local_frac = 0.0
+                    if done_steps is not None and expected:
+                        local_frac = min(done_steps / expected, 0.99 if rc is None else 1.0)
+                    state["done_steps"] = done_steps
+                    state["expected_steps"] = expected
+                    state["local_frac"] = local_frac
+                    state["rss_gb"] = _proc_rss_gb(proc) if rc is None else None
+                    state["server"] = getattr(proc, "worker", state.get("server"))
+                    if rc is not None:
+                        break
+                    time.sleep(poll_sleep)
+                if rc == 0:
+                    state["local_frac"] = 1.0
+        except JobCancelled:
+            if proc is not None:
+                _terminate(proc)
+            state["cancelled"] = True
+            state["finished"] = True
+            return {"task": task, "cancelled": True}
+        except Exception as e:  # noqa: BLE001
+            if sandbox_unavailable_cls is not None and isinstance(e, sandbox_unavailable_cls):
+                raise
+            err_msg = "patient %s: %s" % (pid, e)
+            rc = 1
+        finally:
+            if proc is not None:
+                _unregister_job_proc(job_id, proc)
+            state["rss_gb"] = None
+            state["finished"] = True
         ok = (rc == 0 and not err_msg)
-        if ok:
-            completed += 1
-        else:
+        if not ok:
             tail = tail_file(logp, 4000)
             err_msg = err_msg or ("patient %s: process exited with code %s" % (pid, rc))
             try:
-                with open(logpath, "a") as lf:
-                    lf.write("\n=== patient %d/%d %s FAILED: %s ===\n%s\n" % (idx + 1, total, pid, err_msg, tail))
+                with _JOB_LOG_LOCK:
+                    with open(logpath, "a") as lf:
+                        lf.write("\n=== patient %d/%d %s FAILED: %s ===\n%s\n" % (
+                            idx + 1, total, pid, err_msg, tail))
             except OSError:
                 pass
-        patient_outputs.append({
+        output = {
             "patient_id": pid, "ok": ok, "outdir": pdir, "log_path": logp, "error": err_msg,
-            "param_mods": dict(pat.get("param_mods") or {}),
-            "details": pat.get("assigned_mutations") or [],
-            "sample_ids": pat.get("sample_ids") or [],
-            "mutation_count": pat.get("mutation_count", 0),
-            "unassigned_mutation_count": pat.get("unassigned_mutation_count", 0),
-        })
-        if err_msg and ("disk limit exceeded" in err_msg or "memory limit exceeded" in err_msg):
-            status["status"] = "failed"
-            status["progress"]["stage"] = "failed"
-            status["progress"]["detail"] = err_msg
-            status["error"] = err_msg
+            "param_mods": dict(task["pat"].get("param_mods") or {}),
+            "details": task["pat"].get("assigned_mutations") or [],
+            "sample_ids": task["pat"].get("sample_ids") or [],
+            "mutation_count": task["pat"].get("mutation_count", 0),
+            "unassigned_mutation_count": task["pat"].get("unassigned_mutation_count", 0),
+        }
+        return {"task": task, "output": output}
+
+    concurrency = min(total, _cohort_concurrency() if use_sandbox else 1)
+    pending_tasks = list(tasks)
+    active = {}
+    results_by_idx = {}
+    launch_pause_until = 0.0
+    unavailable_streak = 0
+    last_disk_check = 0.0
+    abort_error = None
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, concurrency))
+    try:
+        while len(results_by_idx) < total:
+            _check_job_cancelled(job_id)
+            now = time.time()
+            while len(active) < concurrency and pending_tasks and now >= launch_pause_until:
+                task = pending_tasks.pop(0)
+                task["state"].update({
+                    "started": False, "finished": False, "cancelled": False,
+                    "done_steps": None, "local_frac": 0.0, "rss_gb": None, "server": None,
+                })
+                fut = executor.submit(run_patient_task, task)
+                active[fut] = task
+            if active:
+                done, _ = concurrent.futures.wait(
+                    list(active.keys()), timeout=poll_sleep,
+                    return_when=concurrent.futures.FIRST_COMPLETED,
+                )
+            else:
+                done = set()
+                if pending_tasks:
+                    time.sleep(min(poll_sleep, 1.0))
+            for fut in done:
+                task = active.pop(fut)
+                try:
+                    res = fut.result()
+                except JobCancelled:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    if sandbox_unavailable_cls is not None and isinstance(e, sandbox_unavailable_cls):
+                        task["state"]["finished"] = True
+                        pending_tasks.insert(0, task)
+                        launch_pause_until = time.time() + min(5.0, max(0.5, poll_sleep))
+                        unavailable_streak += 1
+                        continue
+                    raise
+                if res.get("cancelled"):
+                    raise JobCancelled()
+                if res.get("output") is not None:
+                    results_by_idx[task["idx"]] = res
+                    unavailable_streak = 0
+                    launch_pause_until = 0.0
+            if not active and pending_tasks and unavailable_streak >= 3 and sandbox_unavailable_cls is not None:
+                raise sandbox_unavailable_cls("no sandbox worker available for cohort patients")
+
+            now = time.time()
+            processed = len(results_by_idx)
+            completed = sum(1 for r in results_by_idx.values()
+                            if r.get("output") and r["output"].get("ok"))
+            active_tasks = list(active.values())
+            local_sum = 0.0
+            active_parts = []
+            servers = []
+            rss_total = 0.0
+            any_rss = False
+            for t in active_tasks:
+                stt = t["state"]
+                lf = float(stt.get("local_frac") or 0.0)
+                local_sum += min(max(lf, 0.0), 1.0)
+                ds = stt.get("done_steps")
+                es = stt.get("expected_steps")
+                step_txt = ""
+                if ds is not None and es:
+                    try:
+                        step_txt = " step %d/%d" % (int(ds), int(es))
+                    except Exception:
+                        step_txt = ""
+                active_parts.append(t["pid"] + step_txt)
+                srv = stt.get("server")
+                if srv and srv not in servers:
+                    servers.append(srv)
+                rss = stt.get("rss_gb")
+                if rss is not None:
+                    any_rss = True
+                    rss_total += float(rss)
+            frac_units = processed + (min(local_sum, float(concurrency)) if active_tasks else 0.0)
+            frac = min(0.995, frac_units / float(total)) if total else 0.0
+            elapsed = int(now - t_start)
+            status["progress"].update({
+                "stage": "running", "fraction": frac, "elapsed_seconds": elapsed,
+                "eta_seconds": None, "cohort_total": total, "cohort_completed": completed,
+                "cohort_active": len(active_tasks),
+                "cohort_active_patients": [t["pid"] for t in active_tasks],
+            })
+            if frac > 0.005 and processed < total:
+                status["progress"]["eta_seconds"] = int(max(0, elapsed * (1.0 - frac) / frac))
+            if processed >= total:
+                status["progress"]["fraction"] = 1.0
+                status["progress"]["eta_seconds"] = None
+            if active_parts:
+                status["progress"]["detail"] = "%d/%d completed · %d active: %s" % (
+                    processed, total, len(active_tasks), ", ".join(active_parts))
+                first = active_tasks[0]
+                status["progress"]["cohort_patient_index"] = first["idx"] + 1
+                status["progress"]["cohort_current_patient"] = first["pid"]
+            else:
+                status["progress"]["detail"] = "%d/%d completed" % (processed, total)
+            if servers:
+                status["progress"]["server"] = ", ".join(servers)
+            if any_rss:
+                status["resources"]["rss_gb"] = round(rss_total, 3)
+            if now - last_disk_check > 15:
+                last_disk_check = now
+                try:
+                    dgb = dir_size_bytes(jobdir) / 1024 ** 3
+                    status["resources"]["disk_gb"] = round(dgb, 3)
+                    if dgb > JOB_DISK_LIMIT_GB:
+                        abort_error = "disk limit exceeded (%.1f GiB > %s GiB); job terminated" % (
+                            dgb, JOB_DISK_LIMIT_GB)
+                except OSError:
+                    pass
+            if any_rss and rss_total > MEM_LIMIT_GB:
+                abort_error = "memory limit exceeded (%.1f GiB > %s GiB); job terminated" % (
+                    rss_total, MEM_LIMIT_GB)
+            if abort_error:
+                _terminate_job_procs(job_id)
+                if active:
+                    try:
+                        concurrent.futures.wait(list(active.keys()), timeout=10)
+                    except Exception:
+                        pass
+                raise RuntimeError(abort_error)
+            _check_job_cancelled(job_id)
             write_status(job_id, status)
-            return
+    finally:
+        for fut in list(active.keys()):
+            fut.cancel()
+        executor.shutdown(wait=True)
+        if _is_job_cancelled(job_id):
+            _terminate_job_procs(job_id)
+    patient_outputs = [
+        results_by_idx[i]["output"] for i in range(total)
+        if i in results_by_idx and results_by_idx[i].get("output") is not None
+    ]
+    completed = sum(1 for po in patient_outputs if po.get("ok"))
     n_done = sum(1 for po in patient_outputs if po.get("ok"))
+    _check_job_cancelled(job_id)
     if n_done == 0:
         err = "all %d patient simulations failed" % total
         status["status"] = "failed"
@@ -1228,6 +1493,7 @@ def _run_cohort_job(job_id, spec, jobdir, outdir, logpath, env, status, t_start,
         shutil.rmtree(patients_root, ignore_errors=True)
     except Exception:
         pass
+    _check_job_cancelled(job_id)
     status["status"] = "done"
     status["progress"].update({
         "stage": "done", "fraction": 1.0, "eta_seconds": 0,
@@ -1245,8 +1511,9 @@ def _run_cohort_job(job_id, spec, jobdir, outdir, logpath, env, status, t_start,
 
 def run_job(job_id):
     status = read_status(job_id)
-    if not status:
+    if not status or status.get("status") == "cancelled":
         return
+    _check_job_cancelled(job_id)
     spec = status["spec"]
     jobdir, _p = job_paths(job_id)
     outdir = os.path.join(jobdir, "output")
@@ -1324,6 +1591,8 @@ def run_job(job_id):
         try:
             _run_cohort_job(job_id, spec, jobdir, outdir, logpath, env, status, t_start,
                             base_name, base_seed, _model_manifest, _model_dir, _signal_parameters)
+        except JobCancelled:
+            raise
         except Exception as e:  # noqa: BLE001
             if sandbox_client_mod is not None and isinstance(e, sandbox_client_mod.SandboxUnavailableError):
                 raise
@@ -1335,6 +1604,7 @@ def run_job(job_id):
             write_status(job_id, status)
         return
     for ci, cond in enumerate(conditions):
+        _check_job_cancelled(job_id)
         cond_name = cond["name"]
         cond_spec = _single_condition_spec(dict(spec, conditions=conditions), ci) if multi else dict(spec)
         if not multi:
@@ -1417,6 +1687,7 @@ def run_job(job_id):
                 if n_rep > 1:
                     logf.write("replicate %d/%d seed=%d\n" % (rk + 1, n_rep, rep_seed))
                 logf.flush()
+                _check_job_cancelled(job_id)
                 if use_sandbox:
                     if spec.get("mode") == "spatial":
                         extra = {}
@@ -1433,10 +1704,14 @@ def run_job(job_id):
                 else:
                     proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=JULIA_DIR,
                                             env=env, start_new_session=True)
+                _register_job_proc(job_id, proc)
+                _check_job_cancelled(job_id)
                 last_disk_check = 0.0
                 total_hint = None
                 while True:
+                    _check_job_cancelled(job_id)
                     rc = proc.poll()
+                    _check_job_cancelled(job_id)
                     _record_sandbox_server(status, proc)
                     now = time.time()
                     elapsed = int(now - t_start)
@@ -1507,10 +1782,12 @@ def run_job(job_id):
                         _terminate(proc)
                         rc = proc.wait()
                         break
+                    _check_job_cancelled(job_id)
                     write_status(job_id, status)
                     if rc is not None:
                         break
                     time.sleep(5)
+                _unregister_job_proc(job_id, proc)
             # Keep a combined human-readable condition log while progress uses the per-replicate log.
             if n_rep > 1 and rc == 0:
                 try:
@@ -1550,6 +1827,7 @@ def run_job(job_id):
                 if rundirs:
                     spatial_rundirs.append(rundirs[-1])
         # --- import result for this condition ---
+        _check_job_cancelled(job_id)
         status["progress"]["stage"] = "importing"
         if multi:
             status["progress"]["fraction"] = float(ci + 1) / n_conditions
@@ -1681,9 +1959,23 @@ def worker_loop():
         job_id = job_queue.get()
         try:
             run_job(job_id)
+        except JobCancelled:
+            st = read_status(job_id)
+            if st and st.get("status") != "cancelled":
+                st["status"] = "cancelled"
+                st["error"] = "cancelled by user"
+                st["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                progress = st.get("progress") if isinstance(st.get("progress"), dict) else {}
+                progress["stage"] = "cancelled"
+                progress["eta_seconds"] = 0
+                progress["detail"] = "cancelled by user"
+                st["progress"] = progress
+                write_status(job_id, st)
         except Exception as e:  # noqa: BLE001
-            if sandbox_client_mod is not None and isinstance(e, sandbox_client_mod.SandboxUnavailableError):
-                st = read_status(job_id)
+            st = read_status(job_id)
+            if st and st.get("status") == "cancelled":
+                pass
+            elif sandbox_client_mod is not None and isinstance(e, sandbox_client_mod.SandboxUnavailableError):
                 if st:
                     st["status"] = "queued"
                     st["error"] = None
@@ -1695,12 +1987,12 @@ def worker_loop():
                     write_status(job_id, st)
                     _requeue_job_later(job_id, 5.0)
             else:
-                st = read_status(job_id)
                 if st:
                     st["status"] = "failed"
                     st["error"] = str(e)
                     write_status(job_id, st)
         finally:
+            _clear_job_runtime(job_id)
             job_queue.task_done()
 
 
@@ -2419,6 +2711,15 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         path = u.path
         try:
+            m = re.match(r"^/api/jobs/([^/]+)/cancel$", path)
+            if m:
+                jid = urllib.parse.unquote(m.group(1))
+                if not slug_ok(jid):
+                    return self._err(400, "invalid job id")
+                st = cancel_job(jid)
+                if not st:
+                    return self._err(404, "unknown job")
+                return self._json({"ok": True, "id": jid, "status": st.get("status")})
             # ---- cohort dataset upload / editing / OncoKB / analysis ----
             if cohort_mod is not None:
                 if path == "/api/cohort/upload":
