@@ -1019,10 +1019,15 @@ pre.log-view { max-height: 460px; }
 .cohort-effect-badge.effect-lof { background: #fdf0ef; color: #b42318; }
 .cohort-effect-badge.effect-neutral { background: #eef2f7; color: #5d6b7a; }
 .cohort-rules-host { margin: 10px 0 8px; display: flex; flex-direction: column; gap: 8px; }
-.cohort-rule-row { display: grid; grid-template-columns: minmax(200px, 2fr) minmax(160px, 1.2fr) 100px minmax(120px, 1fr) auto; gap: 8px; align-items: end; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
-.cohort-rule-row .field { margin: 0; }
+.cohort-rule-row { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: flex-end; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+.cohort-rule-row .field { margin: 0; flex: 1 1 145px; min-width: 120px; }
+.cohort-rule-row .cohort-rule-species-wrap { flex: 1.5 1 190px; }
+.cohort-rule-row .cohort-rule-time-wrap, .cohort-rule-row .cohort-rule-threshold-wrap { flex: 0 1 125px; }
+.cohort-rule-row .cohort-rule-remove { flex: 0 0 auto; margin-bottom: 3px; }
 .cohort-rule-row select, .cohort-rule-row input { width: 100%; }
 .cohort-strat-controls { align-items: end; }
+.cohort-series-controls { align-items: end; }
+.cohort-series-controls .grow { flex: 1 1 340px; max-width: 620px; }
 .cohort-km-wrap { background: #fff; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px; margin: 8px 0 10px; overflow-x: auto; }
 .cohort-km-wrap canvas { display: block; width: 100%; max-width: 100%; height: auto; }
 .cohort-stats { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
@@ -1059,7 +1064,7 @@ tr.cohort-sig td { background: #f3fbf6; }
 .figure-km-card #cohortFigureTable table { margin-top: 2px; }
 @media (max-width: 860px) {
   .cohort-grid-top { grid-template-columns: minmax(0, 1fr); }
-  .cohort-rule-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .cohort-rule-row .field { flex: 1 1 100%; }
 }
 
 /* Published-result reproduction panel (New run) and collapsible featured tray (Results) */

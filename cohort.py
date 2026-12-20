@@ -55,6 +55,9 @@ _DATASET_LOCK = threading.RLock()
 _TABLE_CACHE = {"mtime": None, "rows": None}
 _BUILTIN_ENSURED = False
 _BUILTIN_DATASETS_ENSURED = False
+_COHORT_SERIES_CACHE = OrderedDict()
+_COHORT_SERIES_CACHE_LOCK = threading.RLock()
+_COHORT_SERIES_CACHE_MAX = 16
 
 
 # ---------------------------------------------------------------------------
@@ -2288,6 +2291,180 @@ def ensure_builtin_cohort_results(force=False):
     return metas
 
 
+def _metric_species_base(name):
+    return re.sub(r"^(avg|peak|final|auc)_", "", str(name or "").strip())
+
+
+def cohort_species_catalog(meta=None, catalog=None):
+    """Ordered species/measurement names available for cohort plots and rules."""
+    cat = catalog or (meta or {}).get("metrics_catalog") or {}
+    names = set()
+    for name in cat.get("all") or []:
+        base = _metric_species_base(name)
+        if base:
+            names.add(base)
+    if "n_tumour" not in names:
+        names.add("n_tumour")
+    counts = set(_COUNT_BASES)
+    return sorted(names, key=lambda n: (
+        0 if n == "n_tumour" else (1 if n in counts else 2),
+        n.lower(),
+    ))
+
+
+def _normalise_species_request(value):
+    s = str(value or "").strip()
+    if not s:
+        return "n_tumour"
+    for pref in ("mean_", "sd_", "rep_sd_", "avg_", "peak_", "final_", "auc_"):
+        if s.startswith(pref) and len(s) > len(pref):
+            s = s[len(pref):]
+            break
+    return s
+
+
+def resolve_cohort_species(meta, requested, catalog=None):
+    raw = str(requested or "").strip()
+    norm = _normalise_species_request(raw)
+    options = cohort_species_catalog(meta, catalog)
+    if not raw:
+        return "n_tumour" if "n_tumour" in options else (options[0] if options else None)
+    by_lower = {str(x).lower(): str(x) for x in options}
+    return by_lower.get(raw.lower()) or by_lower.get(norm.lower())
+
+
+def _load_patient_points(rdir, patient, species):
+    safe = str(patient.get("safe_id") or "").strip() or safe_id(str(patient.get("patient_id") or ""), "patient")
+    pdir = os.path.join(rdir, "patients", safe)
+    for fn in ("species_series.csv", "series.csv"):
+        path = os.path.join(pdir, fn)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, newline="", encoding="utf-8-sig") as f:
+                rd = csv.reader(f)
+                header = next(rd, None)
+                if not header:
+                    continue
+                col = None
+                for cand in (species, "mean_" + species):
+                    if cand in header:
+                        col = header.index(cand)
+                        break
+                if col is None:
+                    continue
+                tcol = 0
+                for want in ("time_h", "time"):
+                    if want in header:
+                        tcol = header.index(want)
+                        break
+                pts = []
+                for row in rd:
+                    if len(row) <= max(tcol, col):
+                        continue
+                    t = _safe_float(row[tcol])
+                    v = _safe_float(row[col])
+                    if t is not None and v is not None:
+                        pts.append([t, v])
+                if pts:
+                    pts.sort(key=lambda p: p[0])
+                    return pts
+        except Exception:
+            continue
+    return []
+
+
+def cohort_patient_series_map(slug, species):
+    """Map patient_id -> [[time_h, value], ...] for one species."""
+    if not slug or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(slug)):
+        return {}
+    species = _normalise_species_request(species)
+    rdir = os.path.join(RESULTS_ROOT, slug)
+    meta_path = os.path.join(rdir, "metadata.json")
+    meta = _json_load(meta_path)
+    if not isinstance(meta, dict) or str(meta.get("kind")).lower() != "cohort":
+        return {}
+    try:
+        stamp = os.path.getmtime(meta_path)
+    except OSError:
+        stamp = 0
+    cache_key = (slug, stamp, species)
+    with _COHORT_SERIES_CACHE_LOCK:
+        cached = _COHORT_SERIES_CACHE.get(cache_key)
+        if cached is not None:
+            _COHORT_SERIES_CACHE.move_to_end(cache_key)
+            return dict(cached)
+    pdata = _json_load(os.path.join(rdir, "patients.json"), {}) or {}
+    patients = pdata.get("patients") or []
+    out = OrderedDict()
+    for p in patients:
+        if p.get("status") not in (None, "completed"):
+            continue
+        pid = str(p.get("patient_id"))
+        pts = _load_patient_points(rdir, p, species)
+        if pts:
+            out[pid] = pts
+    with _COHORT_SERIES_CACHE_LOCK:
+        _COHORT_SERIES_CACHE[cache_key] = out
+        _COHORT_SERIES_CACHE.move_to_end(cache_key)
+        while len(_COHORT_SERIES_CACHE) > _COHORT_SERIES_CACHE_MAX:
+            _COHORT_SERIES_CACHE.popitem(last=False)
+    return dict(out)
+
+
+def _interp_points(pts, t):
+    if not pts or t is None:
+        return None
+    t = _safe_float(t)
+    if t is None:
+        return None
+    first_t, last_t = pts[0][0], pts[-1][0]
+    if t < first_t - 1e-9 or t > last_t + 1e-9:
+        return None
+    if abs(t - first_t) <= 1e-9:
+        return pts[0][1]
+    if abs(t - last_t) <= 1e-9:
+        return pts[-1][1]
+    lo, hi = 0, len(pts) - 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if pts[mid][0] <= t:
+            lo = mid
+        else:
+            hi = mid
+    t0, v0 = pts[lo]
+    t1, v1 = pts[hi]
+    if t1 <= t0:
+        return v1
+    return v0 + (v1 - v0) * ((t - t0) / (t1 - t0))
+
+
+def cohort_patient_series(slug, species=None):
+    """Per-patient time series for one species/measurement."""
+    payload = cohort_payload(slug)
+    if not payload:
+        raise KeyError("unknown cohort result")
+    meta = payload["metadata"]
+    canonical = resolve_cohort_species(meta, species, payload.get("metrics_catalog"))
+    if not canonical:
+        raise ValueError("unknown species: %s" % (species,))
+    series_map = cohort_patient_series_map(slug, canonical)
+    patients_out = [{"patient_id": pid, "points": pts} for pid, pts in series_map.items()]
+    times = [p[0] for pts in series_map.values() for p in pts if pts]
+    return {
+        "slug": slug,
+        "species": canonical,
+        "label": canonical,
+        "species_catalog": payload.get("species_catalog") or cohort_species_catalog(meta, payload.get("metrics_catalog")),
+        "duration_h": meta.get("duration_h"),
+        "n_patients": len(patients_out),
+        "patients": patients_out,
+        "has_series": bool(patients_out),
+        "time_min": min(times) if times else None,
+        "time_max": max(times) if times else None,
+    }
+
+
 def cohort_payload(slug):
     """Return metadata + patient metadata + metrics + catalog for a cohort result."""
     if not slug or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(slug)):
@@ -2309,6 +2486,7 @@ def cohort_payload(slug):
         "duration_h": meta.get("duration_h"),
         "n_founders": meta.get("n_founders"),
         "seed": meta.get("seed"),
+        "has_patient_series": any(p.get("status") == "completed" and p.get("output_dir") for p in patients),
     }
     fp = _json_load(os.path.join(rdir, "figure_presets.json"), None)
     return {
@@ -2317,6 +2495,7 @@ def cohort_payload(slug):
         "patients": patients,
         "metrics": metrics,
         "metrics_catalog": catalog,
+        "species_catalog": cohort_species_catalog(meta, catalog),
         "clinical_metrics": meta.get("clinical_metrics") or [],
         "summary": summary,
         "figure_presets": fp if isinstance(fp, dict) else None,
@@ -2785,11 +2964,9 @@ def cohort_analysis(slug, body=None):
     # Rule evaluation
     rules_raw = body.get("rules") if isinstance(body.get("rules"), list) else []
     rules = []
+    time_series_cache = {}
     for r in rules_raw:
         if not isinstance(r, dict):
-            continue
-        metric = str(r.get("metric") or "").strip()
-        if not metric:
             continue
         mode = str(r.get("mode") or "avg").strip().lower()
         if mode not in ("avg", "mean", "average", "median", "custom"):
@@ -2798,7 +2975,45 @@ def cohort_analysis(slug, body=None):
         if op not in (">=", ">", "<=", "<", "=="):
             op = ">="
         threshold = _safe_float(r.get("threshold"))
-        rules.append({"metric": metric, "mode": mode, "op": op, "threshold": threshold})
+        species_req = str(r.get("species") or "").strip()
+        metric = str(r.get("metric") or "").strip()
+        if species_req:
+            canonical = resolve_cohort_species(meta, species_req, payload.get("metrics_catalog"))
+            species = canonical or _normalise_species_request(species_req)
+            basis = str(r.get("basis") or r.get("value_mode") or "peak").strip().lower()
+            if basis in ("specific_time", "specific", "time_point", "timepoint", "time"):
+                basis = "time"
+            elif basis != "peak":
+                basis = "peak"
+            time_h = _safe_float(r.get("time_h"))
+            if basis == "time" and (time_h is None or time_h < 0):
+                continue
+            rules.append({
+                "metric": None, "species": species, "basis": basis,
+                "time_h": time_h if basis == "time" else None,
+                "mode": mode, "op": op, "threshold": threshold,
+            })
+            if basis == "time" and species not in time_series_cache:
+                time_series_cache[species] = cohort_patient_series_map(slug, species)
+        elif metric:
+            rules.append({"metric": metric, "species": None, "basis": None, "time_h": None,
+                          "mode": mode, "op": op, "threshold": threshold})
+
+    def _rule_value(pid, row_metrics, rule):
+        if rule.get("species"):
+            if rule.get("basis") == "time":
+                pts = (time_series_cache.get(rule["species"]) or {}).get(pid)
+                return _interp_points(pts, rule.get("time_h"))
+            return _safe_float((row_metrics or {}).get("peak_" + rule["species"]))
+        return _safe_float((row_metrics or {}).get(rule.get("metric")))
+
+    def _rule_label(rule):
+        if rule.get("species"):
+            if rule.get("basis") == "time":
+                return "%s at %s h" % (rule["species"], _fmt_num(rule.get("time_h")))
+            return "%s peak" % rule["species"]
+        return (payload["metrics_catalog"].get("labels") or {}).get(rule["metric"], rule["metric"])
+
     # compute thresholds for avg/median from all subjects with finite metric (across valid survival cohort? use all completed patients with finite metric)
     rule_eval = []
     for rule in rules:
@@ -2806,7 +3021,8 @@ def cohort_analysis(slug, body=None):
         for p in patients:
             if p.get("status") not in (None, "completed"):
                 continue
-            v = _safe_float((metrics.get(str(p.get("patient_id"))) or {}).get(rule["metric"]))
+            pid = str(p.get("patient_id"))
+            v = _rule_value(pid, metrics.get(pid) or {}, rule)
             if v is not None:
                 vals_all.append(v)
         if rule["mode"] in ("avg", "mean", "average", "median"):
@@ -2828,8 +3044,11 @@ def cohort_analysis(slug, body=None):
             rule["resolved_threshold"] = threshold
             rule["threshold_source"] = "custom"
         rule_eval.append({
-            "metric": rule["metric"],
-            "label": (payload["metrics_catalog"].get("labels") or {}).get(rule["metric"], rule["metric"]),
+            "metric": rule.get("metric") or rule.get("species"),
+            "species": rule.get("species"),
+            "basis": rule.get("basis"),
+            "time_h": rule.get("time_h"),
+            "label": _rule_label(rule),
             "mode": rule["mode"], "op": rule["op"],
             "threshold": round(threshold, 8) if threshold is not None and math.isfinite(threshold) else None,
             "n_above": sum(1 for v in vals_all if threshold is not None and _cmp(v, rule["op"], threshold)),
@@ -2848,8 +3067,7 @@ def cohort_analysis(slug, body=None):
         bin_vals = []
         ok = True
         for rule in rules:
-            raw_v = row["metrics"].get(rule["metric"])
-            v = _safe_float(raw_v)
+            v = _rule_value(row["patient_id"], row["metrics"], rule)
             thr = rule.get("resolved_threshold")
             if v is None or thr is None:
                 ok = False
@@ -2860,8 +3078,10 @@ def cohort_analysis(slug, body=None):
             continue
         parts = []
         for rule, high in zip(rules, bin_vals):
-            base = re.sub(r"^(avg|peak|final|auc)_", "", rule["metric"])
-            short = (payload["metrics_catalog"].get("labels") or {}).get(rule["metric"], rule["metric"])
+            if rule.get("species"):
+                base = rule["species"] + (" at %s h" % _fmt_num(rule.get("time_h")) if rule.get("basis") == "time" else " peak")
+            else:
+                base = _metric_species_base(rule["metric"])
             # compact readable label
             lab = (("low " if rule["op"] in ("<", "<=") else "high ") if high else ("high " if rule["op"] in ("<", "<=") else "low ")) + base
             if rule.get("threshold_source") == "custom":

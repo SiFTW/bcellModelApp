@@ -710,21 +710,6 @@
   /* ---------------------------------------------------------------------
    * Cohort result view
    * --------------------------------------------------------------------- */
-  function metricOptionsHtml(catalog, selected, filterGroup) {
-    const labels = (catalog && catalog.labels) || {};
-    const groups = (catalog && catalog.groups) || {};
-    const names = (catalog && catalog.all) || [];
-    const protein = names.filter(n => groups[n] !== 'count');
-    const counts = names.filter(n => groups[n] === 'count');
-    const opts = [];
-    if (filterGroup === 'protein' || !filterGroup) {
-      if (protein.length) opts.push('<optgroup label="Protein abundance / model metrics">' + protein.map(n => '<option value="' + esc(n) + '"' + (n === selected ? ' selected' : '') + '>' + esc(labels[n] || n) + ' (' + esc(n) + ')</option>').join('') + '</optgroup>');
-    }
-    if (filterGroup === 'count' || !filterGroup) {
-      if (counts.length) opts.push('<optgroup label="Cell count / event metrics">' + counts.map(n => '<option value="' + esc(n) + '"' + (n === selected ? ' selected' : '') + '>' + esc(labels[n] || n) + ' (' + esc(n) + ')</option>').join('') + '</optgroup>');
-    }
-    return opts.join('');
-  }
   function defaultProteinMetric(catalog) {
     const all = (catalog && catalog.all) || [];
     const groups = (catalog && catalog.groups) || {};
@@ -732,13 +717,6 @@
     for (const p of pref) if (all.includes(p)) return p;
     const hit = all.find(n => groups[n] !== 'count' && n.startsWith('avg_')) || all.find(n => groups[n] !== 'count') || all[0] || '';
     return hit;
-  }
-  function nextProteinMetric(catalog, used) {
-    const all = (catalog && catalog.all) || [];
-    const groups = (catalog && catalog.groups) || {};
-    const cand = all.find(n => groups[n] !== 'count' && n.startsWith('avg_') && !used.includes(n)) ||
-      all.find(n => groups[n] !== 'count' && !used.includes(n)) || all.find(n => !used.includes(n)) || '';
-    return cand;
   }
   function drawKM(canvas, strata) {
     if (!canvas) return;
@@ -821,6 +799,153 @@
     // N at risk labels maybe bottom omitted
   }
   function clamp01(v) { return !Number.isFinite(v) ? 0 : Math.max(0, Math.min(1, v)); }
+  const COHORT_SERIES_PALETTE = ['#24507a', '#b7791f', '#1b7a6e', '#c0392b', '#7d3c98', '#2e86ab', '#e67e22', '#16a085', '#8e44ad', '#922b21'];
+  function deriveSpeciesCatalog(catalog) {
+    const seen = new Set();
+    const out = [];
+    ((catalog && catalog.all) || []).forEach(name => {
+      const base = String(name || '').replace(/^(avg|peak|final|auc)_/, '');
+      if (base && !seen.has(base)) { seen.add(base); out.push(base); }
+    });
+    if (!seen.has('n_tumour')) out.push('n_tumour');
+    const counts = new Set(['n_tumour', 'n_genmax', 'births', 'deaths_mito', 'deaths_other']);
+    return out.sort((a, b) => {
+      if (a === 'n_tumour') return -1;
+      if (b === 'n_tumour') return 1;
+      const ca = counts.has(a), cb = counts.has(b);
+      if (ca !== cb) return ca ? -1 : 1;
+      return a.localeCompare(b);
+    });
+  }
+  function resolveSpeciesChoice(raw, options) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    const by = {};
+    (options || []).forEach(o => { by[String(o).toLowerCase()] = String(o); });
+    const direct = by[s.toLowerCase()];
+    if (direct) return direct;
+    const stripped = s.replace(/^(mean_|sd_|rep_sd_|avg_|peak_|final_|auc_)/i, '');
+    return by[stripped.toLowerCase()] || '';
+  }
+  function baseSpeciesFromMetric(metric) {
+    return String(metric || '').replace(/^(avg|peak|final|auc)_/, '');
+  }
+  function niceCohortTicks(min, max, count) {
+    if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return [min];
+    const rough = (max - min) / Math.max(1, count || 5);
+    const mag = Math.pow(10, Math.floor(Math.log10(rough)));
+    const norm = rough / mag;
+    let step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
+    const out = [];
+    const start = Math.ceil((min - 1e-12) / step) * step;
+    for (let v = start; v <= max + 1e-9; v += step) out.push(parseFloat(v.toPrecision(12)));
+    return out.length ? out : [min, max];
+  }
+  function interpPointAt(pts, t) {
+    if (!pts || !pts.length || t < pts[0][0] - 1e-9 || t > pts[pts.length - 1][0] + 1e-9) return null;
+    if (Math.abs(t - pts[0][0]) <= 1e-9) return pts[0][1];
+    if (Math.abs(t - pts[pts.length - 1][0]) <= 1e-9) return pts[pts.length - 1][1];
+    let lo = 0, hi = pts.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (pts[mid][0] <= t) lo = mid; else hi = mid;
+    }
+    const a = pts[lo], b = pts[hi];
+    if (b[0] <= a[0]) return b[1];
+    return a[1] + (b[1] - a[1]) * ((t - a[0]) / (b[0] - a[0]));
+  }
+  function drawCohortTrajectories(canvas, data) {
+    if (!canvas) return;
+    const W = 980, H = 390;
+    canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
+    const patients = (data && Array.isArray(data.patients)) ? data.patients : [];
+    const series = patients.map(p => ({
+      id: p && p.patient_id,
+      points: ((p && Array.isArray(p.points)) ? p.points : [])
+        .map(pt => [Number(pt && pt[0]), Number(pt && pt[1])])
+        .filter(pt => Number.isFinite(pt[0]) && Number.isFinite(pt[1]))
+    })).filter(s => s.points.length);
+    let tmin = Infinity, tmax = -Infinity, ymin = Infinity, ymax = -Infinity;
+    series.forEach(s => s.points.forEach(pt => {
+      if (pt[0] < tmin) tmin = pt[0]; if (pt[0] > tmax) tmax = pt[0];
+      if (pt[1] < ymin) ymin = pt[1]; if (pt[1] > ymax) ymax = pt[1];
+    }));
+    if (!series.length) {
+      ctx.fillStyle = '#64748b'; ctx.font = '13px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('No per-patient trajectory data stored for this cohort result.', W / 2, H / 2);
+      return;
+    }
+    if (tmax <= tmin) tmax = tmin + 1;
+    if (ymax <= ymin) ymax = ymin + 1;
+    const padL = 76, padR = 24, padT = 24, padB = 50;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const yLo = ymin >= 0 ? 0 : ymin;
+    const yHi = Math.max(ymax, yLo + 1);
+    const yMax = yHi + (yHi - yLo) * 0.06;
+    const xTicks = niceCohortTicks(tmin, tmax, 5);
+    const yTicks = niceCohortTicks(yLo, yMax, 5);
+    const X = t => padL + ((Number(t) - tmin) / (tmax - tmin)) * plotW;
+    const Y = v => padT + (1 - (Number(v) - yLo) / (yMax - yLo)) * plotH;
+    ctx.font = '11px sans-serif';
+    yTicks.forEach(tv => {
+      const y = Y(tv);
+      if (y < padT - 1 || y > padT + plotH + 1) return;
+      ctx.strokeStyle = '#eef1f5'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+      ctx.fillStyle = '#5d6b7a'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+      ctx.fillText(fmt(tv, tv >= 100 ? 0 : 2), padL - 6, y);
+    });
+    xTicks.forEach(tv => {
+      const x = X(tv);
+      if (x < padL - 1 || x > padL + plotW + 1) return;
+      ctx.strokeStyle = '#eef1f5'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + plotH); ctx.stroke();
+      ctx.fillStyle = '#5d6b7a'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      ctx.fillText(fmt(tv, tv >= 100 ? 0 : 1), x, padT + plotH + 6);
+    });
+    ctx.strokeStyle = '#9aa8b6'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, padT + plotH); ctx.lineTo(padL + plotW, padT + plotH); ctx.stroke();
+    ctx.save();
+    ctx.beginPath(); ctx.rect(padL, padT, plotW, plotH); ctx.clip();
+    series.forEach((s, i) => {
+      ctx.strokeStyle = COHORT_SERIES_PALETTE[i % COHORT_SERIES_PALETTE.length];
+      ctx.globalAlpha = series.length > 40 ? 0.32 : 0.55;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      s.points.forEach((pt, k) => { if (k === 0) ctx.moveTo(X(pt[0]), Y(pt[1])); else ctx.lineTo(X(pt[0]), Y(pt[1])); });
+      ctx.stroke();
+    });
+    ctx.globalAlpha = 1;
+    if (series.length > 1) {
+      const timeMap = new Map();
+      series.forEach(s => s.points.forEach(pt => { timeMap.set(pt[0].toFixed(8), pt[0]); }));
+      const times = Array.from(timeMap.values()).sort((a, b) => a - b);
+      const meanPts = [];
+      times.forEach(t => {
+        let sum = 0, n = 0;
+        series.forEach(s => { const v = interpPointAt(s.points, t); if (v !== null) { sum += v; n++; } });
+        if (n) meanPts.push([t, sum / n]);
+      });
+      if (meanPts.length) {
+        ctx.strokeStyle = '#111827'; ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        meanPts.forEach((pt, k) => { if (k === 0) ctx.moveTo(X(pt[0]), Y(pt[1])); else ctx.lineTo(X(pt[0]), Y(pt[1])); });
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+    const species = (data && data.species) || '';
+    ctx.fillStyle = '#334155'; ctx.font = '12px sans-serif'; ctx.textBaseline = 'alphabetic';
+    ctx.textAlign = 'center'; ctx.fillText('Time (hours)', padL + plotW / 2, H - 12);
+    ctx.save();
+    ctx.translate(16, padT + plotH / 2); ctx.rotate(-Math.PI / 2); ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+    ctx.fillText(species === 'n_tumour' ? 'Tumour cell number' : species, 0, 0);
+    ctx.restore();
+  }
 
   window.renderCohortResult = async function (app, slug, meta) {
     app.innerHTML = '<p><a href="#/results">&larr; All results</a></p><div class="loading-card">Loading cohort result…</div>';
@@ -838,12 +963,28 @@
     const catalog = payload.metrics_catalog || { all: [], protein: [], count: [], labels: {}, groups: {} };
     const clinicalMetrics = payload.clinical_metrics || [];
     const figurePresets = (payload.figure_presets && Array.isArray(payload.figure_presets.panels) && payload.figure_presets.panels.length) ? payload.figure_presets : null;
+    const speciesCatalog = (Array.isArray(payload.species_catalog) && payload.species_catalog.length)
+      ? payload.species_catalog.slice()
+      : deriveSpeciesCatalog(catalog);
+    const speciesApiAvailable = Array.isArray(payload.species_catalog);
+    const defaultSeriesSpecies = speciesCatalog.includes('n_tumour') ? 'n_tumour' : (speciesCatalog[0] || 'n_tumour');
+    const defaultRuleSpecies = (() => {
+      const base = baseSpeciesFromMetric(defaultProteinMetric(catalog));
+      if (base && speciesCatalog.includes(base)) return base;
+      if (speciesCatalog.includes('cMyc')) return 'cMyc';
+      return speciesCatalog.find(s => s !== 'n_tumour') || defaultSeriesSpecies;
+    })();
+    const speciesOptionsHtml = speciesCatalog.map(n =>
+      '<option value="' + esc(n) + '">' + (n === 'n_tumour' ? 'n_tumour (tumour cell number)' : esc(n)) + '</option>').join('');
     const state = {
       payload, slug, meta, summary, patients, metrics, catalog, clinicalMetrics,
+      speciesCatalog,
       selectedSurvival: (clinicalMetrics[0] && clinicalMetrics[0].id) || '',
       figurePresets,
       activeFigurePanelId: figurePresets ? (figurePresets.default_panel_id || figurePresets.panels[0].id) : null,
-      rules: [],
+      seriesSpecies: defaultSeriesSpecies,
+      seriesData: null,
+      rules: defaultRuleSpecies ? [{ species: defaultRuleSpecies, basis: 'peak', time_h: '', mode: 'avg', op: '>=', threshold: '' }] : [],
       analysis: null,
       regression: [],
       selectedReg: new Set(),
@@ -853,8 +994,6 @@
       multivariate: null,
       busy: false
     };
-    const defaultMetric = defaultProteinMetric(catalog);
-    if (defaultMetric) state.rules.push({ metric: defaultMetric, mode: 'avg', op: '>=', threshold: '' });
     document.title = (meta.title || slug) + ' — Cohort result';
 
     const metricCard = (() => {
@@ -883,10 +1022,24 @@
         '</section>';
     })();
 
+    const trajectoryCard = '<section class="card" id="cohortTrajectoriesCard">' +
+      '<h2 id="cohortSeriesHeading">Patient tumour cell numbers</h2>' +
+      '<p class="muted" style="font-size:12.5px">Default view: tumour cell number over time for each simulated patient. Type or choose another species/measurement to plot its per-patient trajectories.</p>' +
+      '<div class="toolbar cohort-series-controls">' +
+        '<label class="field grow" for="cohortSeriesSpecies"><span class="lbl">Species / measurement</span>' +
+          '<input type="text" id="cohortSeriesSpecies" list="cohortSpeciesList" autocomplete="off" spellcheck="false" value="' + esc(defaultSeriesSpecies) + '" placeholder="Start typing a species, e.g. n_tumour or RelBnp52n"></label>' +
+        '<div class="btn-row" style="margin:0"><button type="button" id="cohortSeriesPlotBtn" class="primary">Plot species</button></div>' +
+        '<span id="cohortSeriesInfo" class="muted"></span>' +
+      '</div>' +
+      '<div id="cohortSeriesStatus" class="status-box" style="display:none"></div>' +
+      '<div class="cohort-km-wrap"><canvas id="cohortSeriesCanvas" width="980" height="390" role="img" aria-label="Per-patient trajectories"></canvas></div>' +
+      '<div id="cohortSeriesNote" class="chart-note"></div>' +
+      '</section>';
+
     const figureCard = figurePresets ? ('<section class="card figure-km-card" id="cohortFigureKmCard">' +
       '<div class="figure-km-head"><div><h2>Published figure KM plots</h2>' +
       '<p class="muted" style="font-size:12.5px;margin:2px 0 0">Norris et al. Figure 4 / Figure 5 survival stratifications, reproduced exactly from the cohort model categories. Click a panel to switch the Kaplan–Meier plot; statistics update with the selected panel.</p></div>' +
-      '<span class="badge cohort">default view</span></div>' +
+      '<span class="badge cohort">published panels</span></div>' +
       '<div class="figure-km-tabs" id="cohortFigureTabs" role="tablist" aria-label="Published figure KM panels">' +
         figurePresets.panels.map(p => '<button type="button" role="tab" class="figure-km-tab" data-panel-id="' + esc(p.id) + '">' + esc(p.label) + '</button>').join('') +
       '</div>' +
@@ -905,7 +1058,7 @@
       '<p class="muted" style="font-size:12px;margin-top:6px">Survival statuses: <strong>event</strong> counts as death/progression/relapse; <strong>censored</strong> is living/not progressed at last follow-up. Months converted from days/years when present in the source column.</p></section>';
 
     const stratCard = '<section class="card" id="cohortStratCard"><h2>Survival stratification &amp; Kaplan–Meier</h2>' +
-      '<p class="muted" style="font-size:12.5px">Stratify patients by one or more protein abundances (or cell-count metrics) above/below the cohort average, median, or custom thresholds. With several rules, strata are the combinations of each rule (e.g. cMyc high · Cdh1 low). Log-rank test, hazard ratio (two groups) and median survival are reported with the KM curves.</p>' +
+      '<p class="muted" style="font-size:12.5px">Choose a species with autocomplete, then stratify by its peak value or by its value at a specific time (hours). Split at the cohort average, median, or a custom threshold. With several rules, strata are the combinations of each rule (e.g. cMyc peak high · RelBnp52n at 24 h low). Log-rank test, hazard ratio (two groups) and median survival are reported with the KM curves.</p>' +
       '<div class="grid-form cohort-strat-controls">' +
         '<label class="field"><span class="lbl">Survival metric</span><select id="cohortSurvivalSelect">' + clinicalMetrics.map(m => '<option value="' + esc(m.id) + '"' + (m.id === state.selectedSurvival ? ' selected' : '') + '>' + esc(m.label || m.id) + ' — ' + (m.n_valid || 0) + ' pts, ' + (m.n_events || 0) + ' events</option>').join('') + '</select></label>' +
         '<div class="field"><span class="lbl">Strata rules</span><div class="btn-row" style="margin:0"><button type="button" id="cohortAddRule">+ Add rule</button><button type="button" id="cohortRunAnalysis" class="primary">Update plot &amp; statistics</button></div></div>' +
@@ -928,10 +1081,11 @@
       '<div class="btn-row"><button type="button" id="cohortFitMulti">Fit multivariable Cox with selected predictors</button><span id="cohortMultiNote" class="muted"></span></div>' +
       '<div id="cohortMultiResult" class="table-wrap"></div></section>';
 
-    app.innerHTML = '<p><a href="#/results">&larr; All results</a></p>' + metricCard + figureCard + patientsCard + stratCard + regCard + '<div id="cohortGlobalStatus" class="status-box" style="display:none"></div>';
+    app.innerHTML = '<p><a href="#/results">&larr; All results</a></p>' + metricCard + trajectoryCard + figureCard + patientsCard + stratCard + regCard +
+      '<datalist id="cohortSpeciesList">' + speciesOptionsHtml + '</datalist>' +
+      '<div id="cohortGlobalStatus" class="status-box" style="display:none"></div>';
 
     /* helpers for this view */
-    function selectedMetricLabel(name) { return (catalog.labels || {})[name] || name; }
     function renderRules() {
       const hostEl = $('#cohortRulesHost');
       if (!hostEl) return;
@@ -940,8 +1094,14 @@
         return;
       }
       hostEl.innerHTML = state.rules.map((r, i) => {
+        const basis = r.basis === 'time' ? 'time' : 'peak';
         return '<div class="cohort-rule-row" data-i="' + i + '">' +
-          '<label class="field"><span class="lbl">Rule ' + (i + 1) + ' metric</span><select class="cohort-rule-metric" data-i="' + i + '">' + metricOptionsHtml(catalog, r.metric, null) + '</select></label>' +
+          '<label class="field cohort-rule-species-wrap"><span class="lbl">Rule ' + (i + 1) + ' species</span><input type="text" class="cohort-rule-species" data-i="' + i + '" list="cohortSpeciesList" autocomplete="off" spellcheck="false" value="' + esc(r.species || '') + '" placeholder="Type a species, e.g. RelBnp52n"></label>' +
+          '<label class="field"><span class="lbl">Stratify by</span><select class="cohort-rule-basis" data-i="' + i + '">' +
+            '<option value="peak"' + (basis === 'peak' ? ' selected' : '') + '>Peak</option>' +
+            '<option value="time"' + (basis === 'time' ? ' selected' : '') + '>Specific time</option>' +
+          '</select></label>' +
+          '<label class="field cohort-rule-time-wrap' + (basis === 'time' ? '' : ' hidden-section') + '"><span class="lbl">Time (hours)</span><input type="number" step="any" min="0" class="cohort-rule-time" data-i="' + i + '" value="' + esc(r.time_h) + '" placeholder="e.g. 24"></label>' +
           '<label class="field"><span class="lbl">Split mode</span><select class="cohort-rule-mode" data-i="' + i + '">' +
             '<option value="avg"' + (r.mode === 'avg' ? ' selected' : '') + '>Above/below cohort average</option>' +
             '<option value="median"' + (r.mode === 'median' ? ' selected' : '') + '>Above/below median</option>' +
@@ -958,15 +1118,28 @@
       const t = e.target;
       const i = Number(t.getAttribute('data-i'));
       if (!Number.isFinite(i) || !state.rules[i]) return;
-      if (t.classList.contains('cohort-rule-metric')) { state.rules[i].metric = t.value; ensureUniqueRuleMetrics(i); renderRules(); }
-      else if (t.classList.contains('cohort-rule-mode')) { state.rules[i].mode = t.value; if (t.value === 'custom' && !state.rules[i].threshold) state.rules[i].threshold = defaultThresholdForMetric(state.rules[i].metric); renderRules(); }
-      else if (t.classList.contains('cohort-rule-op')) state.rules[i].op = t.value;
+      if (t.classList.contains('cohort-rule-species')) {
+        const resolved = resolveSpeciesChoice(t.value, speciesCatalog);
+        state.rules[i].species = resolved || String(t.value || '').trim();
+        if (resolved) t.value = resolved;
+      } else if (t.classList.contains('cohort-rule-basis')) {
+        state.rules[i].basis = t.value === 'time' ? 'time' : 'peak';
+        renderRules();
+      } else if (t.classList.contains('cohort-rule-mode')) {
+        state.rules[i].mode = t.value;
+        if (t.value === 'custom' && !state.rules[i].threshold) state.rules[i].threshold = defaultThresholdForRule(state.rules[i]);
+        renderRules();
+      } else if (t.classList.contains('cohort-rule-op')) {
+        state.rules[i].op = t.value;
+      }
     });
     $('#cohortRulesHost').addEventListener('input', e => {
       const t = e.target;
-      if (!t.classList.contains('cohort-rule-threshold')) return;
       const i = Number(t.getAttribute('data-i'));
-      if (state.rules[i]) state.rules[i].threshold = t.value;
+      if (!Number.isFinite(i) || !state.rules[i]) return;
+      if (t.classList.contains('cohort-rule-species')) state.rules[i].species = String(t.value || '').trim();
+      else if (t.classList.contains('cohort-rule-time')) state.rules[i].time_h = t.value;
+      else if (t.classList.contains('cohort-rule-threshold')) state.rules[i].threshold = t.value;
     });
     $('#cohortRulesHost').addEventListener('click', e => {
       const btn = e.target.closest('.cohort-rule-remove');
@@ -974,29 +1147,24 @@
       const i = Number(btn.getAttribute('data-i'));
       if (Number.isFinite(i)) { state.rules.splice(i, 1); renderRules(); }
     });
-    function ensureUniqueRuleMetrics(changedIdx) {
-      const used = state.rules.map(r => r.metric);
-      if (used.filter((m, i) => m === state.rules[changedIdx].metric).length > 1) {
-        // leave user choice; duplicates just produce correlated splits
-      }
-    }
-    function defaultThresholdForMetric(name) {
-      // derive from cohort metrics average for convenience; exact value overridden by server if blank, but UI wants numeric
+    function defaultThresholdForRule(rule) {
+      const sp = resolveSpeciesChoice(rule.species, speciesCatalog);
+      if (!sp || rule.basis === 'time') return '';
       const vals = [];
       patients.forEach(p => {
         if (p.status && p.status !== 'completed') return;
         const m = (metrics[p.patient_id] || {});
-        const v = Number(m[name]);
+        const v = Number(m['peak_' + sp]);
         if (Number.isFinite(v)) vals.push(v);
       });
-      if (!vals.length) return 0;
+      if (!vals.length) return '';
       return Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 1000) / 1000;
     }
     $('#cohortAddRule').addEventListener('click', () => {
-      const used = state.rules.map(r => r.metric);
-      const next = nextProteinMetric(catalog, used) || '';
-      if (!next) { setStatusEl($('#cohortStratStatus'), 'No more model metrics are available to add as a rule.', 'info'); return; }
-      state.rules.push({ metric: next, mode: 'avg', op: '>=', threshold: '' });
+      const used = new Set(state.rules.map(r => String(r.species || '').toLowerCase()));
+      const next = speciesCatalog.find(s => s !== 'n_tumour' && !used.has(s.toLowerCase())) ||
+        speciesCatalog.find(s => !used.has(s.toLowerCase())) || 'n_tumour';
+      state.rules.push({ species: next, basis: 'peak', time_h: '', mode: 'avg', op: '>=', threshold: '' });
       renderRules();
     });
     function setStatusEl(el, text, kind) { statusEl(el, text, kind); }
@@ -1075,13 +1243,50 @@
 
     async function runAnalysis(opts2) {
       opts2 = opts2 || {};
-      if (state.busy) return;
-      state.busy = true;
       const statusStrat = $('#cohortStratStatus'), statusReg = $('#cohortRegStatus');
       const includeReg = !!opts2.include_regression;
+      const rulePayload = [];
+      for (let i = 0; i < state.rules.length; i++) {
+        const r = state.rules[i];
+        const sp = resolveSpeciesChoice(r.species, speciesCatalog);
+        if (!sp) {
+          statusEl(statusStrat, 'Rule ' + (i + 1) + ': choose a species from the autocomplete list.', 'error');
+          return;
+        }
+        r.species = sp;
+        const spInput = $('#cohortRulesHost .cohort-rule-species[data-i="' + i + '"]');
+        if (spInput && spInput.value !== sp) spInput.value = sp;
+        const basis = r.basis === 'time' ? 'time' : 'peak';
+        if (basis === 'time' && !speciesApiAvailable) {
+          statusEl(statusStrat, 'Specific-time stratification requires the updated server (central app restart pending). Choose Peak for now.', 'error');
+          return;
+        }
+        const rr = speciesApiAvailable
+          ? { species: sp, basis: basis, mode: r.mode, op: r.op }
+          : { metric: 'peak_' + sp, mode: r.mode, op: r.op };
+        if (basis === 'time') {
+          const th = Number(r.time_h);
+          if (r.time_h === '' || r.time_h === null || !Number.isFinite(th) || th < 0) {
+            statusEl(statusStrat, 'Rule ' + (i + 1) + ': enter a non-negative specific time in hours.', 'error');
+            return;
+          }
+          rr.time_h = th;
+        }
+        if (r.mode === 'custom') {
+          const tv = Number(r.threshold);
+          if (r.threshold === '' || r.threshold === null || !Number.isFinite(tv)) {
+            statusEl(statusStrat, 'Rule ' + (i + 1) + ': enter a numeric threshold for the custom split.', 'error');
+            return;
+          }
+          rr.threshold = tv;
+        }
+        rulePayload.push(rr);
+      }
+      if (state.busy) return;
+      state.busy = true;
       const body = {
         survival_metric: state.selectedSurvival,
-        rules: state.rules.map(r => ({ metric: r.metric, mode: r.mode, op: r.op, threshold: r.mode === 'custom' ? Number(r.threshold) : undefined })),
+        rules: rulePayload,
         include_regression: includeReg
       };
       if (opts2.multivariate_metrics) body.multivariate_metrics = opts2.multivariate_metrics;
@@ -1178,6 +1383,69 @@
       const cnt = $('#cohortPatientCount');
       if (cnt) cnt.textContent = rows.length + ' / ' + patients.length + ' patients';
     }
+    async function loadSeries(speciesOverride) {
+      const input = $('#cohortSeriesSpecies');
+      const raw = speciesOverride !== undefined ? speciesOverride : (input ? input.value : '');
+      const sp = resolveSpeciesChoice(raw, speciesCatalog);
+      const statusNode = $('#cohortSeriesStatus');
+      const btn = $('#cohortSeriesPlotBtn');
+      if (!sp) {
+        statusEl(statusNode, 'Unknown species "' + String(raw || '').trim() + '". Choose a species from the autocomplete list.', 'error');
+        return;
+      }
+      if (input) input.value = sp;
+      if (btn) btn.disabled = true;
+      try {
+        if (!speciesApiAvailable) {
+          state.seriesSpecies = sp;
+          state.seriesData = null;
+          drawCohortTrajectories($('#cohortSeriesCanvas'), null);
+          const heading = $('#cohortSeriesHeading');
+          if (heading) heading.textContent = sp === 'n_tumour' ? 'Patient tumour cell numbers' : 'Patient ' + sp + ' trajectories';
+          const info = $('#cohortSeriesInfo');
+          if (info) info.textContent = '';
+          const note = $('#cohortSeriesNote');
+          if (note) note.textContent = 'Per-patient trajectories require the updated server (central app restart pending).';
+          statusEl(statusNode, '', '');
+          return;
+        }
+        if (statusNode) statusEl(statusNode, 'Loading per-patient ' + sp + ' trajectories…', 'info');
+        const data = await fetchJSON('/api/results/' + encodeURIComponent(slug) + '/cohort/series?species=' + encodeURIComponent(sp));
+        state.seriesSpecies = sp;
+        state.seriesData = data;
+        drawCohortTrajectories($('#cohortSeriesCanvas'), data);
+        const heading = $('#cohortSeriesHeading');
+        if (heading) heading.textContent = sp === 'n_tumour' ? 'Patient tumour cell numbers' : 'Patient ' + sp + ' trajectories';
+        const nP = Number(data && data.n_patients) || 0;
+        const info = $('#cohortSeriesInfo');
+        if (info) info.textContent = nP ? (nP + ' patient' + (nP === 1 ? '' : 's')) : '';
+        const note = $('#cohortSeriesNote');
+        if (note) {
+          if (!nP) {
+            note.textContent = 'No per-patient time-course files are stored for this cohort result, so trajectories cannot be plotted.';
+          } else {
+            let txt = 'Each coloured line is one patient; black line = cohort mean. n = ' + nP + ' patients';
+            if (data.time_min != null && data.time_max != null) txt += ' · time range ' + fmt(data.time_min, 1) + '–' + fmt(data.time_max, 1) + ' h';
+            note.textContent = txt + '.';
+          }
+        }
+        statusEl(statusNode, '', '');
+      } catch (e) {
+        statusEl(statusNode, 'Could not load per-patient trajectories: ' + (e && e.message ? e.message : e), 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+    const seriesInputEl = $('#cohortSeriesSpecies');
+    const seriesBtnEl = $('#cohortSeriesPlotBtn');
+    if (seriesInputEl) {
+      seriesInputEl.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); loadSeries(); } });
+      seriesInputEl.addEventListener('change', () => {
+        const sp = resolveSpeciesChoice(seriesInputEl.value, speciesCatalog);
+        if (sp && sp !== state.seriesSpecies) loadSeries(sp);
+      });
+    }
+    if (seriesBtnEl) seriesBtnEl.addEventListener('click', () => loadSeries());
     $('#cohortPatientSearch').addEventListener('input', e => renderPatients(e.target.value));
     $('#cohortSurvivalSelect').addEventListener('change', e => { state.selectedSurvival = e.target.value; });
     $('#cohortRunAnalysis').addEventListener('click', () => runAnalysis({ include_regression: false }));
@@ -1213,6 +1481,7 @@
     }
     renderRules();
     renderPatients('');
+    loadSeries(defaultSeriesSpecies).catch(() => {});
     if (figurePresets) {
       renderFigurePanel(state.activeFigurePanelId);
     } else {

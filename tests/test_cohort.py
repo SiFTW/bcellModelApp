@@ -1,5 +1,6 @@
 """Unit tests for the cohort workflow (stdlib-only, no Julia required)."""
 import io
+import json
 import math
 import os
 import shutil
@@ -160,6 +161,84 @@ class SurvivalStatsTests(unittest.TestCase):
         self.assertTrue(fit["beta"][0] > 0)
         self.assertTrue(fit["se"][0] > 0)
 
+
+
+class CohortSeriesAndRulesTests(unittest.TestCase):
+    def test_per_patient_series_and_species_peak_time_rules(self):
+        slug = "test-cohort-series-rules"
+        rdir = os.path.join(cohort.RESULTS_ROOT, slug)
+        try:
+            if os.path.isdir(rdir):
+                shutil.rmtree(rdir)
+            metrics = {
+                "p1": {"peak_cMyc": 3.0, "avg_cMyc": 2.0},
+                "p2": {"peak_cMyc": 5.0, "avg_cMyc": 3.5},
+                "p3": {"peak_cMyc": 9.0, "avg_cMyc": 6.0},
+            }
+            patients = [
+                {"patient_id": "p1", "safe_id": "p1", "status": "completed", "output_dir": "patients/p1",
+                 "survival": {"OS": {"time": 10.0, "event": 1}}},
+                {"patient_id": "p2", "safe_id": "p2", "status": "completed", "output_dir": "patients/p2",
+                 "survival": {"OS": {"time": 20.0, "event": 0}}},
+                {"patient_id": "p3", "safe_id": "p3", "status": "completed", "output_dir": "patients/p3",
+                 "survival": {"OS": {"time": 15.0, "event": 1}}},
+            ]
+            rows = {
+                "p1": [(0, 100, 1), (2, 200, 3)],
+                "p2": [(0, 100, 2), (2, 300, 5)],
+                "p3": [(0, 100, 4), (2, 400, 9)],
+            }
+            for pid, pts in rows.items():
+                pdir = os.path.join(rdir, "patients", pid)
+                os.makedirs(pdir)
+                with open(os.path.join(pdir, "series.csv"), "w") as f:
+                    f.write("time_h,n_tumour,mean_cMyc\n")
+                    for t, nt, myc in pts:
+                        f.write("%s,%s,%s\n" % (t, nt, myc))
+            os.makedirs(rdir, exist_ok=True)
+            catalog = cohort.build_metrics_catalog(list(metrics.values()))
+            with open(os.path.join(rdir, "metadata.json"), "w") as f:
+                json.dump({
+                    "slug": slug, "kind": "cohort", "n_patients": 3, "n_completed": 3,
+                    "duration_h": 2.0, "clinical_metrics": [{"id": "OS", "label": "OS"}],
+                    "metrics_catalog": catalog,
+                }, f)
+            with open(os.path.join(rdir, "patients.json"), "w") as f:
+                json.dump({"slug": slug, "patients": patients}, f)
+            with open(os.path.join(rdir, "metrics.json"), "w") as f:
+                json.dump(metrics, f)
+            p = cohort.cohort_payload(slug)
+            self.assertIn("n_tumour", p["species_catalog"])
+            self.assertIn("cMyc", p["species_catalog"])
+            self.assertTrue(p["summary"]["has_patient_series"])
+            series = cohort.cohort_patient_series(slug, "n_tumour")
+            self.assertEqual(series["n_patients"], 3)
+            self.assertEqual(series["time_min"], 0.0)
+            self.assertEqual(series["time_max"], 2.0)
+            self.assertEqual(series["patients"][0]["points"], [[0.0, 100.0], [2.0, 200.0]])
+            self.assertAlmostEqual(cohort._interp_points([[0, 100], [2, 300]], 1), 200.0)
+            with self.assertRaises(ValueError):
+                cohort.cohort_patient_series(slug, "NotASpecies")
+            out = cohort.cohort_analysis(slug, {
+                "survival_metric": "OS", "include_regression": False,
+                "rules": [
+                    {"species": "n_tumour", "basis": "time", "time_h": 1, "mode": "median", "op": ">="},
+                    {"species": "cMyc", "basis": "peak", "mode": "median", "op": ">="},
+                ],
+            })
+            self.assertTrue(out["ok"])
+            self.assertEqual(len(out["rules"]), 2)
+            self.assertEqual(out["rules"][0]["species"], "n_tumour")
+            self.assertEqual(out["rules"][0]["basis"], "time")
+            self.assertEqual(out["rules"][0]["time_h"], 1.0)
+            self.assertAlmostEqual(out["rules"][0]["threshold"], 200.0)
+            self.assertIn("n_tumour at 1 h", out["rules"][0]["label"])
+            self.assertAlmostEqual(out["rules"][1]["threshold"], 5.0)
+            self.assertIn("cMyc peak", out["rules"][1]["label"])
+            self.assertEqual(len(out["strata"]), 2)
+            self.assertTrue(any("high n_tumour at 1 h" in s["label"] for s in out["strata"]))
+        finally:
+            shutil.rmtree(rdir, ignore_errors=True)
 
 
 class BuiltinReproductionTests(unittest.TestCase):

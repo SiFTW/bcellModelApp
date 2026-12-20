@@ -1873,6 +1873,20 @@ class Handler(BaseHTTPRequestHandler):
                         return self._err(404, "file not found")
                     ctype = "text/csv" if target.endswith(".csv") else ("application/json" if target.endswith(".json") else "text/plain; charset=utf-8")
                     return self._send(200, data, ctype, filename=os.path.basename(target))
+                m = re.match(r"^/api/results/([^/]+)/cohort/series$", path)
+                if m:
+                    slug = urllib.parse.unquote(m.group(1))
+                    qs = urllib.parse.parse_qs(u.query)
+                    species = qs.get("species", ["n_tumour"])[0]
+                    try:
+                        out = cohort_mod.cohort_patient_series(slug, species)
+                    except KeyError:
+                        return self._err(404, "unknown cohort result")
+                    except ValueError as e:
+                        return self._err(400, str(e))
+                    except Exception as e:  # noqa: BLE001
+                        return self._err(500, "could not load cohort series: %s" % e)
+                    return self._json(out)
                 m = re.match(r"^/api/results/([^/]+)/cohort/figure-presets$", path)
                 if m:
                     slug = urllib.parse.unquote(m.group(1))
